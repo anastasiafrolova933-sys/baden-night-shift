@@ -77,6 +77,7 @@ export class Hud {
     if (this.mode === mode) return;
     this.mode = mode;
     this.el.overlay.classList.remove('hidden');
+    this.el.overlay.classList.toggle('start', mode === 'start');
     if (mode === 'start') {
       this.el.overlayTitle.textContent = 'НОЧНАЯ СМЕНА';
       this.el.overlaySub.textContent = 'Термы «Баден-Баден» · Уктус — прототип';

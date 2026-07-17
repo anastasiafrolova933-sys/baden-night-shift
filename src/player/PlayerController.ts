@@ -100,7 +100,7 @@ export class PlayerController {
       const sm = o as THREE.SkinnedMesh;
       if (sm.isSkinnedMesh && sm.skeleton) sm.skeleton.bones.forEach((b) => skinnedBones.add(b));
     });
-    const sleeve = (boneName: string, childName: string, radiusM: number, color: number) => {
+    const sleeve = (boneName: string, childName: string, radiusM: number, material: THREE.Material) => {
       const candidates: THREE.Bone[] = [];
       model.traverse((o) => {
         if ((o as THREE.Bone).isBone && o.name === boneName) candidates.push(o as THREE.Bone);
@@ -116,7 +116,7 @@ export class PlayerController {
         const len = dir.length();
         const mesh = new THREE.Mesh(
           new THREE.CylinderGeometry(radiusM / ws, (radiusM * 0.88) / ws, len * 1.06, 10),
-          new THREE.MeshStandardMaterial({ color, roughness: 0.85 })
+          material
         );
         mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
         mesh.position.copy(dir).multiplyScalar(0.5);
@@ -126,11 +126,13 @@ export class PlayerController {
       }
     };
     // джинсы до кроссовок (голени)
-    sleeve('mixamorigLeftLeg', 'mixamorigLeftFoot', 0.078, 0x1f2a42);
-    sleeve('mixamorigRightLeg', 'mixamorigRightFoot', 0.078, 0x1f2a42);
-    // тату-рукава на предплечьях
-    sleeve('mixamorigLeftForeArm', 'mixamorigLeftHand', 0.046, 0x7e6f66);
-    sleeve('mixamorigRightForeArm', 'mixamorigRightHand', 0.046, 0x7e6f66);
+    const denim = new THREE.MeshStandardMaterial({ color: 0x1f2a42, roughness: 0.85 });
+    sleeve('mixamorigLeftLeg', 'mixamorigLeftFoot', 0.078, denim);
+    sleeve('mixamorigRightLeg', 'mixamorigRightFoot', 0.078, denim);
+    // тату-рукава на предплечьях — с узорной текстурой
+    const inkMat = new THREE.MeshStandardMaterial({ map: this.makeTattooTexture(), roughness: 0.8 });
+    sleeve('mixamorigLeftForeArm', 'mixamorigLeftHand', 0.047, inkMat);
+    sleeve('mixamorigRightForeArm', 'mixamorigRightHand', 0.047, inkMat);
 
     // борода — крепится к кости головы (поворачивается вместе с ней);
     // оси кости определяем в bind-позе: какая смотрит «вперёд», какая «вверх»
@@ -365,27 +367,42 @@ export class PlayerController {
     return tex;
   }
 
-  /** Тату-рукав: тёмно-синие узоры по коже. */
+  /** Тату-рукав: плотные тёмно-синие узоры по коже (как на карточке). */
   private makeTattooTexture(): THREE.CanvasTexture {
     const c = document.createElement('canvas');
-    c.width = 64;
-    c.height = 64;
+    c.width = 128;
+    c.height = 128;
     const x = c.getContext('2d')!;
-    x.fillStyle = '#d9a886';
-    x.fillRect(0, 0, 64, 64);
-    x.strokeStyle = 'rgba(58,72,90,0.8)';
-    x.lineWidth = 2;
-    for (let i = 0; i < 12; i++) {
+    x.fillStyle = '#cfa07e';
+    x.fillRect(0, 0, 128, 128);
+    // дуги и линии — «листья»-узоры
+    x.strokeStyle = 'rgba(38,52,72,0.9)';
+    for (let i = 0; i < 26; i++) {
+      x.lineWidth = 2 + Math.random() * 2.5;
       x.beginPath();
-      x.arc(Math.random() * 64, Math.random() * 64, 3 + Math.random() * 8, 0, Math.random() * 5);
+      x.arc(Math.random() * 128, Math.random() * 128, 5 + Math.random() * 16, 0, 1 + Math.random() * 4.5);
       x.stroke();
     }
-    x.beginPath();
-    x.moveTo(6, 50);
-    x.lineTo(58, 44);
-    x.stroke();
+    // пара сплошных элементов
+    x.fillStyle = 'rgba(38,52,72,0.75)';
+    for (let i = 0; i < 6; i++) {
+      x.beginPath();
+      x.ellipse(
+        Math.random() * 128, Math.random() * 128,
+        3 + Math.random() * 6, 8 + Math.random() * 14,
+        Math.random() * Math.PI, 0, Math.PI * 2
+      );
+      x.fill();
+    }
+    // поперечные линии-браслеты
+    x.strokeStyle = 'rgba(38,52,72,0.85)';
+    x.lineWidth = 3;
+    x.beginPath(); x.moveTo(0, 30); x.lineTo(128, 24); x.stroke();
+    x.beginPath(); x.moveTo(0, 92); x.lineTo(128, 98); x.stroke();
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
     return tex;
   }
 
