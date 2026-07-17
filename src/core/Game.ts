@@ -170,6 +170,9 @@ export class Game {
     const paused = playing && !this.input.locked && !this.debug;
 
     if (playing && !paused) {
+      // страховка от гонки: захват мыши пришёл асинхронно, а «ПАУЗА» уже
+      // успела перерисоваться — при захваченной мыши по ней не кликнуть
+      if (this.hud.overlayMode === 'pause') this.hud.hideOverlay();
       this.camera.handleMouse(this.input.mouseDX, this.input.mouseDY);
       this.camera.setAiming(this.input.aimHeld);
       this.player.update(dt, this.weapon.reloading);

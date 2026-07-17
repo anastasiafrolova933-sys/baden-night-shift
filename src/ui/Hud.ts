@@ -33,6 +33,7 @@ export class Hud {
   };
 
   private mode: OverlayMode = null;
+  get overlayMode(): OverlayMode { return this.mode; }
   private bannerTimer = 0;
   private hurt = 0;
   private lastText = new Map<HTMLElement, string>();
