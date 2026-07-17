@@ -16,6 +16,7 @@ import { GameManager } from '../systems/GameManager';
 import { Pickups } from '../systems/Pickups';
 import { CONFIG } from './config';
 import { Hud } from '../ui/Hud';
+import { TouchControls } from '../ui/TouchControls';
 
 type GameState = 'menu' | 'playing' | 'gameover';
 
@@ -36,6 +37,11 @@ export class Game {
   readonly hud = new Hud();
   state: GameState = 'menu';
   readonly debug = new URLSearchParams(location.search).has('debug');
+  /** Сенсорный режим: без pointer lock, с виртуальным управлением. */
+  readonly touchMode =
+    new URLSearchParams(location.search).has('touch') ||
+    'ontouchstart' in window ||
+    navigator.maxTouchPoints > 0;
 
   private clock = new THREE.Clock();
   private muzzleTmp = new THREE.Vector3();
@@ -44,7 +50,7 @@ export class Game {
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.touchMode ? 1.5 : 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -57,7 +63,7 @@ export class Game {
     const cam = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 200);
 
     this.input = new Input(this.renderer.domElement);
-    this.level = new Level();
+    this.level = new Level(this.touchMode);
     this.scene.add(this.level.group);
     this.camera = new ThirdPersonCamera(cam, this.level);
     this.player = new PlayerController(this.input, this.camera, this.level);
@@ -92,6 +98,8 @@ export class Game {
     document.getElementById('overlay')!.addEventListener('click', () => this.onOverlayClick());
 
     new CharacterSelect();
+    this.hud.touchMode = this.touchMode;
+    if (this.touchMode) new TouchControls(this.input);
     this.hud.showOverlay('start');
     this.renderer.setAnimationLoop(() => this.tick());
     void this.loadModels();
@@ -138,7 +146,7 @@ export class Game {
     this.weapon.reset();
     this.manager.startGame();
     this.hud.hideOverlay();
-    if (!this.debug) void this.input.requestLock();
+    if (!this.debug && !this.touchMode) void this.input.requestLock();
   }
 
   private onGameOver(): void {
@@ -163,7 +171,7 @@ export class Game {
   private tick(): void {
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const playing = this.state === 'playing';
-    const paused = playing && !this.input.locked && !this.debug;
+    const paused = playing && !this.input.locked && !this.debug && !this.touchMode;
 
     if (playing && !paused) {
       // страховка от гонки: захват мыши пришёл асинхронно, а «ПАУЗА» уже

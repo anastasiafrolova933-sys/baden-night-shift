@@ -33,7 +33,7 @@ export class Level {
   private waterZones: Rect[] = [];
   private bulbPositions: THREE.Vector3[] = [];
 
-  constructor() {
+  constructor(private lowSpec = false) {
     this.buildGround();
     this.buildPerimeter();
     this.buildBuilding();
@@ -295,7 +295,9 @@ export class Level {
     const moon = new THREE.DirectionalLight(0x9db4e8, 1.25);
     moon.position.set(30, 38, 18);
     moon.castShadow = true;
-    moon.shadow.mapSize.set(2048, 2048);
+    // на телефонах тени вдвое легче
+    const shadowRes = this.lowSpec ? 1024 : 2048;
+    moon.shadow.mapSize.set(shadowRes, shadowRes);
     moon.shadow.camera.left = -42;
     moon.shadow.camera.right = 42;
     moon.shadow.camera.top = 42;

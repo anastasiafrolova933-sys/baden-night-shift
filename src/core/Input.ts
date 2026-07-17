@@ -7,6 +7,8 @@ export class Input {
   fireHeld = false;
   aimHeld = false;
   locked = false;
+  /** Аналоговый вектор виртуального джойстика (сенсорное управление). */
+  readonly touchMove = { x: 0, z: 0 };
 
   constructor(private lockTarget: HTMLElement) {
     window.addEventListener('keydown', (e) => {
@@ -42,6 +44,9 @@ export class Input {
 
   isDown(code: string): boolean { return this.keys.has(code); }
   wasPressed(code: string): boolean { return this.pressed.has(code); }
+
+  /** Программное «нажатие» (сенсорные кнопки). */
+  press(code: string): void { this.pressed.add(code); }
 
   endFrame(): void {
     this.pressed.clear();

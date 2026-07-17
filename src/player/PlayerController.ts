@@ -449,7 +449,12 @@ export class PlayerController {
     if (this.input.isDown('KeyS')) _dir.z += 1;
     if (this.input.isDown('KeyA')) _dir.x -= 1;
     if (this.input.isDown('KeyD')) _dir.x += 1;
-    if (_dir.lengthSq() > 0) _dir.normalize().applyAxisAngle(_up, this.camera.yaw);
+    _dir.x += this.input.touchMove.x;
+    _dir.z += this.input.touchMove.z;
+    const moveSq = _dir.lengthSq();
+    if (moveSq > 1) _dir.normalize();
+    if (moveSq > 1e-4) _dir.applyAxisAngle(_up, this.camera.yaw);
+    else _dir.set(0, 0, 0);
 
     const aiming = this.camera.isAiming;
     let speed = aiming ? P.aimSpeed : (this.input.isDown('ShiftLeft') ? P.sprintSpeed : P.speed);

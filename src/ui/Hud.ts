@@ -32,6 +32,8 @@ export class Hud {
     overlayHint: document.getElementById('overlay-hint')!,
   };
 
+  /** Сенсорный режим — меняет подсказки «кликните» → «коснитесь». */
+  touchMode = false;
   private mode: OverlayMode = null;
   get overlayMode(): OverlayMode { return this.mode; }
   private bannerTimer = 0;
@@ -78,20 +80,21 @@ export class Hud {
     this.mode = mode;
     this.el.overlay.classList.remove('hidden');
     this.el.overlay.classList.toggle('start', mode === 'start');
+    const tap = this.touchMode ? 'Коснитесь' : 'Кликните';
     if (mode === 'start') {
       this.el.overlayTitle.textContent = 'НОЧНАЯ СМЕНА';
       this.el.overlaySub.textContent = 'Термы «Баден-Баден» · Уктус — прототип';
-      this.el.overlayHint.textContent = 'Кликните, чтобы начать';
+      this.el.overlayHint.textContent = `${tap}, чтобы начать`;
     } else if (mode === 'pause') {
       this.el.overlayTitle.textContent = 'ПАУЗА';
       this.el.overlaySub.textContent = data
         ? `Волна ${data.wave} · счёт ${data.score} · зомби убито ${data.kills ?? 0}`
         : 'Мышь освобождена';
-      this.el.overlayHint.textContent = 'Кликните, чтобы продолжить';
+      this.el.overlayHint.textContent = `${tap}, чтобы продолжить`;
     } else {
       this.el.overlayTitle.textContent = 'ВЫ ПОГИБЛИ';
       this.el.overlaySub.textContent = data ? `Счёт: ${data.score} · дожили до волны ${data.wave}` : '';
-      this.el.overlayHint.textContent = 'Кликните, чтобы начать заново';
+      this.el.overlayHint.textContent = `${tap}, чтобы начать заново`;
     }
   }
 

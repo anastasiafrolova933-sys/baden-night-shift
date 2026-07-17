@@ -2,7 +2,8 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <title>Ночная смена — Баден-Баден</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -70,6 +71,11 @@
     }
     #ammo { font-size: 26px; font-weight: 600; text-shadow: 0 1px 8px #000; font-variant-numeric: tabular-nums; }
     #ammo.reloading { color: #ffd589; font-size: 18px; }
+    /* в сенсорном режиме патроны уходят влево к HP — справа живут кнопки */
+    body.touch #bottombar { justify-content: flex-start; align-items: center; gap: 16px; }
+    body.touch #hp-wrap { width: 140px; }
+    body.touch #ammo { font-size: 18px; }
+    body.touch #ammo.reloading { font-size: 13px; }
 
     #banner {
       position: absolute; top: 22%; width: 100%; text-align: center;
