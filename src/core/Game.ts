@@ -1,0 +1,223 @@
+import * as THREE from 'three';
+import { Input } from './Input';
+import { Effects } from './Effects';
+import { Sound } from './Sound';
+import { loadCharacter } from './ModelLoader';
+import { Zombie } from '../enemies/Zombie';
+import { events } from './EventBus';
+import { Level } from '../world/Level';
+import { FlowField } from '../world/FlowField';
+import { ThirdPersonCamera } from '../player/ThirdPersonCamera';
+import { PlayerController } from '../player/PlayerController';
+import { Weapon } from '../player/Weapon';
+import { GameManager } from '../systems/GameManager';
+import { Pickups } from '../systems/Pickups';
+import { CONFIG } from './config';
+import { Hud } from '../ui/Hud';
+
+type GameState = 'menu' | 'playing' | 'gameover';
+
+// Корневой класс: рендерер, сцена, игровой цикл, состояния меню/игра/поражение.
+// ?debug=1 — игра идёт без pointer lock (для автопроверок).
+export class Game {
+  readonly scene = new THREE.Scene();
+  readonly renderer: THREE.WebGLRenderer;
+  readonly input: Input;
+  readonly level: Level;
+  readonly camera: ThirdPersonCamera;
+  readonly player: PlayerController;
+  readonly weapon: Weapon;
+  readonly manager: GameManager;
+  readonly effects: Effects;
+  readonly pickups: Pickups;
+  readonly sound = new Sound();
+  readonly hud = new Hud();
+  state: GameState = 'menu';
+  readonly debug = new URLSearchParams(location.search).has('debug');
+
+  private clock = new THREE.Clock();
+  private muzzleTmp = new THREE.Vector3();
+  private groanTimer = 2;
+
+  constructor(container: HTMLElement) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.3;
+    container.appendChild(this.renderer.domElement);
+
+    this.scene.background = new THREE.Color(0x0b0f16);
+    this.scene.fog = new THREE.Fog(0x0b0f16, 14, 95);
+
+    const cam = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 200);
+
+    this.input = new Input(this.renderer.domElement);
+    this.level = new Level();
+    this.scene.add(this.level.group);
+    this.camera = new ThirdPersonCamera(cam, this.level);
+    this.player = new PlayerController(this.input, this.camera, this.level);
+    this.scene.add(this.player.mesh);
+    this.effects = new Effects(this.scene);
+    this.pickups = new Pickups(this.scene, this.sound);
+    this.weapon = new Weapon(this.effects, this.level, this.scene, this.sound);
+    this.manager = new GameManager(this.scene, this.level, new FlowField(this.level));
+
+    // урон от зомби → здоровье игрока
+    events.on('playerDamaged', (dmg) => {
+      if (this.state === 'playing' && !this.player.health.isDead) {
+        this.player.health.damage(dmg);
+        this.sound.bite();
+      }
+    });
+    events.on('waveStarted', () => this.sound.sting());
+    // добыча и эффекты со смерти зомби; лечение за зачистку волны
+    events.on('zombieKilled', (x, z) => {
+      this.effects.poof(new THREE.Vector3(x, 1, z));
+      this.pickups.maybeDrop(x, z);
+    });
+    events.on('waveCleared', () => this.player.health.heal(CONFIG.waves.clearHeal));
+    this.player.health.onDeath(() => this.onGameOver());
+
+    window.addEventListener('resize', () => {
+      cam.aspect = window.innerWidth / window.innerHeight;
+      cam.updateProjectionMatrix();
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    document.getElementById('overlay')!.addEventListener('click', () => this.onOverlayClick());
+
+    this.hud.showOverlay('start');
+    this.renderer.setAnimationLoop(() => this.tick());
+    void this.loadModels();
+  }
+
+  /** Фоновая загрузка Mixamo-моделей; при неудаче остаёмся на low-poly. */
+  private async loadModels(): Promise<void> {
+    const [hero, zombie] = await Promise.all([
+      loadCharacter('models/artem.fbx', {
+        rifle_idle: 'models/rifle_idle.fbx',
+        rifle_walk: 'models/rifle_walk.fbx',
+        rifle_run: 'models/rifle_run.fbx',
+        rifle_fire: 'models/rifle_fire.fbx',
+        rifle_reload: 'models/rifle_reload.fbx',
+        jump: 'models/jump.fbx',
+        death: 'models/death.fbx',
+      }),
+      loadCharacter('models/zombie.fbx', {
+        z_idle: 'models/z_idle.fbx',
+        z_walk: 'models/z_walk.fbx',
+        z_run: 'models/z_run.fbx',
+        z_attack: 'models/z_attack.fbx',
+        z_death: 'models/z_death.fbx',
+        z_spawn: 'models/z_spawn.fbx',
+      }),
+    ]);
+    if (hero) this.player.attachModel(hero);
+    if (zombie) Zombie.asset = zombie;
+    console.log(`[models] герой: ${!!hero} · зомби: ${!!zombie}`);
+  }
+
+  private onOverlayClick(): void {
+    this.sound.ensure();
+    if (this.state === 'menu') {
+      this.startGame();
+    } else if (this.state === 'gameover') {
+      this.manager.reset();
+      this.effects.clear();
+      this.pickups.reset();
+      this.startGame();
+    } else {
+      // пауза — вернуть захват мыши
+      void this.input.requestLock();
+      this.hud.hideOverlay();
+    }
+  }
+
+  startGame(): void {
+    this.state = 'playing';
+    this.player.reset();
+    this.weapon.reset();
+    this.manager.startGame();
+    this.hud.hideOverlay();
+    if (!this.debug) void this.input.requestLock();
+  }
+
+  private onGameOver(): void {
+    this.state = 'gameover';
+    this.sound.death();
+    document.exitPointerLock();
+    this.hud.showOverlay('gameover', { score: this.manager.score, wave: this.manager.wave });
+  }
+
+  /** Случайные стоны ближайших зомби, громкость по дистанции. */
+  private updateGroans(dt: number): void {
+    this.groanTimer -= dt;
+    if (this.groanTimer > 0) return;
+    this.groanTimer = 1.2 + Math.random() * 2.5;
+    const alive = this.manager.zombies.filter((z) => !z.isDead);
+    if (alive.length === 0) return;
+    const z = alive[Math.floor(Math.random() * alive.length)];
+    const dist = z.position.distanceTo(this.player.position);
+    if (dist < 45) this.sound.groan(Math.max(0.15, 1 - dist / 45));
+  }
+
+  private tick(): void {
+    const dt = Math.min(this.clock.getDelta(), 0.05);
+    const playing = this.state === 'playing';
+    const paused = playing && !this.input.locked && !this.debug;
+
+    if (playing && !paused) {
+      this.camera.handleMouse(this.input.mouseDX, this.input.mouseDY);
+      this.camera.setAiming(this.input.aimHeld);
+      this.player.update(dt, this.weapon.reloading);
+      this.weapon.update(
+        dt,
+        this.input.fireHeld,
+        this.input.wasPressed('KeyR'),
+        this.camera,
+        this.player.muzzleWorld(this.muzzleTmp),
+        this.manager.zombies
+      );
+      this.manager.update(dt, this.player.position, !this.player.health.isDead);
+      this.pickups.update(dt, this.player.position, this.player.health);
+      this.updateGroans(dt);
+    } else if (this.state === 'gameover') {
+      // зомби добредают — камера смотрит на последствия
+      this.player.updateDeath(dt);
+      this.manager.update(dt, this.player.position, false);
+    } else if (paused) {
+      this.player.tickIdle(dt);
+      this.hud.showOverlay('pause', {
+        score: this.manager.score,
+        wave: this.manager.wave,
+        kills: this.manager.kills,
+      });
+    } else if (this.state === 'menu') {
+      this.player.tickIdle(dt); // в меню модель дышит, а не стоит в T-позе
+    }
+
+    this.camera.update(dt, this.player.position);
+    this.effects.update(dt);
+    this.hud.update(dt, {
+      hp: this.player.health.current,
+      maxHp: this.player.health.max,
+      mag: this.weapon.mag,
+      reloading: this.weapon.reloading,
+      wave: this.manager.wave,
+      score: this.manager.score,
+      threat: this.manager.remainingThreat,
+      aiming: this.camera.isAiming,
+      inGame: playing && !paused,
+    });
+    this.input.endFrame();
+    this.renderer.render(this.scene, this.camera.camera);
+  }
+
+  /** Отладочный выстрел (для автопроверок в ?debug=1). */
+  debugShoot(): void {
+    this.weapon.shoot(this.camera, this.player.muzzleWorld(this.muzzleTmp), this.manager.zombies);
+  }
+}

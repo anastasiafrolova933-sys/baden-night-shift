@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ночная смена — Баден-Баден</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { overflow: hidden; background: #06080c; font-family: 'Segoe UI', system-ui, sans-serif; color: #dfe6ee; }
+    canvas { display: block; }
+
+    #hud { position: fixed; inset: 0; pointer-events: none; user-select: none; }
+
+    #crosshair {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      width: 26px; height: 26px; border: 1.5px solid rgba(255,255,255,.6); border-radius: 50%;
+      transition: width .15s, height .15s, border-color .15s;
+    }
+    #crosshair span {
+      position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px;
+      background: #fff; border-radius: 50%;
+    }
+    #crosshair.aiming { width: 14px; height: 14px; border-color: #ffd589; }
+    #crosshair.hidden { display: none; }
+
+    #topbar {
+      position: absolute; top: 18px; left: 0; right: 0; display: flex; justify-content: center; gap: 46px;
+      font-size: 15px; letter-spacing: .14em; text-shadow: 0 1px 6px #000;
+    }
+
+    #bottombar {
+      position: absolute; bottom: 22px; left: 26px; right: 26px;
+      display: flex; justify-content: space-between; align-items: flex-end;
+    }
+    #player-name { font-size: 11px; letter-spacing: .3em; color: #9fb2c8; margin-bottom: 5px; }
+    #hp-wrap {
+      width: 250px; height: 14px; background: rgba(255,255,255,.09);
+      border: 1px solid rgba(255,255,255,.18); border-radius: 7px; position: relative; overflow: hidden;
+    }
+    #hp-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #37c26e, #7ee29a); transition: width .15s; }
+    #hp-fill.low { background: linear-gradient(90deg, #c23737, #e2827e); }
+    #hp-text {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      font-size: 10px; font-weight: 600; color: #fff; text-shadow: 0 1px 2px #000;
+    }
+    #ammo { font-size: 26px; font-weight: 600; text-shadow: 0 1px 8px #000; font-variant-numeric: tabular-nums; }
+    #ammo.reloading { color: #ffd589; font-size: 18px; }
+
+    #banner {
+      position: absolute; top: 22%; width: 100%; text-align: center;
+      font-size: 44px; font-weight: 700; letter-spacing: .3em; opacity: 0; transition: opacity .35s;
+      text-shadow: 0 2px 18px rgba(200, 40, 30, .55);
+    }
+    #banner.show { opacity: 1; }
+    #banner small { display: block; font-size: 15px; letter-spacing: .2em; opacity: .8; margin-top: 8px; font-weight: 400; }
+
+    #vignette { position: absolute; inset: 0; box-shadow: inset 0 0 150px 60px rgba(180, 20, 10, .9); opacity: 0; }
+
+    #overlay {
+      position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; background: rgba(6, 9, 14, .82); backdrop-filter: blur(3px);
+      pointer-events: auto; cursor: pointer; text-align: center;
+    }
+    #overlay.hidden { display: none; }
+    #overlay h1 { font-size: 50px; letter-spacing: .26em; font-weight: 800; text-shadow: 0 0 30px rgba(120, 180, 255, .35); }
+    #overlay-sub { color: #9fb2c8; letter-spacing: .1em; }
+    #overlay-controls { margin-top: 10px; color: #7b8ca0; font-size: 13.5px; line-height: 1.9; letter-spacing: .06em; }
+    #overlay-hint { margin-top: 26px; font-size: 15px; color: #ffd589; letter-spacing: .18em; animation: pulse 1.6s infinite; }
+    @keyframes pulse { 50% { opacity: .4; } }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="hud">
+    <div id="crosshair" class="hidden"><span></span></div>
+    <div id="topbar">
+      <div id="wave">ВОЛНА —</div>
+      <div id="score">СЧЁТ 0</div>
+    </div>
+    <div id="bottombar">
+      <div>
+        <div id="player-name">АРТЁМ</div>
+        <div id="hp-wrap"><div id="hp-fill"></div><div id="hp-text">100</div></div>
+      </div>
+      <div id="ammo">30 / ∞</div>
+    </div>
+    <div id="banner"></div>
+    <div id="vignette"></div>
+    <div id="overlay">
+      <h1 id="overlay-title">НОЧНАЯ СМЕНА</h1>
+      <p id="overlay-sub">Термы «Баден-Баден» · Уктус — прототип</p>
+      <div id="overlay-controls">
+        WASD — движение · SHIFT — бег · ПРОБЕЛ — прыжок<br />
+        ЛКМ — огонь · ПКМ — прицел · R — перезарядка
+      </div>
+      <p id="overlay-hint">Кликните, чтобы начать</p>
+    </div>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
