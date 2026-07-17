@@ -104,6 +104,48 @@
     #overlay-controls { margin-top: 10px; color: #7b8ca0; font-size: 13.5px; line-height: 1.9; letter-spacing: .06em; }
     #overlay-hint { margin-top: 26px; font-size: 15px; color: #ffd589; letter-spacing: .18em; animation: pulse 1.6s infinite; }
     @keyframes pulse { 50% { opacity: .4; } }
+
+    #btn-char {
+      margin-top: 18px; padding: 10px 22px; font-size: 13px; letter-spacing: .14em;
+      border: 1px solid rgba(255,255,255,.35); border-radius: 20px; color: #dfe6ee;
+      background: rgba(255,255,255,.06); cursor: pointer; transition: border-color .15s, background .15s;
+    }
+    #btn-char:hover { border-color: #ffd589; background: rgba(255,213,137,.12); }
+
+    #charselect {
+      position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 28px;
+      background: rgba(5, 8, 13, .97); cursor: default;
+    }
+    #charselect.hidden { display: none; }
+    #charselect h2 { font-size: 26px; letter-spacing: .3em; font-weight: 700; }
+    #char-grid { display: flex; gap: 22px; flex-wrap: wrap; justify-content: center; }
+    .char-card {
+      width: 180px; border: 1.5px solid rgba(255,255,255,.2); border-radius: 12px;
+      padding: 12px; cursor: pointer; background: rgba(255,255,255,.04);
+      transition: border-color .15s, transform .15s; position: relative;
+    }
+    .char-card:hover { transform: translateY(-3px); }
+    .char-card.selected { border-color: #ffd589; box-shadow: 0 0 24px rgba(255,213,137,.25); }
+    .char-card.locked { opacity: .35; cursor: default; }
+    .char-photo {
+      width: 100%; height: 190px; border-radius: 8px; background-size: cover;
+      background-position: center 15%;
+    }
+    .char-photo.empty {
+      display: flex; align-items: center; justify-content: center;
+      font-size: 64px; color: rgba(255,255,255,.25); background: rgba(255,255,255,.05);
+    }
+    .char-name { margin-top: 10px; font-size: 15px; letter-spacing: .18em; font-weight: 700; }
+    .char-desc { margin-top: 4px; font-size: 11.5px; color: #8fa2b8; letter-spacing: .05em; }
+    .char-badge {
+      position: absolute; top: 18px; left: 18px; padding: 3px 10px; border-radius: 10px;
+      background: #ffd589; color: #1a1408; font-size: 10px; font-weight: 700; letter-spacing: .12em;
+      display: none;
+    }
+    .char-card.selected .char-badge { display: block; }
+    #char-back { font-size: 14px; color: #ffd589; letter-spacing: .16em; cursor: pointer; }
+    #char-back:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
@@ -131,6 +173,29 @@
         ЛКМ — огонь · ПКМ — прицел · R — перезарядка
       </div>
       <p id="overlay-hint">Кликните, чтобы начать</p>
+      <div id="btn-char">ПЕРСОНАЖ: АРТЁМ ▸</div>
+    </div>
+    <div id="charselect" class="hidden">
+      <h2>ВЫБОР ПЕРСОНАЖА</h2>
+      <div id="char-grid">
+        <div class="char-card" data-char="artem">
+          <div class="char-photo" style="background-image:url('ui/artem_face.jpg')"></div>
+          <div class="char-name">АРТЁМ</div>
+          <div class="char-desc">Ночной смотритель терм</div>
+          <div class="char-badge">ВЫБРАН</div>
+        </div>
+        <div class="char-card locked">
+          <div class="char-photo empty">?</div>
+          <div class="char-name">СКОРО</div>
+          <div class="char-desc">Слот свободен</div>
+        </div>
+        <div class="char-card locked">
+          <div class="char-photo empty">?</div>
+          <div class="char-name">СКОРО</div>
+          <div class="char-desc">Слот свободен</div>
+        </div>
+      </div>
+      <p id="char-back">← НАЗАД</p>
     </div>
   </div>
   <script type="module" src="/src/main.ts"></script>

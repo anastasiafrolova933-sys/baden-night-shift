@@ -4,6 +4,7 @@ import { CONFIG } from '../core/config';
 import { events } from '../core/EventBus';
 import { Health } from '../systems/Health';
 import { findBone } from '../core/ModelLoader';
+import { selectedCharacter } from '../core/characters';
 import type { CharacterAsset } from '../core/ModelLoader';
 import type { Input } from '../core/Input';
 import type { Level } from '../world/Level';
@@ -75,18 +76,22 @@ export class PlayerController {
    * за мировыми позициями костей (без возни с локальными осями скелета).
    */
   private dressUpHero(model: THREE.Group): void {
-    model.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const m of mats) {
-        const mat = m as THREE.MeshPhongMaterial;
-        if (mat.name === 'Topmat') mat.color.set(0x232327);        // чёрная футболка
-        else if (mat.name === 'Bottommat') mat.color.set(0x2c3a56); // тёмный деним
-        else if (mat.name === 'Hairmat') mat.color.set(0x3a2b1c);   // каштановые волосы
-        else if (mat.name === 'Shoesmat') mat.color.set(0x6f7276);  // тёмные кроссовки
-      }
-    });
+    // перекраска/борода/тату — стиль конкретно Артёма; винтовка нужна любому герою
+    const isArtem = selectedCharacter().id === 'artem';
+    if (isArtem) {
+      model.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          const mat = m as THREE.MeshPhongMaterial;
+          if (mat.name === 'Topmat') mat.color.set(0x232327);        // чёрная футболка
+          else if (mat.name === 'Bottommat') mat.color.set(0x2c3a56); // тёмный деним
+          else if (mat.name === 'Hairmat') mat.color.set(0x3a2b1c);   // каштановые волосы
+          else if (mat.name === 'Shoesmat') mat.color.set(0x6f7276);  // тёмные кроссовки
+        }
+      });
+    }
 
     this.headBone = findBone(model, 'mixamorigHead');
     this.handBone = findBone(model, 'mixamorigRightHand');
@@ -125,18 +130,20 @@ export class PlayerController {
         return;
       }
     };
-    // джинсы до кроссовок (голени)
-    const denim = new THREE.MeshStandardMaterial({ color: 0x1f2a42, roughness: 0.85 });
-    sleeve('mixamorigLeftLeg', 'mixamorigLeftFoot', 0.078, denim);
-    sleeve('mixamorigRightLeg', 'mixamorigRightFoot', 0.078, denim);
-    // тату-рукава на предплечьях — с узорной текстурой
-    const inkMat = new THREE.MeshStandardMaterial({ map: this.makeTattooTexture(), roughness: 0.8 });
-    sleeve('mixamorigLeftForeArm', 'mixamorigLeftHand', 0.047, inkMat);
-    sleeve('mixamorigRightForeArm', 'mixamorigRightHand', 0.047, inkMat);
+    if (isArtem) {
+      // джинсы до кроссовок (голени)
+      const denim = new THREE.MeshStandardMaterial({ color: 0x1f2a42, roughness: 0.85 });
+      sleeve('mixamorigLeftLeg', 'mixamorigLeftFoot', 0.078, denim);
+      sleeve('mixamorigRightLeg', 'mixamorigRightFoot', 0.078, denim);
+      // тату-рукава на предплечьях — с узорной текстурой
+      const inkMat = new THREE.MeshStandardMaterial({ map: this.makeTattooTexture(), roughness: 0.8 });
+      sleeve('mixamorigLeftForeArm', 'mixamorigLeftHand', 0.047, inkMat);
+      sleeve('mixamorigRightForeArm', 'mixamorigRightHand', 0.047, inkMat);
+    }
 
     // борода — крепится к кости головы (поворачивается вместе с ней);
     // оси кости определяем в bind-позе: какая смотрит «вперёд», какая «вверх»
-    if (this.headBone) {
+    if (isArtem && this.headBone) {
       const head = this.headBone;
       const beard = new THREE.Mesh(
         new THREE.SphereGeometry(0.055, 10, 8),

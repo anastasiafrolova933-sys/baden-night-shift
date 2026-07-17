@@ -3,7 +3,9 @@ import { Input } from './Input';
 import { Effects } from './Effects';
 import { Sound } from './Sound';
 import { loadCharacter } from './ModelLoader';
+import { selectedCharacter } from './characters';
 import { Zombie } from '../enemies/Zombie';
+import { CharacterSelect } from '../ui/CharacterSelect';
 import { events } from './EventBus';
 import { Level } from '../world/Level';
 import { FlowField } from '../world/FlowField';
@@ -89,23 +91,17 @@ export class Game {
 
     document.getElementById('overlay')!.addEventListener('click', () => this.onOverlayClick());
 
+    new CharacterSelect();
     this.hud.showOverlay('start');
     this.renderer.setAnimationLoop(() => this.tick());
     void this.loadModels();
   }
 
-  /** Фоновая загрузка Mixamo-моделей; при неудаче остаёмся на low-poly. */
+  /** Фоновая загрузка Mixamo-моделей выбранного героя; при неудаче остаёмся на low-poly. */
   private async loadModels(): Promise<void> {
+    const heroDef = selectedCharacter();
     const [hero, zombie] = await Promise.all([
-      loadCharacter('models/artem.fbx', {
-        rifle_idle: 'models/rifle_idle.fbx',
-        rifle_walk: 'models/rifle_walk.fbx',
-        rifle_run: 'models/rifle_run.fbx',
-        rifle_fire: 'models/rifle_fire.fbx',
-        rifle_reload: 'models/rifle_reload.fbx',
-        jump: 'models/jump.fbx',
-        death: 'models/death.fbx',
-      }),
+      loadCharacter(heroDef.model, heroDef.anims),
       loadCharacter('models/zombie.fbx', {
         z_idle: 'models/z_idle.fbx',
         z_walk: 'models/z_walk.fbx',
