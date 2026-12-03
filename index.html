@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Ночная смена — Баден-Баден</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { overflow: hidden; background: #06080c; font-family: 'Segoe UI', system-ui, sans-serif; color: #dfe6ee; overscroll-behavior: none; }
+    canvas { display: block; touch-action: none; }
+
+    /* сенсорное управление (создаётся только на тач-устройствах) */
+    #touch-ui { position: absolute; inset: 0; pointer-events: none; }
+    #touch-ui * { touch-action: none; user-select: none; -webkit-user-select: none; }
+    #look-zone { position: absolute; inset: 0; pointer-events: auto; }
+    #joy-zone { position: absolute; left: 0; bottom: 0; width: 46%; height: 60%; pointer-events: auto; }
+    #joy-base {
+      position: absolute; width: 110px; height: 110px; margin: -55px 0 0 -55px; border-radius: 50%;
+      background: rgba(255,255,255,.07); border: 1.5px solid rgba(255,255,255,.25); display: none;
+    }
+    #joy-stick {
+      position: absolute; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%;
+      background: rgba(255,255,255,.28); display: none;
+    }
+    .tbtn {
+      position: absolute; border-radius: 50%; pointer-events: auto;
+      background: rgba(255,255,255,.09); border: 1.5px solid rgba(255,255,255,.3);
+      color: #dfe6ee; font-size: 11px; letter-spacing: .08em; font-weight: 600;
+      display: flex; align-items: center; justify-content: center; text-align: center;
+    }
+    .tbtn:active, .tbtn.on { background: rgba(255,213,137,.35); border-color: #ffd589; }
+    #btn-fire { right: 26px; bottom: 60px; width: 86px; height: 86px; font-size: 13px; }
+    #btn-aim { right: 126px; bottom: 130px; width: 60px; height: 60px; }
+    #btn-jump { right: 132px; bottom: 48px; width: 60px; height: 60px; }
+    #btn-reload { right: 40px; bottom: 166px; width: 48px; height: 48px; }
+
+    #hud { position: fixed; inset: 0; pointer-events: none; user-select: none; }
+
+    #crosshair {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      width: 26px; height: 26px; border: 1.5px solid rgba(255,255,255,.6); border-radius: 50%;
+      transition: width .15s, height .15s, border-color .15s;
+    }
+    #crosshair span {
+      position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px;
+      background: #fff; border-radius: 50%;
+    }
+    #crosshair.aiming { width: 14px; height: 14px; border-color: #ffd589; }
+    #crosshair.hidden { display: none; }
+
+    #topbar {
+      position: absolute; top: 18px; left: 0; right: 0; display: flex; justify-content: center; gap: 46px;
+      font-size: 15px; letter-spacing: .14em; text-shadow: 0 1px 6px #000;
+    }
+
+    #bottombar {
+      position: absolute; bottom: 22px; left: 26px; right: 26px;
+      display: flex; justify-content: space-between; align-items: flex-end;
+    }
+    #player-name { font-size: 11px; letter-spacing: .3em; color: #9fb2c8; margin-bottom: 5px; }
+    #hp-wrap {
+      width: 250px; height: 14px; background: rgba(255,255,255,.09);
+      border: 1px solid rgba(255,255,255,.18); border-radius: 7px; position: relative; overflow: hidden;
+    }
+    #hp-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #37c26e, #7ee29a); transition: width .15s; }
+    #hp-fill.low { background: linear-gradient(90deg, #c23737, #e2827e); }
+    #hp-text {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      font-size: 10px; font-weight: 600; color: #fff; text-shadow: 0 1px 2px #000;
+    }
+    #ammo { font-size: 26px; font-weight: 600; text-shadow: 0 1px 8px #000; font-variant-numeric: tabular-nums; }
+    #ammo.reloading { color: #ffd589; font-size: 18px; }
+    /* в сенсорном режиме патроны уходят влево к HP — справа живут кнопки */
+    body.touch #bottombar { justify-content: flex-start; align-items: center; gap: 16px; }
+    body.touch #hp-wrap { width: 140px; }
+    body.touch #ammo { font-size: 18px; }
+    body.touch #ammo.reloading { font-size: 13px; }
+
+    /* подсказка клавиш внизу по центру; H — скрыть */
+    #keys {
+      position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%);
+      width: max-content; max-width: calc(100% - 600px);
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 14px;
+      font-size: 11.5px; letter-spacing: .04em; color: rgba(223, 230, 238, .8);
+      text-shadow: 0 1px 3px #000;
+    }
+    #keys span { white-space: nowrap; }
+    #keys kbd {
+      display: inline-block; min-width: 20px; padding: 1px 6px; margin-right: 5px;
+      border: 1px solid rgba(255, 255, 255, .38); border-bottom-width: 2px; border-radius: 5px;
+      background: rgba(10, 14, 22, .45); color: #fff; text-align: center;
+      font: 600 10.5px/1.45 'Segoe UI', system-ui, sans-serif; letter-spacing: .03em;
+    }
+    #keys kbd.hot { border-color: #ffd589; color: #ffd589; }
+    #keys.hidden { display: none; }
+    /* узкое окно: подсказка поднимается над полоской HP и патронами */
+    @media (max-width: 1100px) { #keys { bottom: 74px; max-width: calc(100% - 28px); gap: 5px 11px; } }
+    @media (max-width: 560px) { #keys { font-size: 10.5px; } #keys kbd { font-size: 9.5px; padding: 0 4px; } }
+
+    #banner {
+      position: absolute; top: 22%; width: 100%; text-align: center;
+      font-size: 44px; font-weight: 700; letter-spacing: .3em; opacity: 0; transition: opacity .35s;
+      text-shadow: 0 2px 18px rgba(200, 40, 30, .55);
+    }
+    #banner.show { opacity: 1; }
+    #banner small { display: block; font-size: 15px; letter-spacing: .2em; opacity: .8; margin-top: 8px; font-weight: 400; }
+
+    #vignette { position: absolute; inset: 0; box-shadow: inset 0 0 150px 60px rgba(180, 20, 10, .9); opacity: 0; }
+
+    #overlay {
+      position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; background: rgba(6, 9, 14, .82); backdrop-filter: blur(3px);
+      pointer-events: auto; cursor: pointer; text-align: center; overflow: hidden;
+    }
+    #overlay.hidden { display: none; }
+    /* заставка: размытый портрет героя с карточки-референса */
+    #overlay.start::before {
+      content: ''; position: absolute; inset: -30px;
+      background: url('ui/artem_face.jpg') center 20% / cover no-repeat;
+      filter: blur(8px) brightness(.68) saturate(.9);
+      opacity: .62;
+    }
+    #overlay.start::after {
+      content: ''; position: absolute; inset: 0;
+      background: radial-gradient(ellipse at center, transparent 42%, rgba(6, 9, 14, .82) 100%);
+    }
+    #overlay > * { position: relative; z-index: 1; }
+    #overlay h1 { font-size: 50px; letter-spacing: .26em; font-weight: 800; text-shadow: 0 0 30px rgba(120, 180, 255, .35); }
+    #overlay-sub { color: #9fb2c8; letter-spacing: .1em; }
+    #overlay-controls { margin-top: 10px; color: #7b8ca0; font-size: 13.5px; line-height: 1.9; letter-spacing: .06em; }
+    #overlay-hint { margin-top: 26px; font-size: 15px; color: #ffd589; letter-spacing: .18em; animation: pulse 1.6s infinite; }
+    @keyframes pulse { 50% { opacity: .4; } }
+
+    #btn-char {
+      margin-top: 18px; padding: 10px 22px; font-size: 13px; letter-spacing: .14em;
+      border: 1px solid rgba(255,255,255,.35); border-radius: 20px; color: #dfe6ee;
+      background: rgba(255,255,255,.06); cursor: pointer; transition: border-color .15s, background .15s;
+    }
+    #btn-char:hover { border-color: #ffd589; background: rgba(255,213,137,.12); }
+
+    #charselect {
+      position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 28px;
+      background: rgba(5, 8, 13, .97); cursor: default;
+    }
+    #charselect.hidden { display: none; }
+    #charselect h2 { font-size: 26px; letter-spacing: .3em; font-weight: 700; }
+    #char-grid { display: flex; gap: 22px; flex-wrap: wrap; justify-content: center; }
+    .char-card {
+      width: 180px; border: 1.5px solid rgba(255,255,255,.2); border-radius: 12px;
+      padding: 12px; cursor: pointer; background: rgba(255,255,255,.04);
+      transition: border-color .15s, transform .15s; position: relative;
+    }
+    .char-card:hover { transform: translateY(-3px); }
+    .char-card.selected { border-color: #ffd589; box-shadow: 0 0 24px rgba(255,213,137,.25); }
+    .char-card.locked { opacity: .35; cursor: default; }
+    .char-photo {
+      width: 100%; height: 190px; border-radius: 8px; background-size: cover;
+      background-position: center 15%;
+    }
+    .char-photo.empty {
+      display: flex; align-items: center; justify-content: center;
+      font-size: 64px; color: rgba(255,255,255,.25); background: rgba(255,255,255,.05);
+    }
+    .char-name { margin-top: 10px; font-size: 15px; letter-spacing: .18em; font-weight: 700; }
+    .char-desc { margin-top: 4px; font-size: 11.5px; color: #8fa2b8; letter-spacing: .05em; }
+    .char-badge {
+      position: absolute; top: 18px; left: 18px; padding: 3px 10px; border-radius: 10px;
+      background: #ffd589; color: #1a1408; font-size: 10px; font-weight: 700; letter-spacing: .12em;
+      display: none;
+    }
+    .char-card.selected .char-badge { display: block; }
+    #char-back { font-size: 14px; color: #ffd589; letter-spacing: .16em; cursor: pointer; }
+    #char-back:hover { text-decoration: underline; }
+  </style>
+  <script type="module" crossorigin src="./assets/index-1nDTKu43.js"></script>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="hud">
+    <div id="crosshair" class="hidden"><span></span></div>
+    <div id="topbar">
+      <div id="wave">ВОЛНА —</div>
+      <div id="score">СЧЁТ 0</div>
+    </div>
+    <div id="bottombar">
+      <div>
+        <div id="player-name">АРТЁМ</div>
+        <div id="hp-wrap"><div id="hp-fill"></div><div id="hp-text">100</div></div>
+      </div>
+      <div id="ammo">30 / ∞</div>
+    </div>
+    <div id="keys" class="hidden">
+      <span><kbd>W A S D</kbd>ходьба</span>
+      <span><kbd>Shift</kbd>бег</span>
+      <span><kbd>Пробел</kbd>прыжок</span>
+      <span><kbd>ЛКМ</kbd>огонь</span>
+      <span><kbd>ПКМ</kbd>прицел</span>
+      <span><kbd>R</kbd>перезарядка</span>
+      <span><kbd class="hot">C</kbd>осмотреться (держать)</span>
+      <span><kbd>Esc</kbd>пауза</span>
+      <span><kbd>H</kbd>скрыть подсказку</span>
+    </div>
+    <div id="banner"></div>
+    <div id="vignette"></div>
+    <div id="overlay">
+      <h1 id="overlay-title">НОЧНАЯ СМЕНА</h1>
+      <p id="overlay-sub">Термы «Баден-Баден» · Уктус — прототип</p>
+      <div id="overlay-controls">
+        WASD — движение · SHIFT — бег · ПРОБЕЛ — прыжок<br />
+        ЛКМ — огонь · ПКМ — прицел · R — перезарядка<br />
+        C (держать) — осмотреться, облететь героя · ESC — пауза
+      </div>
+      <p id="overlay-hint">Кликните, чтобы начать</p>
+      <div id="btn-char">ПЕРСОНАЖ: АРТЁМ ▸</div>
+    </div>
+    <div id="charselect" class="hidden">
+      <h2>ВЫБОР ПЕРСОНАЖА</h2>
+      <div id="char-grid">
+        <div class="char-card" data-char="artem">
+          <div class="char-photo" style="background-image:url('ui/artem_face.jpg')"></div>
+          <div class="char-name">АРТЁМ</div>
+          <div class="char-desc">Ночной смотритель терм</div>
+          <div class="char-badge">ВЫБРАН</div>
+        </div>
+        <div class="char-card locked">
+          <div class="char-photo empty">?</div>
+          <div class="char-name">СКОРО</div>
+          <div class="char-desc">Слот свободен</div>
+        </div>
+        <div class="char-card locked">
+          <div class="char-photo empty">?</div>
+          <div class="char-name">СКОРО</div>
+          <div class="char-desc">Слот свободен</div>
+        </div>
+      </div>
+      <p id="char-back">← НАЗАД</p>
+    </div>
+  </div>
+</body>
+</html>
