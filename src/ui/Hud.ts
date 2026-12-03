@@ -30,7 +30,11 @@ export class Hud {
     overlayTitle: document.getElementById('overlay-title')!,
     overlaySub: document.getElementById('overlay-sub')!,
     overlayHint: document.getElementById('overlay-hint')!,
+    keys: document.getElementById('keys')!,
   };
+  /** Подсказка клавиш внизу экрана скрыта игроком (H). */
+  private keysHidden = false;
+  toggleKeys(): void { this.keysHidden = !this.keysHidden; }
 
   /** Сенсорный режим — меняет подсказки «кликните» → «коснитесь». */
   touchMode = false;
@@ -67,6 +71,8 @@ export class Hud {
     this.setText(this.el.score, `СЧЁТ ${s.score}`);
     this.el.crosshair.classList.toggle('aiming', s.aiming);
     this.el.crosshair.classList.toggle('hidden', !s.inGame);
+    // на телефоне подсказок не нужно — там подписанные кнопки
+    this.el.keys.classList.toggle('hidden', !s.inGame || this.keysHidden || this.touchMode);
   }
 
   showBanner(main: string, sub: string): void {

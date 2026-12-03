@@ -39,6 +39,12 @@ export class PlayerController {
   private mixer: THREE.AnimationMixer | null = null;
   private actions = new Map<string, THREE.AnimationAction>();
   private currentAction = '';
+  /**
+   * Доигранный выстрел: застыл на последнем кадре (clampWhenFinished) и всё ещё
+   * в смеси с весом 1. Следующая анимация обязана погасить его кроссфейдом —
+   * иначе герой навсегда «полуприседает» и проваливается ногами в пол.
+   */
+  private finishedAction: THREE.AnimationAction | null = null;
   private deathPlayed = false;
   rifleProp: THREE.Group | null = null;   // доступ для подгонки позы
   beardProp: THREE.Mesh | null = null;
@@ -63,11 +69,37 @@ export class PlayerController {
     this.model = model;
     this.mixer = new THREE.AnimationMixer(model);
     for (const [name, clip] of asset.clips) this.actions.set(name, this.mixer.clipAction(clip));
-    this.mixer.addEventListener('finished', () => {
-      if (this.currentAction === 'rifle_fire') this.currentAction = '';
+    this.mixer.addEventListener('finished', (e) => {
+      if (this.currentAction !== 'rifle_fire' || e.action !== this.actions.get('rifle_fire')) return;
+      this.finishedAction = e.action;
+      this.currentAction = '';
     });
     this.dressUpHero(model);
     this.play('rifle_idle');
+    this.groundModel(model);
+  }
+
+  /**
+   * Стопы ровно на полу: в стойке опускаем/поднимаем модель так, чтобы нижняя
+   * точка меша совпала с землёй. Таз под рост подогнан при загрузке, но размер
+   * стопы и толщина подошвы у моделей разные — остаются сантиметры (у портретного
+   * Артёма ≈2,4 см в полу, у Remy — 0).
+   */
+  private groundModel(model: THREE.Group): void {
+    if (!this.mixer) return;
+    this.mixer.update(0);
+    this.mesh.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    model.traverse((o) => {
+      if ((o as THREE.SkinnedMesh).isSkinnedMesh) box.expandByObject(o, true);
+    });
+    if (box.isEmpty()) return;
+    const lowest = this.mesh.worldToLocal(new THREE.Vector3(0, box.min.y, 0)).y;
+    // больше 15 см — значит, стойка не применилась (T-поза и т.п.): не трогаем
+    if (Math.abs(lowest) > 0.005 && Math.abs(lowest) < 0.15) {
+      model.position.y -= lowest;
+      console.info(`[models] герой: стопы на пол (${(-lowest * 100).toFixed(1)} см)`);
+    }
   }
 
   /**
@@ -76,9 +108,10 @@ export class PlayerController {
    * за мировыми позициями костей (без возни с локальными осями скелета).
    */
   private dressUpHero(model: THREE.Group): void {
-    // перекраска/борода/тату — стиль конкретно Артёма; винтовка нужна любому герою
-    const isArtem = selectedCharacter().id === 'artem';
-    if (isArtem) {
+    // перекраска/борода/тату — дорисовка образа на базовой модели (флаг stylize
+    // в реестре героев); у портретной модели всё уже в текстурах. Винтовка — всем.
+    const stylize = selectedCharacter().stylize === true;
+    if (stylize) {
       model.traverse((o) => {
         const mesh = o as THREE.Mesh;
         if (!mesh.isMesh) return;
@@ -130,7 +163,7 @@ export class PlayerController {
         return;
       }
     };
-    if (isArtem) {
+    if (stylize) {
       // джинсы до кроссовок (голени)
       const denim = new THREE.MeshStandardMaterial({ color: 0x1f2a42, roughness: 0.85 });
       sleeve('mixamorigLeftLeg', 'mixamorigLeftFoot', 0.078, denim);
@@ -143,7 +176,7 @@ export class PlayerController {
 
     // борода — крепится к кости головы (поворачивается вместе с ней);
     // оси кости определяем в bind-позе: какая смотрит «вперёд», какая «вверх»
-    if (isArtem && this.headBone) {
+    if (stylize && this.headBone) {
       const head = this.headBone;
       const beard = new THREE.Mesh(
         new THREE.SphereGeometry(0.055, 10, 8),
@@ -223,7 +256,8 @@ export class PlayerController {
     if (!this.mixer || this.currentAction === name) return;
     const action = this.actions.get(name);
     if (!action) return;
-    const prev = this.actions.get(this.currentAction);
+    const prev = this.actions.get(this.currentAction) ?? this.finishedAction ?? undefined;
+    this.finishedAction = null;
     action.reset();
     if (once) {
       action.setLoop(THREE.LoopOnce, 1);
@@ -528,7 +562,8 @@ export class PlayerController {
         this.deathPlayed = true;
         const action = this.actions.get('death');
         if (action) {
-          const prev = this.actions.get(this.currentAction);
+          const prev = this.actions.get(this.currentAction) ?? this.finishedAction ?? undefined;
+          this.finishedAction = null;
           action.reset().setLoop(THREE.LoopOnce, 1);
           action.clampWhenFinished = true;
           action.play();
@@ -561,6 +596,7 @@ export class PlayerController {
     if (this.mixer) {
       this.mixer.stopAllAction();
       this.currentAction = '';
+      this.finishedAction = null;
       this.play('rifle_idle');
     }
     this.health.reset();

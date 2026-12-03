@@ -7,7 +7,7 @@ import { selectedCharacter } from './characters';
 import { Zombie } from '../enemies/Zombie';
 import { CharacterSelect } from '../ui/CharacterSelect';
 import { events } from './EventBus';
-import { Level } from '../world/Level';
+import { ATMOSPHERE, Level } from '../world/Level';
 import { FlowField } from '../world/FlowField';
 import { ThirdPersonCamera } from '../player/ThirdPersonCamera';
 import { PlayerController } from '../player/PlayerController';
@@ -19,6 +19,9 @@ import { Hud } from '../ui/Hud';
 import { TouchControls } from '../ui/TouchControls';
 
 type GameState = 'menu' | 'playing' | 'gameover';
+
+/** Доворот у края окна без захвата мыши: «мышь едет» со скоростью, пикс/с (≈2 рад/с). */
+const EDGE_TURN_PX = 900;
 
 // Корневой класс: рендерер, сцена, игровой цикл, состояния меню/игра/поражение.
 // ?debug=1 — игра идёт без pointer lock (для автопроверок).
@@ -46,6 +49,8 @@ export class Game {
   private clock = new THREE.Clock();
   private muzzleTmp = new THREE.Vector3();
   private groanTimer = 2;
+  /** Пауза по Esc, когда мышь не захвачена (input.freeMouse): выходить из захвата нечем. */
+  private freePause = false;
 
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -54,11 +59,12 @@ export class Game {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.3;
+    this.renderer.toneMappingExposure = ATMOSPHERE.exposure;
     container.appendChild(this.renderer.domElement);
 
-    this.scene.background = new THREE.Color(0x0b0f16);
-    this.scene.fog = new THREE.Fog(0x0b0f16, 14, 95);
+    // небо рисует купол уровня (Level.buildSky); фон — на случай щелей
+    this.scene.background = new THREE.Color(ATMOSPHERE.fog);
+    this.scene.fog = new THREE.Fog(ATMOSPHERE.fog, ATMOSPHERE.fogNear, ATMOSPHERE.fogFar);
 
     const cam = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 200);
 
@@ -135,6 +141,7 @@ export class Game {
       this.startGame();
     } else {
       // пауза — вернуть захват мыши
+      this.freePause = false;
       void this.input.requestLock();
       this.hud.hideOverlay();
     }
@@ -142,6 +149,7 @@ export class Game {
 
   startGame(): void {
     this.state = 'playing';
+    this.freePause = false;
     this.player.reset();
     this.weapon.reset();
     this.manager.startGame();
@@ -171,18 +179,30 @@ export class Game {
   private tick(): void {
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const playing = this.state === 'playing';
-    const paused = playing && !this.input.locked && !this.debug && !this.touchMode;
+    if (playing && this.input.freeMouse && this.input.wasPressed('Escape')) this.freePause = true;
+    // без захвата мыши (запрещён браузером) пауза только по Esc, иначе — пока мышь не захвачена
+    const paused = playing && !this.debug && !this.touchMode
+      && (this.input.freeMouse ? this.freePause : !this.input.locked);
+    if (!playing || paused) this.camera.setOrbiting(false);
 
     if (playing && !paused) {
       // страховка от гонки: захват мыши пришёл асинхронно, а «ПАУЗА» уже
       // успела перерисоваться — при захваченной мыши по ней не кликнуть
       if (this.hud.overlayMode === 'pause') this.hud.hideOverlay();
-      this.camera.handleMouse(this.input.mouseDX, this.input.mouseDY);
-      this.camera.setAiming(this.input.aimHeld);
+      // C — «осмотреться»: мышь облетает камерой героя (можно заглянуть в лицо)
+      this.camera.setOrbiting(this.input.isDown('KeyC'));
+      if (this.input.wasPressed('KeyH')) this.hud.toggleKeys();
+      this.camera.handleMouse(
+        this.input.mouseDX + this.input.edgeTurn() * EDGE_TURN_PX * dt,
+        this.input.mouseDY
+      );
+      // пока камера не за спиной, прицел смотрит не туда — не целимся и не стреляем
+      const orbiting = this.camera.isOrbiting;
+      this.camera.setAiming(this.input.aimHeld && !orbiting);
       this.player.update(dt, this.weapon.reloading);
       this.weapon.update(
         dt,
-        this.input.fireHeld,
+        this.input.fireHeld && !orbiting,
         this.input.wasPressed('KeyR'),
         this.camera,
         this.player.muzzleWorld(this.muzzleTmp),

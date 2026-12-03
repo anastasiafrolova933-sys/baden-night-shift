@@ -39,6 +39,47 @@ function stripRootXZ(clip: THREE.AnimationClip): void {
   }
 }
 
+/**
+ * Настоящий таз (Hips): в FBX Mixamo бывают кости-дубли с нулевыми
+ * смещениями, поэтому берём кость с наибольшей высотой.
+ */
+function findHips(root: THREE.Object3D): THREE.Object3D | null {
+  let best: THREE.Object3D | null = null;
+  root.traverse((o) => {
+    if (o.name !== 'mixamorigHips') return;
+    if (!best || Math.abs(o.position.y) > Math.abs(best.position.y)) best = o;
+  });
+  return best;
+}
+
+/**
+ * Высота таза над стопами — в пространстве родителя таза. У моделей Mixamo
+ * стопы не всегда в нуле: если модель загружали с центром посередине тела,
+ * ноль оказывается на уровне пояса. В файлах анимаций (без меша) стопы в нуле.
+ */
+function hipsHeight(root: THREE.Object3D, hips: THREE.Object3D): number {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  if (box.isEmpty() || !hips.parent) return hips.position.y;
+  const feet = hips.parent.worldToLocal(new THREE.Vector3(0, box.min.y, 0));
+  return hips.position.y - feet.y;
+}
+
+/**
+ * Клипы скачаны под конкретный скелет (Remy), а играть их может другой
+ * Mixamo-персонаж другого роста. Вращения костей переносятся как есть,
+ * а смещение таза масштабируем под рост модели — иначе ноги уходят в пол
+ * или герой парит над землёй. Треки таза в клипах Mixamo — «стопы в нуле»,
+ * поэтому достаточно масштаба по отношению высот таза над стопами.
+ */
+function scaleHips(clip: THREE.AnimationClip, k: number): void {
+  for (const track of clip.tracks) {
+    if (!track.name.endsWith('Hips.position')) continue;
+    const v = track.values;
+    for (let i = 0; i < v.length; i++) v[i] *= k;
+  }
+}
+
 /** Клипы, где root motion надо зачистить (циклы движения и атаки). */
 const STRIP_XZ = new Set(['rifle_walk', 'rifle_run', 'z_walk', 'z_run', 'z_attack']);
 
@@ -62,15 +103,40 @@ export async function loadCharacter(
 ): Promise<CharacterAsset | null> {
   const scene = await loadFbx(modelUrl);
   if (!scene) return null;
+  const modelHips = findHips(scene);
+  // высота таза «стопы в нуле»: из T-позы, которую Mixamo кладёт в файл модели
+  // (так у своих же клипов множитель ровно 1); нет T-позы — по габаритам меша
+  const tposeHips = scene.animations?.[0]?.tracks.find((t) => t.name.endsWith('Hips.position'));
+  const modelHipH = tposeHips && tposeHips.values.length >= 3
+    ? tposeHips.values[1]
+    : modelHips ? hipsHeight(scene, modelHips) : 0;
+  const boneNames = new Set<string>();
+  scene.traverse((o) => { if ((o as THREE.Bone).isBone) boneNames.add(o.name); });
 
   const clips = new Map<string, THREE.AnimationClip>();
   await Promise.all(
     Object.entries(animUrls).map(async ([name, url]) => {
       const fbx = await loadFbx(url);
       const clip = fbx?.animations?.[0];
-      if (!clip) return;
+      if (!fbx || !clip) return;
       clip.name = name;
       if (STRIP_XZ.has(name)) stripRootXZ(clip);
+      // рост модели ≠ рост скелета, под который скачан клип → подгоняем таз
+      const animHips = findHips(fbx);
+      if (modelHips && animHips) {
+        const animHipH = hipsHeight(fbx, animHips);
+        const k = animHipH > 1e-6 ? modelHipH / animHipH : 1;
+        if (Number.isFinite(k) && k > 0 && Math.abs(k - 1) > 0.02) {
+          scaleHips(clip, k);
+          console.info(`[models] ${name}: таз ×${k.toFixed(3)} под рост модели`);
+        }
+      }
+      // у скелета модели может не быть части костей (скелет Mixamo на 41 кость —
+      // без среднего/безымянного/мизинца): лишние треки выбрасываем
+      if (boneNames.size) {
+        const kept = clip.tracks.filter((t) => boneNames.has(t.name.slice(0, t.name.lastIndexOf('.'))));
+        if (kept.length && kept.length < clip.tracks.length) clip.tracks = kept;
+      }
       clips.set(name, clip);
     })
   );

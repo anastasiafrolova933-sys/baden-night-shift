@@ -6,6 +6,11 @@ export interface CharacterDef {
   portrait: string; // картинка для экрана выбора
   model: string;    // FBX с мешем
   anims: Record<string, string>;
+  /**
+   * Дорисовать образ Артёма поверх базовой модели Mixamo (перекраска, джинсы,
+   * тату-рукава, борода). Для портретной модели — false: всё уже в её текстурах.
+   */
+  stylize?: boolean;
 }
 
 export const CHARACTERS: CharacterDef[] = [
@@ -14,7 +19,10 @@ export const CHARACTERS: CharacterDef[] = [
     name: 'АРТЁМ',
     desc: 'Ночной смотритель терм',
     portrait: 'ui/artem_face.jpg',
-    model: 'models/artem.fbx',
+    // портретная модель: Meshy (фото → 3D, ремеш 53k) + скелет Mixamo (41 кость).
+    // Прежняя база — Remy с дорисовкой образа (models/artem.fbx, stylize: true).
+    model: 'models/artem_real.fbx',
+    stylize: false,
     anims: {
       rifle_idle: 'models/rifle_idle.fbx',
       rifle_walk: 'models/rifle_walk.fbx',

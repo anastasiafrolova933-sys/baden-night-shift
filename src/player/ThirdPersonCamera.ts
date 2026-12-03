@@ -15,8 +15,14 @@ export class ThirdPersonCamera {
   yaw = 0;
   pitch = -0.12;
   lastDist = C.dist; // фактическая дистанция после коллизий (нужна оружию)
+  /**
+   * «Осмотреться» (зажат C): камера облетает героя на этот угол, а тело, ходьба
+   * и прицел остаются по yaw. Отпустили — плавно возвращается за спину.
+   */
+  orbit = 0;
 
   private aiming = false;
+  private orbiting = false;
   private curDist = C.dist;
   private curShoulder = C.shoulder;
   private raycaster = new THREE.Raycaster();
@@ -24,12 +30,17 @@ export class ThirdPersonCamera {
   constructor(readonly camera: THREE.PerspectiveCamera, private level: Level) {}
 
   handleMouse(dx: number, dy: number): void {
-    this.yaw -= dx * C.sens;
+    if (this.orbiting) this.orbit -= dx * C.sens * 1.6;
+    else this.yaw -= dx * C.sens;
     this.pitch = THREE.MathUtils.clamp(this.pitch - dy * C.sens, C.minPitch, C.maxPitch);
   }
 
   setAiming(a: boolean): void { this.aiming = a; }
   get isAiming(): boolean { return this.aiming; }
+
+  setOrbiting(on: boolean): void { this.orbiting = on; }
+  /** Камера не за спиной (облёт или возврат после него): стрелять и целиться нельзя. */
+  get isOrbiting(): boolean { return this.orbiting || Math.abs(this.orbit) > 0.05; }
 
   /** Отдача выстрела. */
   kick(amount: number): void {
@@ -46,17 +57,25 @@ export class ThirdPersonCamera {
     this.camera.fov += (targetFov - this.camera.fov) * k;
     this.camera.updateProjectionMatrix();
 
+    if (!this.orbiting && this.orbit !== 0) {
+      // назад за спину — кратчайшим путём
+      this.orbit = Math.atan2(Math.sin(this.orbit), Math.cos(this.orbit));
+      this.orbit *= Math.exp(-7 * dt);
+      if (Math.abs(this.orbit) < 1e-3) this.orbit = 0;
+    }
+    const yaw = this.yaw + this.orbit;
+
     // точка над плечом игрока
     _pivot.copy(playerPos);
     _pivot.y += C.height;
-    _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    _right.set(Math.cos(yaw), 0, -Math.sin(yaw));
     _pivot.addScaledVector(_right, this.curShoulder);
 
     // направление от pivot к камере (назад с учётом pitch)
     _back.set(
-      Math.sin(this.yaw) * Math.cos(this.pitch),
+      Math.sin(yaw) * Math.cos(this.pitch),
       -Math.sin(this.pitch),
-      Math.cos(this.yaw) * Math.cos(this.pitch)
+      Math.cos(yaw) * Math.cos(this.pitch)
     );
 
     // не даём камере пройти сквозь стены

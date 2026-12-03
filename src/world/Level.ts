@@ -1,10 +1,30 @@
 import * as THREE from 'three';
 import { CONFIG } from '../core/config';
 
-// Уровень «Термы Баден-Баден, Уктус» — ночь.
+// Уровень «Термы Баден-Баден, Уктус» — светлый вечер (до 03.12.2026 была тёмная ночь).
 // Геометрия по референсам: главный корпус с вывеской на севере, лестница на террасу,
 // большой бассейн + детский, деревянные настилы, шезлонги, купол-глэмпинг, сосны по периметру.
 // Коллизии — AABB-боксы: этого достаточно для «серой коробки» с тематической обвязкой.
+
+/**
+ * Атмосфера сцены в одном месте: небо, туман, заливка, солнце, экспозиция.
+ * Светлый вечер: небо ещё голубое, у горизонта тёплая полоса, фонари уже горят.
+ * Темнее/светлее — крутить hemiIntensity, sunIntensity и exposure.
+ */
+export const ATMOSPHERE = {
+  skyTop: 0x3f66b0,      // зенит
+  skyMid: 0x8fa9d9,
+  skyHorizon: 0xe6cfc0,  // тёплая полоса у горизонта
+  fog: 0xd6cdd0,         // в тон горизонту: дальние сосны и забор тают в дымке
+  fogNear: 30,
+  fogFar: 150,
+  hemiSky: 0xc4d4ff,
+  hemiGround: 0x6a5a48,
+  hemiIntensity: 2.0,
+  sun: 0xffe2bd,         // низкое вечернее солнце
+  sunIntensity: 3.0,
+  exposure: 1.4,
+};
 
 export interface AABB {
   minX: number; maxX: number;
@@ -40,6 +60,7 @@ export class Level {
     this.buildPools();
     this.buildFurniture();
     this.buildTrees();
+    this.buildSky();
     this.buildLights();
     this.buildGarlands();
   }
@@ -289,22 +310,66 @@ export class Level {
     }
   }
 
-  private buildLights(): void {
-    this.group.add(new THREE.HemisphereLight(0x33466b, 0x1a1714, 0.75));
+  /**
+   * Купол неба с вертикальным градиентом (горизонт → зенит). Градиент считается
+   * по направлению взгляда из камеры, поэтому горизонт не «ездит» при наклоне камеры.
+   * Радиус 120 < дальней плоскости камеры (200) с запасом на размер уровня.
+   */
+  private buildSky(): void {
+    const sky = new THREE.Mesh(
+      new THREE.SphereGeometry(120, 32, 16),
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+        uniforms: {
+          top: { value: new THREE.Color(ATMOSPHERE.skyTop) },
+          mid: { value: new THREE.Color(ATMOSPHERE.skyMid) },
+          horizon: { value: new THREE.Color(ATMOSPHERE.skyHorizon) },
+        },
+        vertexShader: /* glsl */ `
+          varying vec3 vDir;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vDir = wp.xyz - cameraPosition;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }`,
+        fragmentShader: /* glsl */ `
+          uniform vec3 top;
+          uniform vec3 mid;
+          uniform vec3 horizon;
+          varying vec3 vDir;
+          void main() {
+            float h = normalize(vDir).y;
+            vec3 c = mix(horizon, mid, smoothstep(-0.02, 0.25, h));
+            c = mix(c, top, smoothstep(0.25, 0.8, h));
+            gl_FragColor = vec4(c, 1.0);
+            #include <colorspace_fragment>
+          }`,
+      })
+    );
+    sky.renderOrder = -1;
+    sky.frustumCulled = false;
+    this.group.add(sky);
+  }
 
-    const moon = new THREE.DirectionalLight(0x9db4e8, 1.25);
-    moon.position.set(30, 38, 18);
-    moon.castShadow = true;
+  private buildLights(): void {
+    const A = ATMOSPHERE;
+    this.group.add(new THREE.HemisphereLight(A.hemiSky, A.hemiGround, A.hemiIntensity));
+
+    const sun = new THREE.DirectionalLight(A.sun, A.sunIntensity);
+    sun.position.set(30, 38, 18);
+    sun.castShadow = true;
     // на телефонах тени вдвое легче
     const shadowRes = this.lowSpec ? 1024 : 2048;
-    moon.shadow.mapSize.set(shadowRes, shadowRes);
-    moon.shadow.camera.left = -42;
-    moon.shadow.camera.right = 42;
-    moon.shadow.camera.top = 42;
-    moon.shadow.camera.bottom = -42;
-    moon.shadow.camera.near = 5;
-    moon.shadow.camera.far = 110;
-    this.group.add(moon);
+    sun.shadow.mapSize.set(shadowRes, shadowRes);
+    sun.shadow.camera.left = -42;
+    sun.shadow.camera.right = 42;
+    sun.shadow.camera.top = 42;
+    sun.shadow.camera.bottom = -42;
+    sun.shadow.camera.near = 5;
+    sun.shadow.camera.far = 110;
+    this.group.add(sun);
 
     // тёплые фонари на площади и настиле
     const lampSpots: Array<[number, number]> = [[-16, -12], [16, -13], [-14, 16], [18, 4]];
