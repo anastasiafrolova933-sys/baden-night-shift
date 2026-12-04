@@ -31,7 +31,10 @@ export class Hud {
     overlaySub: document.getElementById('overlay-sub')!,
     overlayHint: document.getElementById('overlay-hint')!,
     keys: document.getElementById('keys')!,
+    doorHint: document.getElementById('door-hint')!,
+    doorHintText: document.getElementById('door-hint-text')!,
   };
+  private doorState: boolean | null | undefined = undefined;
   /** Подсказка клавиш внизу экрана скрыта игроком (H). */
   private keysHidden = false;
   toggleKeys(): void { this.keysHidden = !this.keysHidden; }
@@ -73,6 +76,15 @@ export class Hud {
     this.el.crosshair.classList.toggle('hidden', !s.inGame);
     // на телефоне подсказок не нужно — там подписанные кнопки
     this.el.keys.classList.toggle('hidden', !s.inGame || this.keysHidden || this.touchMode);
+  }
+
+  /** Подсказка у двери: open — дверь сейчас открыта (E закроет), null — дверей рядом нет. */
+  setDoorHint(open: boolean | null): void {
+    if (open === this.doorState) return;
+    this.doorState = open;
+    this.el.doorHint.classList.toggle('hidden', open === null);
+    document.body.classList.toggle('near-door', open !== null);
+    if (open !== null) this.el.doorHintText.textContent = open ? 'закрыть дверь' : 'открыть дверь';
   }
 
   showBanner(main: string, sub: string): void {

@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import type { AABB } from './Level';
 import type { PoolSpec } from './Water';
 import { applyWorldUV, type Surfaces } from './Surfaces';
-import { Kit, inwardNormal, pointInPoly, type KitOpts, type P2 } from './Kit';
+import { Kit, inwardNormal, pointInPoly, rectPoly, type KitOpts, type P2 } from './Kit';
 import { canvas, floorTexture, oakTexture, rng, tex } from './Interior';
+import { buildGableRoof, clipHalf, roofHeight, type GableBay, type RoofMats } from './Roof';
+import { terrainHeight } from './Terrain';
+import type { DoorSpec } from './Doors';
 
 // Банный комплекс (БК) «Баден-Баден Уктус» — по двум листам поэтажного плана, схеме
 // комплекса и фото пользователя (его InteriorBathWing — как список зон и предметов).
@@ -65,7 +68,81 @@ const SAUNA_CEIL = 2.7;
 // граница коридора пулбара и зала с бассейном (по плану — край чаши)
 const L34A = S1(120, 125);
 const L34B = S1(460, 297);
-const POOLHALL: P2[] = [[-11.77, -0.64], L34B, P8, P9];
+// западный торец: на фото с дороги коридор пулбара закрыт глухой стеной с вывеской,
+// зал с бассейном — стеклом до самого конька
+const XW: P2 = [-11.77, -0.64];
+const POOLHALL: P2[] = [XW, L34B, P8, P9];
+
+// Кровли — пологие двускатные со снегом (фото снаружи), карнизы на ROOF, коньки вдоль корпусов.
+// Над входом и вторым коридором вдоль северного ската идёт стеклянная полоса (фото изнутри).
+const ROOF_T = 0.3;
+const BAY_W1: GableBay = { poly: [P1, P2, P8, P9, XW], eaves: [[P1, P2], [P8, P9]], base: ROOF, pitch: 0.35, thick: ROOF_T, ceiling: true, glassGables: [3], over: 0.45 };
+const BAY_W2: GableBay = { poly: [P2, P3, P4, P5, P6, P8], eaves: [[P3, P4], [P6, P5]], base: ROOF, pitch: 0.28, thick: ROOF_T, ceiling: true, glass: { eave: 0, d0: 0.6, d1: 3.2, step: 1.5 }, over: 0.45 };
+const BAY_E: GableBay = { poly: E_ROOF, eaves: [[P4, Q2], [G, F]], base: ROOF, pitch: 0.25, thick: ROOF_T, ceiling: true, glass: { eave: 0, d0: 0.6, d1: 3.2, step: 1.5 }, over: 0.45, deepSkirt: [2] };
+
+// Антресоль (по словам пользователя: «без комнат, просто пустое пространство на 2 этаже, шириной
+// в половину БК — по конец саун, если снизу смотреть»): плита над саунами 7–8 и 12–16, немецким
+// баром и узлом 10–11; фронт — по лицу стен саун. От саун 12–16 вдоль морского бассейна идёт
+// галерея к верхней площадке второго марша лестницы в конце коридора.
+const DECK_BOT = 3.62;   // низ плиты = верх стен саун и бара
+const DECK_TOP = 3.92;   // пол антресоли: 10 + 4 подъёма по 0,28
+const MZ_FRONT = 5.225;  // фронт на листе 2 (оси M) — лицо стен саун 12–16
+const LEN_AD = Math.hypot(D[0] - A[0], D[1] - A[1]);
+const U_AD: P2 = [(D[0] - A[0]) / LEN_AD, (D[1] - A[1]) / LEN_AD];
+const N_AD: P2 = [-U_AD[1], U_AD[0]]; // к югу — в конец коридора
+/** Точка у стены A→D (лестница): s — вдоль от угла A, off — поперёк, в конец коридора. */
+const adAt = (s: number, off = 0): P2 => [A[0] + U_AD[0] * s + N_AD[0] * off, A[1] + U_AD[1] * s + N_AD[1] * off];
+/** Пересечение прямых p1p2 и p3p4. */
+function meet(p1: P2, p2: P2, p3: P2, p4: P2): P2 {
+  const d1x = p2[0] - p1[0];
+  const d1z = p2[1] - p1[1];
+  const d2x = p4[0] - p3[0];
+  const d2z = p4[1] - p3[1];
+  const t = ((p3[0] - p1[0]) * d2z - (p3[1] - p1[1]) * d2x) / (d1x * d2z - d1z * d2x);
+  return [p1[0] + d1x * t, p1[1] + d1z * t];
+}
+/** Линия стены контура a→b, сдвинутая внутрь на off (в толщу стены). */
+function inset(a: P2, b: P2, off: number): [P2, P2] {
+  const n = inwardNormal(a, b, BATH_OUTLINE);
+  return [[a[0] + n[0] * off, a[1] + n[1] * off], [b[0] + n[0] * off, b[1] + n[1] * off]];
+}
+const MEZZ: P2[] = (() => {
+  const xL = (x: number): [P2, P2] => [[x, -20], [x, 40]];
+  const front: [P2, P2] = [M(-10, MZ_FRONT), M(40, MZ_FRONT)];
+  const off1: [P2, P2] = [adAt(0, 2.65), adAt(10, 2.65)];
+  const off2: [P2, P2] = [adAt(0, 5.05), adAt(10, 5.05)];
+  const galS: [P2, P2] = [M(-10, 7.6), M(40, 7.6)];
+  const endX: [P2, P2] = [M(22.8, -5), M(22.8, 20)];
+  const wFG = inset(F, G, 0.2);
+  const wGP = inset(G, P5, 0.2);
+  const wP5 = inset(P5, P6, 0.2);
+  return [
+    [8.7, 8.85], [16.2, 8.85], [16.2, 7.6], [25.85, 7.6],   // фронт бара и саун 7–8
+    meet(...xL(25.85), ...front),
+    meet(...front, ...off1),                                 // фронт саун 12–16 и галереи
+    adAt(5.4, 2.65), adAt(5.4, 5.05),                        // верхняя площадка лестницы
+    meet(...off2, ...galS),
+    meet(...galS, ...endX),                                  // южный край галереи
+    meet(...endX, ...wFG),                                   // торец над саунами (у комнаты 18)
+    meet(...wFG, ...wGP),
+    meet(...wGP, ...wP5),
+    meet(...wP5, ...xL(8.7)),                                // вдоль южного фасада
+  ];
+})();
+/** Края антресоли над пустотой — с ограждением (индексы начала рёбер MEZZ и обрезка). */
+const MEZZ_RAIL: Array<[P2, P2]> = [
+  [MEZZ[0], MEZZ[1]], [MEZZ[1], MEZZ[2]], [MEZZ[2], MEZZ[3]], [MEZZ[3], MEZZ[4]],
+  [MEZZ[4], MEZZ[5]], [MEZZ[5], MEZZ[6]], [MEZZ[7], MEZZ[8]], [MEZZ[8], MEZZ[9]],
+  [MEZZ[9], M(22.8, 10.6)],                                  // дальше — стена комнаты 18
+  [MEZZ[13], [8.7, 13.2]],                                   // южнее лестничной клетки 6
+];
+
+/** Высота потолка БК над точкой: плоский у пулбара, наклонный под скатами W2 и E. */
+function ceilAt(x: number, z: number): number {
+  if (pointInPoly(x, z, BAY_W1.poly)) return ROOF - 0.05;
+  for (const bay of [BAY_W2, BAY_E]) if (pointInPoly(x, z, bay.poly)) return roofHeight(bay, x, z) - ROOF_T;
+  return ROOF;
+}
 
 export interface BathResult {
   shell: THREE.Group;
@@ -76,6 +153,10 @@ export interface BathResult {
   pools: Array<{ spec: PoolSpec; rimW: number; rimH: number }>;
   /** Бурление гидромассажа (круги пены для шейдера воды). */
   foam: Array<{ x: number; z: number; r: number }>;
+  /** Пятна света от фонарей на земле снаружи: x, y (земля), z, радиус. */
+  glows: Array<[number, number, number, number]>;
+  /** Двери (Doors.ts): распахнуты по умолчанию, игрок закрывает. */
+  doors: DoorSpec[];
 }
 
 export function buildBath(surf: Surfaces): BathResult {
@@ -98,25 +179,35 @@ export function buildBath(surf: Surfaces): BathResult {
   const r = rng(808);
   const pools: BathResult['pools'] = [];
   const foam: BathResult['foam'] = [];
+  const glows: BathResult['glows'] = [];
+  const doorSpecs: DoorSpec[] = [];
   const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
   const lerp = (a: P2, b: P2, t: number): P2 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 
   // =====================================================================
   // ОБОЛОЧКА: пол, кровля, фасады
   // =====================================================================
-  for (const [kit, floor, roof] of [[kW, W_POLY, W_POLY], [kE, E_POLY, E_ROOF]] as Array<[Kit, P2[], P2[]]>) {
+  for (const [kit, floor] of [[kW, W_POLY], [kE, E_POLY]] as Array<[Kit, P2[]]>) {
     use(kit);
     k.flat(IN, Mt.floor, floor, FLOOR, true, 1.2);
-    k.prism(S, Mt.roof, roof, ROOF, ROOF + 0.4);
-    k.prism(S, Mt.snow, roof, ROOF + 0.4, ROOF + 0.52, { uv: 2, shadow: false });
-    k.flat(IN, Mt.deck, roof, ROOF - 0.05, false, 2.4);
   }
-  use(kE);
+  {
+    const roofMats: RoofMats = { snow: Mt.snowRoof, ceiling: Mt.deck, gable: Mt.cladDouble, glass: Mt.glass, frame: Mt.frameBlack, fascia: Mt.roof };
+    const cladUV = surf.scale('siding');
+    use(kW);
+    buildGableRoof(BAY_W1, S, IN, roofMats, cladUV);
+    // у пулбара под скатами — плоский тёмный потолок (фото коридора), у бассейна — бирюзовый ниже
+    k.flat(IN, Mt.deck, BAY_W1.poly, ROOF - 0.05, false, 2.4);
+    buildGableRoof(BAY_W2, S, IN, roofMats, cladUV);
+    use(kE);
+    buildGableRoof(BAY_E, S, IN, roofMats, cladUV);
+  }
   // труба на кровле (как на фото с бассейна)
   {
     const [cx, cz] = M(12, 9);
-    k.box(S, Mt.roof, cx - 0.35, cx + 0.35, ROOF, ROOF + 2.4, cz - 0.35, cz + 0.35);
-    k.box(S, Mt.snow, cx - 0.4, cx + 0.4, ROOF + 2.4, ROOF + 2.5, cz - 0.4, cz + 0.4, { shadow: false });
+    const top = roofHeight(BAY_E, cx, cz) + 1.5;
+    k.box(S, Mt.roof, cx - 0.35, cx + 0.35, ROOF, top, cz - 0.35, cz + 0.35);
+    k.box(S, Mt.snow, cx - 0.4, cx + 0.4, top, top + 0.1, cz - 0.4, cz + 0.4, { shadow: false });
   }
 
   // фасады: витражи пулбара и входа, обшивка, зал аэро-гидро со стеклом на три стороны
@@ -127,9 +218,10 @@ export function buildBath(surf: Surfaces): BathResult {
   cladWall(P5, P6, [[10.8, 11.6], [12.8, 13.6], [14.8, 15.6]], [], 1.6, 2.2);
   cladWall(P6, P8, []);
   glazing(P8, P9, POOLBAR_CEIL);
-  glazing(P9, P1, POOLBAR_CEIL);
+  glazing(P9, XW, ROOF);
+  cladWall(XW, P1, []);
   use(kE);
-  cladWall(P4, Q2, [[2, 6], [8, 12], [15, 19]]);
+  glazing(P4, Q2, 5.4); // второй коридор: витраж во всю высоту (фото с северной стороны)
   cladWall(Q2, A, []);
   glazing(A, B, HALL_TOP);
   glazing(B, C, HALL_TOP, [[3.9, 6.3, true]]);
@@ -139,6 +231,13 @@ export function buildBath(surf: Surfaces): BathResult {
   cladWall(F, G, []);
   cladWall(G, P5, []);
   aeroHydroRoof();
+  use(kW);
+  westEnd();
+  // сосульки с карнизов (фото: длинные, вразнобой) — по свесам двускатных кровель
+  for (const [kit, bay] of [[kW, BAY_W1], [kW, BAY_W2], [kE, BAY_E]] as Array<[Kit, GableBay]>) {
+    use(kit);
+    for (const [a, b] of bay.eaves) icicles(a, b, ROOF - (bay.over ?? 0) * bay.pitch - 0.2, (bay.over ?? 0) - 0.03);
+  }
   use(kW);
 
   // =====================================================================
@@ -210,8 +309,8 @@ export function buildBath(surf: Surfaces): BathResult {
   // немецкий бар: тёмная стена с проёмом от зоны входа, дощатый потолок с лампочками
   {
     const zf = (x: number) => P6[1] + ((x - P6[0]) * (P5[1] - P6[1])) / (P5[0] - P6[0]) - 0.25;
-    for (const [x0, x1] of [[8.7, 11.4], [13.6, 16.2]]) k.box(IN, Mt.darkPanel, x0, x1, FLOOR, ROOF, 8.85, 9.05, { collide: true, uv: 1.2, shadow: false });
-    k.box(IN, Mt.darkPanel, 11.4, 13.6, 2.6, ROOF, 8.85, 9.05, { uv: 1.2, shadow: false });
+    for (const [x0, x1] of [[8.7, 11.4], [13.6, 16.2]]) k.box(IN, Mt.darkPanel, x0, x1, FLOOR, DECK_BOT, 8.85, 9.05, { collide: true, uv: 1.2, shadow: false });
+    k.box(IN, Mt.darkPanel, 11.4, 13.6, 2.6, DECK_BOT, 8.85, 9.05, { uv: 1.2, shadow: false });
     k.flat(IN, Mt.planks, [[8.7, 9.05], [16.2, 9.05], [16.2, zf(16.2)], [8.7, zf(8.7)]], BAR_CEIL, false, 2.4);
     // стойка вдоль западной стены, полки с бутылками, сакура над ними, ёлочка на стойке
     k.box(IN, Mt.barFront, 9.6, 10.3, FLOOR, 1.1, 9.8, 13.2, { collide: true, uv: 1.2, shadow: false });
@@ -242,14 +341,20 @@ export function buildBath(surf: Surfaces): BathResult {
   // сауны 7 и 8: стены под дерево, стеклянные двери, внутри полки и печь
   sauna(16.2, 20.0, 7.6, 13.2);
   sauna(20.3, 25.4, 7.6, 13.2);
-  k.box(IN, Mt.veneer, 25.4, 25.85, FLOOR, ROOF, 7.6, 13.3, { collide: true, uv: 2.4, shadow: false });
+  k.box(IN, Mt.veneer, 25.4, 25.85, FLOOR, DECK_BOT, 7.6, 13.3, { collide: true, uv: 2.4, shadow: false });
 
   // зона входа: тепловые завесы у дверей, дорожки, «облака» из тюля, световой фонарь
   for (const x of [13.75, 16.65]) k.cyl(IN, Mt.steel, 0.22, 2.4, x, FLOOR, 4.0, 14);
   runner([15.2, 3.7], [15.2, 7.3], 1.4);
   runner([12.0, 5.6], [25.6, 5.6], 1.4);
-  skylight(lerp(P3, P4, 0.05), lerp(P3, P4, 0.95), 1.8);
-  skylight(lerp(P1, P2, 0.1), P2, 2.5);
+  // коридор пулбара: точечные светильники в тёмном потолке (фото)
+  {
+    const ni = inwardNormal(P1, P2, BATH_OUTLINE);
+    for (let i = 0; i < 9; i++) {
+      const p = lerp(P1, P2, 0.08 + i * 0.105);
+      for (const off of [1.6, 3.6]) k.cyl(IN, Mt.led, 0.07, 0.03, p[0] + ni[0] * off, ROOF - 0.08, p[1] + ni[1] * off, 10);
+    }
+  }
   plant(11.8, 4.6, 1.3);
   for (let i = 0; i < 4; i++) cloud(12.5 + i * 3.6, 5.6 + (i % 2) * 0.5, 4.6 + (i % 3) * 0.25);
   for (let i = 0; i < 3; i++) cloud(-6 + i * 4.8, -0.5 + i * 1.9, 4.7);
@@ -263,8 +368,8 @@ export function buildBath(surf: Surfaces): BathResult {
   // лестничный узел (10–11) у линии разреза и комната 18
   {
     const poly: P2[] = [M(-1.48, 5.3), M(-0.9, 5.3), M(-0.9, 13.6), M(-3.79, 13.6)];
-    k.prism(IN, Mt.darkPanel, poly, FLOOR, ROOF, { uv: 1.2, shadow: false });
-    k.polyCollide(poly, FLOOR, ROOF);
+    k.prism(IN, Mt.darkPanel, poly, FLOOR, DECK_BOT, { uv: 1.2, shadow: false });
+    k.polyCollide(poly, FLOOR, DECK_BOT);
     mblock(Mt.darkPanel, 22.85, 24.3, 10.6, 13.5, ROOF);
   }
   // сауны вдоль коридора (14 — «панорамная»: широкое стекло)
@@ -273,19 +378,20 @@ export function buildBath(surf: Surfaces): BathResult {
   // «Баден Spa» неоном над тёмным порталом, указатели, халаты на крючках
   {
     const [nx, nz] = M(16.25, 5.17);
-    k.plane(IN, Mt.neon, 1.6, 0.75, nx, 3.3, nz, Math.atan2(-S22, -C22));
+    k.plane(IN, Mt.neon, 1.6, 0.75, nx, 3.15, nz, Math.atan2(-S22, -C22));
     const [px, pz] = M(9.2, 5.17);
     k.plane(IN, Mt.signs, 0.9, 0.42, px, 2.55, pz, Math.atan2(-S22, -C22));
   }
   runner(M(0.5, 2.6), M(25, 2.6), 1.5);
-  skylight(M(0.5, 2.6), M(24.5, 2.6), 1.6);
   for (let i = 0; i < 7; i++) {
     const [cx, cz] = M(1.5 + i * 3.4, 2.4 + (i % 2) * 0.7);
     cloud(cx, cz, 4.5 + (i % 3) * 0.3);
   }
+  // линейные светильники вдоль коридора — под наклонным потолком, южнее стеклянной полосы
   for (let i = 0; i < 7; i++) {
     const [lx, lz] = M(1.0 + i * 3.5, 3.9);
-    k.obox(IN, Mt.led, lx, lz, 1.8, 0.05, 5.2, 5.24, ANG_M, { shadow: false });
+    const y = ceilAt(lx, lz) - 0.05;
+    k.obox(IN, Mt.led, lx, lz, 1.8, 0.05, y - 0.04, y, ANG_M, { shadow: false });
   }
 
   // конец коридора: стена к залу аэро-гидро с распахнутой стеклянной дверью,
@@ -299,7 +405,11 @@ export function buildBath(surf: Surfaces): BathResult {
     // стена: проём 0…2,2 от угла A — дверь в зал аэро-гидро (створка распахнута)
     k.seg(IN, Mt.veneer, at(2.2), at(lenAD), FLOOR, HALL_TOP, 0.2, { collide: true, uv: 2.4, shadow: false });
     k.seg(IN, Mt.veneer, at(0), at(2.2), 2.5, HALL_TOP, 0.2, { uv: 2.4, shadow: false });
-    k.seg(IN, Mt.glassIn, at(2.2), at(2.2, 0.85), FLOOR + 0.05, 2.45, 0.03, { shadow: false });
+    // двустворчатая стеклянная дверь, распахнута в конец коридора (Doors.ts)
+    doorSpecs.push(
+      { hinge: at(0.12), dir: u, openTo: n, w: 1.0, y0: FLOOR, h: 2.45, kind: 'glass', pair: 'bk-aero', frame: 0x1d2024 },
+      { hinge: at(2.14), dir: [-u[0], -u[1]], openTo: n, w: 1.0, y0: FLOOR, h: 2.45, kind: 'glass', pair: 'bk-aero', frame: 0x1d2024 },
+    );
     // лестница: 10 ступеней по 0,28 вдоль стены, площадка-антресоль с перилами.
     // Проступь 0,5 м = клетка поиска пути: соседние клетки — соседние ступени (перепад
     // 0,28 < 0,31), поэтому зомби поднимаются следом за игроком
@@ -316,22 +426,65 @@ export function buildBath(surf: Surfaces): BathResult {
     }
     const sTop = 2.4 + steps * run;
     const landTop = rise * steps;
-    const [lx, lz] = at((sTop + lenAD - 0.4) / 2, 1.45);
-    k.obox(IN, Mt.granite, lx, lz, lenAD - 0.4 - sTop, 2.4, FLOOR, landTop, angAD, { collide: true, shadow: false });
-    // перила: вдоль ступеней и по краю площадки
+    const landEnd = lenAD - 0.4;
+    // площадка поворота — на ширину обоих маршей
+    const [lx, lz] = at((sTop + landEnd) / 2, 2.65);
+    k.obox(IN, Mt.granite, lx, lz, landEnd - sTop, 4.8, FLOOR, landTop, angAD, { collide: true, shadow: false });
     k.beam(IN, Mt.steel, v3(...xz3(at(2.4, 2.6), FLOOR + 0.95)), v3(...xz3(at(sTop, 2.6), landTop + 0.95)), 0.05, 0.05);
-    k.seg(IN, Mt.glassIn, at(sTop, 2.65), at(lenAD - 0.4, 2.65), landTop, landTop + 1.0, 0.03, { shadow: false });
-    k.seg(IN, Mt.steel, at(sTop, 2.65), at(lenAD - 0.4, 2.65), landTop + 1.0, landTop + 1.05, 0.06, { shadow: false });
-    k.segCollide(at(sTop, 2.65), at(lenAD - 0.4, 2.65), landTop, landTop + 1.05, 0.1);
+    // второй марш — обратно вдоль первого: четыре ступени-плиты до антресоли (3,92)
+    for (let i = 0; i < 4; i++) {
+      const top = landTop + rise * (i + 1);
+      const [cx, cz] = at(sTop - (i + 0.5) * run, 3.85);
+      k.obox(IN, Mt.granite, cx, cz, run, 2.4, top - 0.25, top, angAD, { solid: true, shadow: false });
+      k.polyCollide(rectPoly(cx, cz, run, 2.4, angAD), top - 0.25, top);
+      const [yx, yz] = at(sTop - i * run - 0.04, 3.85);
+      k.part(IN, Mt.painted, 0.06, 0.01, 2.3, 0, top + 0.005, 0, yx, yz, -angAD, 0xe8b923);
+      // стеклянные ограждения марша с обеих сторон
+      for (const off of [2.69, 5.0]) railSeg(at(sTop - (i + 1) * run, off), at(sTop - i * run, off), top);
+    }
+    railSeg(at(sTop, 5.0), at(landEnd, 5.0), landTop);
     closedDoorAt(at(lenAD - 1.4, 0.12), at(lenAD - 0.5, 0.12), landTop);
   }
+  // антресоль: плита двумя частями (по половинам БК — для отсечения по видимости), пол плиткой,
+  // стеклянные ограждения по краям над пустотой, свет под галереей
+  for (const [kit, poly] of [[kW, clipHalf(MEZZ, (p) => p[0] - 25)], [kE, clipHalf(MEZZ, (p) => 25 - p[0])]] as Array<[Kit, P2[]]>) {
+    use(kit);
+    k.prism(IN, Mt.darkPanel, poly, DECK_BOT, DECK_TOP, { uv: 1.2, solid: true, shadow: false });
+    k.flat(IN, Mt.floor, poly, DECK_TOP + 0.004, true, 1.2);
+    k.polyCollide(poly, DECK_BOT, DECK_TOP);
+  }
+  for (const [p, q] of MEZZ_RAIL) {
+    use(p[0] < 25 && q[0] < 25 ? kW : kE);
+    railSeg(...railIn(p, q), DECK_TOP);
+  }
+  use(kE);
+  for (let i = 0; i < 4; i++) {
+    const [lx, lz] = M(23.8 + i * 1.9, 6.4);
+    k.cyl(IN, Mt.led, 0.07, 0.03, lx, DECK_BOT - 0.03, lz, 10);
+  }
+  // точечный свет в наклонном потолке над антресолью
+  for (let x = 1; x < 22; x += 3.5) {
+    for (const z of [8.2, 11.4]) {
+      const [lx, lz] = M(x, z);
+      k.cyl(IN, Mt.led, 0.08, 0.03, lx, ceilAt(lx, lz) - 0.08, lz, 10);
+    }
+  }
+  use(kW);
+  for (let x = 10.5; x < 25.5; x += 3.5) {
+    for (const z of [10.6, 12.8]) k.cyl(IN, Mt.led, 0.08, 0.03, x, ceilAt(x, z) - 0.08, z, 10);
+  }
+  use(kE);
+
   // морской бассейн
   pools.push({ spec: { x: 56.4, z: 2.7, w: 4.8, d: 4.4, depth: 1.4, radius: 0.3, rot: -0.986 }, rimW: 0.35, rimH: 0.18 });
   k.box(IN, Mt.darkPanel, 51.6, 52.6, FLOOR, 2.3, -1.2, -0.2, { collide: true, uv: 1.2, shadow: false });
   k.plane(IN, Mt.showerSign, 0.5, 0.5, 52.61, 1.9, -0.7, 'e');
   runner([49.6, -1.8], [53.4, 5.2], 1.2);
   plant(50.6, 3.6, 1.2);
-  for (let i = 0; i < 4; i++) k.box(IN, Mt.led, 50.5 + i * 2.6, 52.0 + i * 2.6, ROOF - 0.3, ROOF - 0.26, 1.0 - 0.03, 1.0 + 0.03, { shadow: false });
+  for (let i = 0; i < 4; i++) {
+    const y = ceilAt(51.25 + i * 2.6, 1.0) - 0.05;
+    k.box(IN, Mt.led, 50.5 + i * 2.6, 52.0 + i * 2.6, y - 0.04, y, 1.0 - 0.03, 1.0 + 0.03, { shadow: false });
+  }
 
   // зал аэро-гидро: длинная гидромассажная ванна, две купели, дорожка, тёмные пилоны
   {
@@ -431,7 +584,7 @@ export function buildBath(surf: Surfaces): BathResult {
     shell.add(sh);
     inside.add(ins);
   }
-  return { shell, inside, colliders: [...kW.colliders, ...kE.colliders], raycastTargets: raycast, pools, foam };
+  return { shell, inside, colliders: [...kW.colliders, ...kE.colliders], raycastTargets: raycast, pools, foam, glows, doors: doorSpecs };
 
   // ---------------------------------------------------------------------
   // составные элементы
@@ -465,15 +618,14 @@ export function buildBath(surf: Surfaces): BathResult {
       k.seg(S, Mt.glass, at(o0), at(o1), 2.6, top, 0.04, { solid: true, shadow: false });
       k.seg(S, Mt.frameBlack, at(o0), at(o1), 2.5, 2.6, 0.16, { shadow: false });
       k.segCollide(at(o0), at(o1), 2.5, ROOF, 0.4);
-      // створки распахнуты внутрь
+      // две створки, распахнуты внутрь (Doors.ts: игрок может закрыть)
       const ni = inwardNormal(a, c, BATH_OUTLINE);
-      for (const [hs, sgn] of [[o0, 1], [o1, -1]] as Array<[number, number]>) {
-        const h = at(hs + sgn * 0.04);
-        const w = Math.min(1.1, (o1 - o0) / 2);
-        const tip: P2 = [h[0] + ni[0] * w, h[1] + ni[1] * w];
-        k.seg(S, Mt.glass, h, tip, FLOOR + 0.05, 2.45, 0.03, { shadow: false });
-        k.seg(S, Mt.frameBlack, h, tip, 2.42, 2.48, 0.05, { shadow: false });
-      }
+      const w = (o1 - o0) / 2 - 0.04;
+      const pair = `bk-${a[0].toFixed(1)}-${o0.toFixed(1)}`;
+      doorSpecs.push(
+        { hinge: at(o0 + 0.04), dir: u, openTo: ni, w, y0: FLOOR, h: 2.46, kind: 'glass', pair, frame: 0x1d2024 },
+        { hinge: at(o1 - 0.04), dir: [-u[0], -u[1]], openTo: ni, w, y0: FLOOR, h: 2.46, kind: 'glass', pair, frame: 0x1d2024 },
+      );
     }
     const n = Math.max(1, Math.round(len / 1.6));
     for (let i = 0; i <= n; i++) {
@@ -481,9 +633,21 @@ export function buildBath(surf: Surfaces): BathResult {
       if (openings.some(([o0, o1]) => si > o0 + 0.05 && si < o1 - 0.05)) continue;
       k.seg(S, Mt.frameBlack, at(Math.max(0, si - 0.04)), at(Math.min(len, si + 0.04)), FLOOR, top, 0.14, { shadow: false });
     }
-    k.seg(S, Mt.frameBlack, a, c, 3.0, 3.07, 0.12, { shadow: false });
+    // ригели — сетка ~1,8 м по высоте, как на фото; ниже 2,7 м — только между дверями
+    const gaps = doors.map((d) => [d[0], d[1]] as P2).sort((p, q) => p[0] - q[0]);
+    const rows = Math.max(1, Math.round(top / 1.8));
+    for (let i = 1; i < rows; i++) {
+      const y = (top * i) / rows;
+      if (y < 2.7) {
+        let s0 = 0;
+        for (const [o0, o1] of [...gaps, [len, len] as P2]) {
+          if (o0 > s0 + 0.02) k.seg(S, Mt.frameBlack, at(s0), at(o0), y, y + 0.07, 0.12, { shadow: false });
+          s0 = Math.max(s0, o1);
+        }
+      } else k.seg(S, Mt.frameBlack, a, c, y, y + 0.07, 0.12, { shadow: false });
+    }
     k.seg(S, Mt.frameBlack, a, c, top - 0.08, top, 0.12, { shadow: false });
-    k.seg(S, Mt.clad, a, c, top, ROOF, 0.3, { uv: surf.scale('cladding'), rotateUV: true });
+    if (top < ROOF - 0.01) k.seg(S, Mt.clad, a, c, top, ROOF, 0.3, { uv: surf.scale('siding'), rotateUV: true });
     for (const [d0, d1, open] of doors) {
       if (open) continue;
       for (const sd of [d0, d1]) k.seg(S, Mt.frameBlack, at(sd - 0.05), at(sd + 0.05), FLOOR, 2.5, 0.16, { shadow: false });
@@ -502,7 +666,8 @@ export function buildBath(surf: Surfaces): BathResult {
     // стена — внутрь от линии контура на 0,25 (снаружи — линия фасада)
     const at = (s: number, off = 0.125): P2 => [a[0] + u[0] * s + ni[0] * off, a[1] + u[1] * s + ni[1] * off];
     const cuts = [...windows.map(([s0, s1]) => [s0, s1, wy0, wy1]), ...openDoors.map(([s0, s1]) => [s0, s1, 0, 2.6])].sort((p, q) => p[0] - q[0]);
-    const clad: KitOpts = { uv: surf.scale('cladding'), rotateUV: true };
+    // solid: стена — цель лучей (камера не выходит сквозь неё наружу, пули попадают)
+    const clad: KitOpts = { uv: surf.scale('siding'), rotateUV: true, solid: true };
     let s = 0;
     for (const [s0, s1, y0, y1] of [...cuts, [len, len, 0, ROOF]]) {
       if (s0 > s + 0.01) k.seg(S, Mt.clad, at(s), at(s0), 0, ROOF, 0.25, clad);
@@ -521,10 +686,14 @@ export function buildBath(surf: Surfaces): BathResult {
     }
     for (const [o0, o1] of openDoors) {
       k.segCollide(at(o0), at(o1), 2.6, ROOF, 0.3);
-      // распахнутая наружу створка
+      // глухая двустворчатая дверь, распахнута наружу (Doors.ts: игрок может закрыть)
       const no: P2 = [-ni[0], -ni[1]];
-      const h = at(o0 + 0.05, 0);
-      k.seg(S, Mt.doorDark, h, [h[0] + no[0] * (o1 - o0 - 0.1), h[1] + no[1] * (o1 - o0 - 0.1)], 0.02, 2.5, 0.05);
+      const w = (o1 - o0) / 2 - 0.05;
+      const pair = `bk-${a[0].toFixed(1)}-${o0.toFixed(1)}`;
+      doorSpecs.push(
+        { hinge: at(o0 + 0.05, 0.02), dir: u, openTo: no, w, y0: FLOOR, h: 2.55, kind: 'solid', pair, frame: 0x2b2e33 },
+        { hinge: at(o1 - 0.05, 0.02), dir: [-u[0], -u[1]], openTo: no, w, y0: FLOOR, h: 2.55, kind: 'solid', pair, frame: 0x2b2e33 },
+      );
     }
   }
 
@@ -562,7 +731,7 @@ export function buildBath(surf: Surfaces): BathResult {
       g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
       g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0.5, 1], 2));
       g.computeVertexNormals();
-      applyWorldUV(g, new THREE.Vector3(), surf.scale('cladding'), true);
+      applyWorldUV(g, new THREE.Vector3(), surf.scale('siding'), true);
       b.add(mat, g, false, false);
     };
     tri(Mt.glass, B, C, rN);
@@ -588,12 +757,12 @@ export function buildBath(surf: Surfaces): BathResult {
     const t = 0.15;
     const doorC = (x0 + x1) / 2;
     const wall = { collide: true, uv: 2.4, shadow: false };
-    k.box(IN, Mt.veneer, x0, x1, FLOOR, ROOF, z1 - t, z1, wall);
-    k.box(IN, Mt.veneer, x0, x0 + t, FLOOR, ROOF, z0, z1, wall);
-    k.box(IN, Mt.veneer, x1 - t, x1, FLOOR, ROOF, z0, z1, wall);
-    k.box(IN, Mt.veneer, x0, doorC - 0.45, FLOOR, ROOF, z0, z0 + t, wall);
-    k.box(IN, Mt.veneer, doorC + 0.45, x1, FLOOR, ROOF, z0, z0 + t, wall);
-    k.box(IN, Mt.veneer, doorC - 0.45, doorC + 0.45, 2.15, ROOF, z0, z0 + t, { uv: 2.4, shadow: false });
+    k.box(IN, Mt.veneer, x0, x1, FLOOR, DECK_BOT, z1 - t, z1, wall);
+    k.box(IN, Mt.veneer, x0, x0 + t, FLOOR, DECK_BOT, z0, z1, wall);
+    k.box(IN, Mt.veneer, x1 - t, x1, FLOOR, DECK_BOT, z0, z1, wall);
+    k.box(IN, Mt.veneer, x0, doorC - 0.45, FLOOR, DECK_BOT, z0, z0 + t, wall);
+    k.box(IN, Mt.veneer, doorC + 0.45, x1, FLOOR, DECK_BOT, z0, z0 + t, wall);
+    k.box(IN, Mt.veneer, doorC - 0.45, doorC + 0.45, 2.15, DECK_BOT, z0, z0 + t, { uv: 2.4, shadow: false });
     k.box(IN, Mt.glassBronze, doorC - 0.44, doorC + 0.44, FLOOR, 2.15, z0 + 0.05, z0 + 0.09, { collide: true, solid: true, shadow: false });
     k.box(IN, Mt.steel, doorC + 0.25, doorC + 0.3, 0.9, 1.4, z0 - 0.04, z0 + 0.02, { shadow: false });
     // внутри: полки в два яруса, печь с камнями, тёплый свет
@@ -616,7 +785,7 @@ export function buildBath(surf: Surfaces): BathResult {
     const t = 0.15;
     const c = (x0 + x1) / 2;
     const ang = ANG_M;
-    const wall = (ax: number, az: number, bx: number, bz: number, y0 = FLOOR, y1 = ROOF, collide = true) =>
+    const wall = (ax: number, az: number, bx: number, bz: number, y0 = FLOOR, y1 = DECK_BOT, collide = true) =>
       k.seg(IN, Mt.veneer, M(ax, az), M(bx, bz), y0, y1, t, { collide, uv: 2.4, shadow: false });
     wall(x0, z1, x1, z1);
     wall(x0, z0, x0, z1);
@@ -624,7 +793,7 @@ export function buildBath(surf: Surfaces): BathResult {
     const half = panoramic ? 1.6 : 0.45;
     wall(x0, z0, c - half, z0);
     wall(c + half, z0, x1, z0);
-    wall(c - half, z0, c + half, z0, 2.15, ROOF, false);
+    wall(c - half, z0, c + half, z0, 2.15, DECK_BOT, false);
     k.seg(IN, Mt.glassBronze, M(c - half, z0 + 0.05), M(c + half, z0 + 0.05), FLOOR, 2.15, 0.04, { collide: true, solid: true, shadow: false });
     const [hx, hz] = M(c + Math.min(half, 0.45) - 0.18, z0 - 0.04);
     k.part(IN, Mt.steel, 0.05, 0.5, 0.06, 0, 1.15, 0, hx, hz, -ang);
@@ -663,19 +832,145 @@ export function buildBath(surf: Surfaces): BathResult {
     }
   }
 
+  /**
+   * Западный торец у дороги (рельеф, фото 04.12.2026): двор на 2 м ниже пола БК.
+   * Цоколь в том же сайдинге до земли, дверь на уровне дороги под козырьком с фонарём,
+   * лестница с ограждением на кровлю у северного угла, светящаяся вывеска «Баден Баден».
+   */
+  function westEnd(): void {
+    const len = Math.hypot(P9[0] - P1[0], P9[1] - P1[1]);
+    const u: P2 = [(P9[0] - P1[0]) / len, (P9[1] - P1[1]) / len];
+    const ni = inwardNormal(P1, P9, BATH_OUTLINE);
+    const out: P2 = [-ni[0], -ni[1]];
+    const at = (s: number, off = 0): P2 => [P1[0] + u[0] * s + out[0] * off, P1[1] + u[1] * s + out[1] * off];
+    const ground = (s: number) => terrainHeight(...at(s, 0.6));
+    const faceAng = Math.atan2(out[0], out[1]); // поворот плоскости лицом наружу
+    const xw = Math.hypot(XW[0] - P1[0], XW[1] - P1[1]); // где кончается обшивка и начинается витраж
+    const sidingUV: KitOpts = { uv: surf.scale('siding'), rotateUV: true, solid: true };
+
+    // цоколь: куски по 0,5 м с низом по земле двора (у юго-западного угла он сходит на нет)
+    const T = 0.3;
+    let a = 0;
+    while (a < len - 1e-3) {
+      const b = Math.min(len, a + 0.5);
+      const low = Math.min(ground(a), ground(b)) - 0.2;
+      if (low < FLOOR - 0.25) {
+        k.seg(S, Mt.clad, at(a, T / 2), at(b, T / 2), low, FLOOR + 0.07, T, sidingUV);
+        k.segCollide(at(a, T / 2), at(b, T / 2), low, FLOOR + 0.07, T + 0.05);
+      }
+      a = b;
+    }
+    // отлив по верху цоколя
+    k.seg(S, Mt.frameBlack, at(0, T / 2 + 0.02), at(len, T / 2 + 0.02), FLOOR + 0.07, FLOOR + 0.1, T + 0.06, { shadow: false });
+
+    // дверь на уровне дороги (служебная, закрыта), рама, ручка
+    const d0 = xw - 2.3;
+    const d1 = xw - 1.3;
+    const g = ground((d0 + d1) / 2);
+    k.seg(S, Mt.doorDark, at(d0, T + 0.01), at(d1, T + 0.01), g, g + 2.08, 0.04, { shadow: false });
+    for (const sd of [d0, d1]) k.seg(S, Mt.frameBlack, at(sd - 0.04, T + 0.02), at(sd + 0.04, T + 0.02), g, g + 2.12, 0.06, { shadow: false });
+    k.seg(S, Mt.frameBlack, at(d0, T + 0.02), at(d1, T + 0.02), g + 2.08, g + 2.14, 0.06, { shadow: false });
+    k.seg(S, Mt.steel, at(d1 - 0.16, T + 0.05), at(d1 - 0.1, T + 0.05), g + 1.0, g + 1.04, 0.05, { shadow: false });
+    // козырёк на двух стойках, снег сверху; фонарь над дверью
+    const c0 = d0 - 0.35;
+    const c1 = d1 + 0.35;
+    const cy = g + 2.6;
+    k.seg(S, Mt.frameBlack, at(c0, 0.65), at(c1, 0.65), cy, cy + 0.12, 1.3);
+    k.seg(S, Mt.snow, at(c0, 0.65), at(c1, 0.65), cy + 0.12, cy + 0.2, 1.24, { shadow: false });
+    for (const sc of [c0 + 0.06, c1 - 0.06]) {
+      const [px, pz] = at(sc, 1.24);
+      k.box(S, Mt.frameBlack, px - 0.04, px + 0.04, g, cy, pz - 0.04, pz + 0.04);
+      k.addCol(px - 0.06, px + 0.06, g, cy, pz - 0.06, pz + 0.06);
+    }
+    const [lx, lz] = at((d0 + d1) / 2, T + 0.08);
+    k.box(S, Mt.led, lx - 0.09, lx + 0.09, g + 2.3, g + 2.44, lz - 0.06, lz + 0.06, { shadow: false });
+    const [gx, gz] = at((d0 + d1) / 2, 1.6);
+    glows.push([gx, g, gz, 3.2]);
+
+    // лестница на кровлю с ограждением-«клеткой» у северного угла (низ — выше человека)
+    const ls = 0.75;
+    const lo = 0.5;
+    const y0 = 1.2;
+    const y1 = ROOF + 1.1;
+    const p3 = (s: number, off: number, y: number) => {
+      const [x, z] = at(s, off);
+      return v3(x, y, z);
+    };
+    for (const rs of [ls - 0.2, ls + 0.2]) {
+      k.beam(S, Mt.frameBlack, p3(rs, lo, y0), p3(rs, lo, y1), 0.05, 0.05);
+      for (const y of [y0 + 0.4, (y0 + y1) / 2, y1 - 1.3]) k.beam(S, Mt.frameBlack, p3(rs, 0.02, y), p3(rs, lo, y), 0.04, 0.04);
+    }
+    for (let y = y0 + 0.25; y < y1 - 0.1; y += 0.3) k.beam(S, Mt.frameBlack, p3(ls - 0.2, lo, y), p3(ls + 0.2, lo, y), 0.025, 0.025);
+    const hoop = (y: number) => {
+      let prev = p3(ls - 0.2, lo, y);
+      for (let i = 0; i <= 8; i++) {
+        const th = Math.PI * (i / 8);
+        const pt = p3(ls - 0.36 * Math.cos(th), lo + 0.66 * Math.sin(th), y);
+        k.beam(S, Mt.frameBlack, prev, pt, 0.03, 0.03);
+        prev = pt;
+      }
+      k.beam(S, Mt.frameBlack, prev, p3(ls + 0.2, lo, y), 0.03, 0.03);
+    };
+    for (let y = 2.6; y < y1 - 0.05; y += 0.75) hoop(y);
+    hoop(y1);
+    for (const th of [0.35, 0.95, 1.57, 2.2, 2.8]) {
+      const s = ls - 0.36 * Math.cos(th);
+      const off = lo + 0.66 * Math.sin(th);
+      k.beam(S, Mt.frameBlack, p3(s, off, 2.6), p3(s, off, y1), 0.025, 0.025);
+    }
+
+    // вывеска на обшивке между лестницей и витражом (как на фото с дороги)
+    const [sx, sz] = at(3.1, 0.03);
+    k.plane(S, Mt.bkSign, 3.9, 2.65, sx, 2.9, sz, faceAng);
+  }
+
+  /** Сосульки вдоль свеса a→b: высота кромки y, вынос от фасада off. Длина и шаг — случайные. */
+  function icicles(a: P2, b: P2, y: number, off: number): void {
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const ni = inwardNormal(a, b, BATH_OUTLINE);
+    let s = 0.3 + r() * 0.4;
+    while (s < len - 0.2) {
+      const t = s / len;
+      const x = a[0] + (b[0] - a[0]) * t - ni[0] * off;
+      const z = a[1] + (b[1] - a[1]) * t - ni[1] * off;
+      const l = 0.08 + Math.pow(r(), 2.2) * 0.85;
+      const rad = 0.018 + l * 0.035;
+      const g = new THREE.ConeGeometry(rad, l, 5);
+      g.rotateX(Math.PI);
+      g.translate(x, y - l / 2, z);
+      S.add(Mt.ice, g, false, false);
+      s += 0.18 + r() * 0.55;
+    }
+  }
+
   /** Закрытая дверь на косой стене между точками (на высоте пола y0). */
   function closedDoorAt(p: P2, q: P2, y0: number): void {
     k.seg(IN, Mt.doorDark, p, q, y0, y0 + 2.2, 0.05, { shadow: false });
   }
 
+  /** Стеклянное ограждение с поручнем по отрезку p→q; y — уровень пола. */
+  function railSeg(p: P2, q: P2, y: number): void {
+    k.seg(IN, Mt.glassIn, p, q, y + 0.06, y + 1.0, 0.025, { shadow: false });
+    k.seg(IN, Mt.frameBlack, p, q, y, y + 0.06, 0.06, { shadow: false });
+    k.seg(IN, Mt.steel, p, q, y + 1.0, y + 1.05, 0.06, { shadow: false });
+    k.segCollide(p, q, y, y + 1.05, 0.1);
+  }
+
+  /** Край антресоли p→q, сдвинутый на 6 см внутрь плиты (там стоит ограждение). */
+  function railIn(p: P2, q: P2): [P2, P2] {
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    let nx = -(q[1] - p[1]) / len;
+    let nz = (q[0] - p[0]) / len;
+    if (!pointInPoly((p[0] + q[0]) / 2 + nx * 0.2, (p[1] + q[1]) / 2 + nz * 0.2, MEZZ)) {
+      nx = -nx;
+      nz = -nz;
+    }
+    return [[p[0] + nx * 0.06, p[1] + nz * 0.06], [q[0] + nx * 0.06, q[1] + nz * 0.06]];
+  }
+
   /** Противоскользящая дорожка-ковёр от p до q шириной w. */
   function runner(p: P2, q: P2, w: number): void {
     k.seg(IN, Mt.runner, p, q, FLOOR, FLOOR + 0.012, w, { shadow: false });
-  }
-
-  /** Световой фонарь в кровле: светлая полоса под потолком от p до q. */
-  function skylight(p: P2, q: P2, w: number): void {
-    k.seg(IN, Mt.skylight, p, q, ROOF - 0.12, ROOF - 0.08, w, { shadow: false });
   }
 
   /** «Облако» из тюля с плющом — подвесной декор коридоров. */
@@ -696,7 +991,7 @@ export function buildBath(surf: Surfaces): BathResult {
       s.translate(x + (r() - 0.5) * 1.6, y - 0.35 - len / 2, z + (r() - 0.5) * 0.8);
       IN.add(Mt.ivy, s, false, false);
     }
-    k.cyl(IN, Mt.black, 0.004, ROOF - (y + 0.4), x, y + 0.4, z, 4);
+    k.cyl(IN, Mt.black, 0.004, ceilAt(x, z) - (y + 0.4), x, y + 0.4, z, 4);
   }
 
   /** Растение в кадке (фикус): ствол и крона. */
@@ -743,12 +1038,13 @@ function makeMaterials(surf: Surfaces) {
     new THREE.MeshStandardMaterial({ map: t, emissive, roughness, ...extra });
   const lit = (t: THREE.Texture, k = 1, extra: THREE.MeshStandardMaterialParameters = {}) =>
     new THREE.MeshStandardMaterial({ map: t, emissiveMap: t, emissive: 0xffffff, emissiveIntensity: k, roughness: 0.5, ...extra });
-  const clad = surf.material('cladding', 0x62666d);
+  // металлосайдинг: тёмный графит с лёгким блеском (как на фото), не доска
+  const clad = surf.material('siding');
   return {
     // оболочка
     clad,
     cladDouble: (() => {
-      const m = clad.clone();
+      const m = surf.shine(clad.clone());
       m.side = THREE.DoubleSide;
       return m;
     })(),
@@ -802,6 +1098,8 @@ function makeMaterials(surf: Surfaces) {
     granite: std(0x75787c, 0.6, { emissive: 0x0e0e0f }),
     runner: std(0x5d6064, 0.95, { emissive: 0x101112 }),
     led: std(0xfff6e8, 0.5, { emissive: 0xfff0d8, emissiveIntensity: 2.2 }),
+    ice: surf.shine(new THREE.MeshStandardMaterial({ color: 0xe4f3ff, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.82, emissive: 0x1a2630 })),
+    bkSign: new THREE.MeshBasicMaterial({ map: bkSignTexture(), transparent: true, depthWrite: false, toneMapped: false }),
     glowWarm: std(0xffe2b0, 0.5, { emissive: 0xffb860, emissiveIntensity: 2.0 }),
     tulle: std(0xf4f5f3, 0.95, { emissive: 0x4a4b4a, side: THREE.DoubleSide }),
     ivy: std(0x3f7a3a, 0.9, { side: THREE.DoubleSide, emissive: 0x0a1a08 }),
@@ -1021,5 +1319,51 @@ function wcTexture(): THREE.CanvasTexture {
   g.font = 'bold 54px Arial';
   g.textAlign = 'center';
   g.fillText('WC', 64, 84);
+  return tex(c);
+}
+
+/**
+ * Вывеска на западном торце (фото): знак — круг с ростком, «БАДЕН» прописными,
+ * ниже «Baden» рукописным, подпись «термальные курорты». Белым свечением на прозрачном.
+ */
+function bkSignTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(1024, 700);
+  g.clearRect(0, 0, 1024, 700);
+  g.shadowColor = 'rgba(255, 236, 205, 0.95)';
+  g.shadowBlur = 22;
+  g.strokeStyle = '#fffaf0';
+  g.fillStyle = '#fffaf0';
+  // знак: круг и росток с тремя парами листьев
+  g.lineWidth = 11;
+  g.beginPath();
+  g.arc(512, 118, 86, 0, Math.PI * 2);
+  g.stroke();
+  g.lineWidth = 8;
+  g.beginPath();
+  g.moveTo(512, 186);
+  g.lineTo(512, 58);
+  g.stroke();
+  for (const [y, s] of [[160, 1], [125, 0.85], [92, 0.7]] as Array<[number, number]>) {
+    for (const dir of [-1, 1]) {
+      g.save();
+      g.translate(512 + dir * 4, y);
+      g.rotate(dir * -0.75);
+      g.beginPath();
+      g.ellipse(dir * 26 * s, -6, 30 * s, 11 * s, 0, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    }
+  }
+  // «БАДЕН»
+  g.textAlign = 'center';
+  g.textBaseline = 'alphabetic';
+  g.font = 'bold 190px "Arial Narrow", Arial, sans-serif';
+  g.fillText('БАДЕН', 512, 410);
+  // «Baden» рукописным поверх нижней части
+  g.font = 'italic 168px "Segoe Script", "Brush Script MT", "Lucida Handwriting", cursive';
+  g.fillText('Baden', 560, 560);
+  g.shadowBlur = 10;
+  g.font = '600 44px Arial, sans-serif';
+  g.fillText('ТЕРМАЛЬНЫЕ КУРОРТЫ', 512, 650);
   return tex(c);
 }

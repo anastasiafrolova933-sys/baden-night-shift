@@ -7,7 +7,7 @@ import * as THREE from 'three';
 // UV считаются по мировым координатам (applyWorldUV): текстура лежит «в метрах» и
 // одинаково крупная на любом боксе, а соседние боксы продолжают рисунок без шва.
 
-export type SurfaceKind = 'planks' | 'tiles' | 'cladding' | 'snow' | 'stone' | 'panels';
+export type SurfaceKind = 'planks' | 'tiles' | 'cladding' | 'snow' | 'stone' | 'panels' | 'siding';
 /** Остекление: витраж фасада (модули 1,5 м) или двустворчатая дверь на всю ширину. */
 export type GlassKind = 'facade' | 'door';
 
@@ -26,6 +26,7 @@ const DEFS: Record<SurfaceKind, SurfaceDef> = {
   snow: { file: 'snow_02', scale: 2, color: 0xe3e8f0 },     // снег — чуть голубее, не в белый
   stone: { file: 'large_grey_tiles', scale: 3, color: 0xd0d4d8, noMap: true, normalScale: 0.6 }, // бортики
   panels: { scale: 3 },                                     // композитные панели башни входа
+  siding: { scale: 2 },                                     // металлосайдинг БК (графит), рисуется на canvas
 };
 
 export class Surfaces {
@@ -41,6 +42,7 @@ export class Surfaces {
     const cached = this.materials.get('steel');
     if (cached) return cached;
     const m = new THREE.MeshStandardMaterial({ color: 0xd9dee3, metalness: 1, roughness: 0.22 });
+    m.userData.hit = 'metal'; // вид поверхности для попаданий (Weapon)
     this.materials.set('steel', m);
     this.addShiny(m);
     return m;
@@ -60,6 +62,7 @@ export class Surfaces {
       depthWrite: false,
       envMapIntensity: 1.2,
     });
+    m.userData.hit = 'glass';
     this.materials.set('clearGlass', m);
     this.addShiny(m);
     return m;
@@ -70,6 +73,7 @@ export class Surfaces {
     const cached = this.materials.get('frameMetal');
     if (cached) return cached;
     const m = new THREE.MeshStandardMaterial({ color: 0x3e4b5b, metalness: 0.65, roughness: 0.38 });
+    m.userData.hit = 'metal';
     this.materials.set('frameMetal', m);
     this.addShiny(m);
     return m;
@@ -80,6 +84,7 @@ export class Surfaces {
     const cached = this.materials.get('mirror');
     if (cached) return cached;
     const m = new THREE.MeshStandardMaterial({ color: 0xc9d1d8, metalness: 1, roughness: 0.06, envMapIntensity: 0.9 });
+    m.userData.hit = 'glass';
     this.materials.set('mirror', m);
     this.addShiny(m);
     return m;
@@ -92,6 +97,12 @@ export class Surfaces {
       m.envMap = tex;
       m.needsUpdate = true;
     }
+  }
+
+  /** Свой вариант блестящего материала (клон): тоже получит карту окружения. */
+  shine(m: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+    this.addShiny(m);
+    return m;
   }
 
   private addShiny(m: THREE.MeshStandardMaterial): void {
@@ -114,10 +125,18 @@ export class Surfaces {
 
     const d = DEFS[kind];
     const m = new THREE.MeshStandardMaterial({ color: tint ?? d.color ?? 0xffffff, roughness: 1, metalness: 0 });
+    // вид поверхности для попаданий (Weapon): снег, дерево, металл, камень
+    m.userData.hit = { planks: 'wood', cladding: 'wood', snow: 'snow', siding: 'metal', tiles: 'stone', stone: 'stone', panels: 'stone' }[kind];
+    m.userData.dust = { planks: 0x8b6b4a, cladding: 0x7a5a3c, snow: 0xf2f6ff, siding: 0x5a6068, tiles: 0xb9b6b0, stone: 0xd3d5d6, panels: 0xd8d6d2 }[kind];
     if (kind === 'panels') {
       m.map = panelTexture();
       m.roughness = 0.5;
       m.metalness = 0.1;
+    } else if (kind === 'siding') {
+      m.map = sidingTexture();
+      m.roughness = 0.5;
+      m.metalness = 0.3;
+      this.addShiny(m);
     } else if (d.file) {
       if (!d.noMap) m.map = this.texture(`${d.file}_diff_1k.jpg`, true);
       m.normalMap = this.texture(`${d.file}_nor_gl_1k.jpg`, false);
@@ -160,6 +179,7 @@ export class Surfaces {
       metalness: 0,
       envMapIntensity: 0.6,
     });
+    m.userData.hit = 'glass';
     this.materials.set(key, m);
     this.addShiny(m);
     return m;
@@ -289,6 +309,54 @@ function glassCanvases(kind: GlassKind): { color: HTMLCanvasElement; glow: HTMLC
 }
 
 /** Светло-серые композитные панели 1,5 × 1,5 м с тёмными швами (башня входа, как на фото). */
+/**
+ * Металлосайдинг БК (фото: тёмно-графитовые горизонтальные панели ~25 см с тенью в замке,
+ * стыки панелей вразбежку). Тайл 2 × 2 м; на стенах UV повёрнуты (rotateUV), поэтому
+ * панели здесь — столбцы: ось x холста идёт по высоте стены.
+ */
+function sidingTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const rows = 8;
+  const w = size / rows;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d')!;
+  let seed = 41;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  for (let i = 0; i < rows; i++) {
+    const x = i * w;
+    const v = 58 + Math.floor(rnd() * 6);
+    // профиль панели: верх светлее (свет сверху), к замку — темнее
+    const grad = g.createLinearGradient(x + w, 0, x, 0);
+    grad.addColorStop(0, `rgb(${v + 10}, ${v + 15}, ${v + 23})`);
+    grad.addColorStop(0.75, `rgb(${v}, ${v + 5}, ${v + 13})`);
+    grad.addColorStop(1, `rgb(${v - 12}, ${v - 8}, ${v - 2})`);
+    g.fillStyle = grad;
+    g.fillRect(x, 0, w, size);
+    // тень в замке и блик на кромке
+    g.fillStyle = 'rgba(10, 12, 16, 0.85)';
+    g.fillRect(x, 0, 3, size);
+    g.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    g.fillRect(x + w - 2, 0, 2, size);
+    // стыки панелей вразбежку (вертикальные на стене)
+    for (let k = 0; k < 2; k++) {
+      const y = Math.floor(((i * 0.37 + k * 0.5 + rnd() * 0.1) % 1) * size);
+      g.fillStyle = 'rgba(12, 14, 18, 0.8)';
+      g.fillRect(x, y, w, 2);
+      g.fillStyle = 'rgba(255, 255, 255, 0.05)';
+      g.fillRect(x, y + 2, w, 1);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  return tex;
+}
+
 function panelTexture(): THREE.CanvasTexture {
   const size = 512;
   const cells = 2; // 3 м текстуры = 2 × 2 панели

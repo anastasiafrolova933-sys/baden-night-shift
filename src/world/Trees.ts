@@ -13,7 +13,7 @@ import { MAIN_ONLY_LAYER } from './layers';
 
 export type TreeKind = 'spruce' | 'pine';
 /** far — дальний лес (за теневой камерой): без теней. */
-export interface TreeSpot { x: number; z: number; kind: TreeKind; scale: number; far?: boolean; }
+export interface TreeSpot { x: number; z: number; kind: TreeKind; scale: number; far?: boolean; /** высота земли (рельеф) */ y?: number; }
 
 // Лес на слое MAIN_ONLY_LAYER: в отражении воды его нет (проход отражения с лесом
 // стоил ~15 % кадра), тени ближние деревья отбрасывают.
@@ -83,7 +83,7 @@ export class Forest {
       e.set((f - 0.5) * 0.06, f * Math.PI * 2, (0.5 - ((f * 7.31) % 1)) * 0.06);
       q.setFromEuler(e);
       const sy = s.scale * (0.92 + ((f * 3.7) % 1) * 0.16);
-      m.compose(new THREE.Vector3(s.x, 0, s.z), q, new THREE.Vector3(s.scale, sy, s.scale));
+      m.compose(new THREE.Vector3(s.x, s.y ?? 0, s.z), q, new THREE.Vector3(s.scale, sy, s.scale));
       mesh.setMatrixAt(i, m);
     });
     mesh.castShadow = !far;

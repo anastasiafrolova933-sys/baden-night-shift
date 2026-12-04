@@ -198,7 +198,9 @@ export class Zombie {
     const dz = playerPos.z - this.position.z;
     const dist = Math.hypot(dx, dz);
     // достаёт, если игрок примерно на его уровне (на улице, на террасе, в здании)
-    const heightOk = Math.abs(playerPos.y - this.position.y) < Z.maxHitHeight;
+    // и между ними нет закрытой двери (сквозь створку не кусает — ломится в неё)
+    const heightOk = Math.abs(playerPos.y - this.position.y) < Z.maxHitHeight
+      && !(dist < Z.attackRange + 1 && this.level.doorBetween(this.position, playerPos));
 
     if (this.state === 'spawn') {
       if (this.model && this.mixer) {
@@ -248,7 +250,7 @@ export class Zombie {
         // только вплотную и на одном уровне (иначе липнут к стене между ним и игроком)
         const otherLevel = Math.abs(playerPos.y - this.position.y) > 0.5;
         if (dist > 2.2 || otherLevel) {
-          const fd = this.flow.direction(this.position.x, this.position.z, _flowDir);
+          const fd = this.flow.direction(this.position.x, this.position.z, this.position.y, _flowDir);
           if (fd) {
             // игрок на другом уровне (терраса, здание) — только по полю: прямая тяга
             // вдавливала зомби в угол лестничного марша

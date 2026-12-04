@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AABB } from './Level';
+import type { DoorSpec } from './Doors';
 import { applyWorldUV, type Surfaces } from './Surfaces';
 import { MAIN_ONLY_LAYER } from './layers';
 
@@ -76,6 +77,8 @@ export interface InteriorResult {
   inside: THREE.Group;         // интерьер (только основная камера)
   colliders: AABB[];
   raycastTargets: THREE.Object3D[];
+  /** Двери (Doors.ts): распахнуты по умолчанию, игрок закрывает. */
+  doors: DoorSpec[];
 }
 
 export function buildInterior(surf: Surfaces): InteriorResult {
@@ -83,6 +86,7 @@ export function buildInterior(surf: Surfaces): InteriorResult {
   const inside = new THREE.Group();
   const colliders: AABB[] = [];
   const raycast: THREE.Object3D[] = [];
+  const doors: DoorSpec[] = [];
   const S = new Batch(); // оболочка, слой 0
   const I = new Batch(); // интерьер, слой «только основная камера»
   const M = makeMaterials(surf);
@@ -194,9 +198,11 @@ export function buildInterior(surf: Surfaces): InteriorResult {
   // диваны вдоль западной стены и перегородки
   sofa(I, M, colliders, -12.55, -12.0, -26.6, -24.3, 'e');
   sofa(I, M, colliders, -12.0, -9.75, -26.75, -26.2, 's');
-  // распахнутые внутрь стеклянные двери (сине-серый профиль)
-  door(I, M, -11.3, -23.7, 1.3, 'south-west');
-  door(I, M, -8.7, -23.7, 1.3, 'south-east');
+  // стеклянные двери (сине-серый профиль): распахнуты внутрь тамбура, игрок может закрыть
+  doors.push(
+    { hinge: [-11.3, -23.7], dir: [1, 0], openTo: [0, -1], w: 1.3, y0: F, h: 2.58, kind: 'glass', pair: 'abk-entrance', frame: 0x4a5869 },
+    { hinge: [-8.7, -23.7], dir: [-1, 0], openTo: [0, -1], w: 1.3, y0: F, h: 2.58, kind: 'glass', pair: 'abk-entrance', frame: 0x4a5869 },
+  );
   box(I, M.rubber, -11.2, -8.8, F, F + 0.012, -25.0, -23.75, { shadow: false });
   // планы эвакуации и таблички на перегородке
   plane(I, M.plan, 0.55, 0.42, -11.1, F + 1.45, -26.74, 's');
@@ -283,9 +289,11 @@ export function buildInterior(surf: Surfaces): InteriorResult {
     box(I, M.black, 2.84, 2.95, F + 1.0, F + 1.12, zc + 0.12, zc + 0.26, { shadow: false });
   }
   box(I, M.black, 2.7, 4.75, F, F + 0.006, -27.75, -27.35, { shadow: false });
-  // распахнутые двери в крыло раздевалок
-  door(I, M, 4.95, -32.4, 1.35, 'east-north');
-  door(I, M, 4.95, -35.1, 1.35, 'east-south');
+  // двери в крыло раздевалок: распахнуты в крыло
+  doors.push(
+    { hinge: [4.95, -32.4], dir: [0, -1], openTo: [1, 0], w: 1.35, y0: F, h: 2.58, kind: 'glass', pair: 'abk-wing', frame: 0x4a5869 },
+    { hinge: [4.95, -35.1], dir: [0, 1], openTo: [1, 0], w: 1.35, y0: F, h: 2.58, kind: 'glass', pair: 'abk-wing', frame: 0x4a5869 },
+  );
 
   // --- гардероб (раздевалка) и шкафчики у задней стены ---
   // перегородка зал/задние помещения с двумя проёмами
@@ -342,7 +350,7 @@ export function buildInterior(surf: Surfaces): InteriorResult {
 
   S.flush(shell, null, raycast, true);
   I.flush(inside, MAIN_ONLY_LAYER, raycast, false);
-  return { shell, inside, colliders, raycastTargets: raycast };
+  return { shell, inside, colliders, raycastTargets: raycast, doors };
 }
 
 type Mats = ReturnType<typeof makeMaterials>;
@@ -361,37 +369,6 @@ function sofa(b: Batch, M: Mats, colliders: AABB[], x0: number, x1: number, z0: 
   if (face === 's') add(x0, x1, F + 0.45, F + 0.92, z0, z0 + t);
   if (face === 'n') add(x0, x1, F + 0.45, F + 0.92, z1 - t, z1);
   colliders.push({ minX: x0, maxX: x1, minY: F, maxY: F + 0.45, minZ: z0, maxZ: z1 });
-}
-
-/** Распахнутая стеклянная створка в сине-сером профиле с длинной ручкой. */
-function door(b: Batch, M: Mats, hx: number, hz: number, w: number, kind: 'south-west' | 'south-east' | 'east-north' | 'east-south'): void {
-  // створка вдоль оси: от петли (hx, hz) на длину w
-  const along: [number, number] = kind === 'south-west' || kind === 'south-east' ? [0, -1] : [1, 0];
-  const off: [number, number] = { 'south-west': [0.05, 0], 'south-east': [-0.05, 0], 'east-north': [0, -0.05], 'east-south': [0, 0.05] }[kind] as [number, number];
-  const cx = hx + off[0] + (along[0] * w) / 2;
-  const cz = hz + off[1] + (along[1] * w) / 2;
-  const alongX = along[0] !== 0;
-  const add = (mat: THREE.Material, lw: number, h: number, th: number, y: number) => {
-    const g = new THREE.BoxGeometry(alongX ? lw : th, h, alongX ? th : lw);
-    g.translate(cx, y + h / 2, cz);
-    b.add(mat, g, false, false);
-  };
-  add(M.frame, w, 0.08, 0.06, F);               // низ
-  add(M.frame, w, 0.08, 0.06, F + 2.52);        // верх
-  const g = (dx: number) => {
-    const e = new THREE.BoxGeometry(alongX ? 0.07 : 0.06, 2.6, alongX ? 0.06 : 0.07);
-    e.translate(cx + (alongX ? dx : 0), F + 1.3, cz + (alongX ? 0 : dx));
-    b.add(M.frame, e, false, false);
-  };
-  g(-w / 2 + 0.035);
-  g(w / 2 - 0.035);
-  add(M.glass, w - 0.1, 2.44, 0.02, F + 0.08);
-  // ручка-скоба у свободного края (дальнего от петли)
-  const hx2 = cx + along[0] * (w / 2 - 0.15);
-  const hz2 = cz + along[1] * (w / 2 - 0.15);
-  const handle = new THREE.CylinderGeometry(0.016, 0.016, 1.0, 6);
-  handle.translate(hx2 + (alongX ? 0 : 0.07), F + 1.15, hz2 + (alongX ? 0.07 : 0));
-  b.add(M.steel, handle, false, false);
 }
 
 /** Белый стеллаж с подсвеченными полками и товаром; face — куда смотрит лицевая сторона. */

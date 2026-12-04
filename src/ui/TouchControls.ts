@@ -2,7 +2,8 @@ import type { Input } from '../core/Input';
 
 // Сенсорное управление: виртуальный джойстик слева, обзор свайпом по остальному
 // экрану, кнопки ОГОНЬ (удержание) / ПРИЦЕЛ (переключатель) / ПРЫЖОК / R /
-// ОБЗОР (переключатель: свайп облетает камерой героя — аналог клавиши C).
+// ОБЗОР (переключатель: свайп облетает камерой героя — аналог клавиши C) /
+// ДВЕРЬ (только рядом с дверью — аналог клавиши E).
 // Создаётся только в touch-режиме; DOM вставляется ПОД оверлеи (меню кликается).
 const JOY_RADIUS = 50;
 const LOOK_SENS = 2.4; // свайп «медленнее» мыши — компенсируем
@@ -39,6 +40,7 @@ export class TouchControls {
       <div class="tbtn" id="btn-jump">ПРЫЖОК</div>
       <div class="tbtn" id="btn-reload">R</div>
       <div class="tbtn" id="btn-look">ОБЗОР</div>
+      <div class="tbtn" id="btn-door">ДВЕРЬ</div>
     `;
     hud.insertBefore(ui, hud.firstChild); // оверлеи остаются поверх
 
@@ -151,6 +153,11 @@ export class TouchControls {
       e.preventDefault();
       this.input.press('KeyR');
     }, opts);
+    // появляется только рядом с дверью (класс near-door на body ставит Hud)
+    document.getElementById('btn-door')!.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      this.input.press('KeyE');
+    }, opts);
   }
 
   private setOrbit(on: boolean): void {
@@ -179,7 +186,8 @@ export class TouchControls {
     if (controls) {
       controls.innerHTML =
         'Левая половина — джойстик · свайп справа — камера<br />кнопки: ОГОНЬ · ПРИЦЕЛ · ПРЫЖОК · R<br />' +
-        'ОБЗОР — включить и свайпом облететь героя, ещё раз — камера за спину';
+        'ОБЗОР — включить и свайпом облететь героя, ещё раз — камера за спину<br />' +
+        'у двери появляется кнопка ДВЕРЬ — закрыть или открыть';
     }
   }
 }

@@ -14,6 +14,8 @@ import { FLOOR_Y, buildInterior } from './Interior';
 import { SWIM, buildWing } from './Wing';
 import { buildBath, type BathResult } from './Bath';
 import { rectPoly, scanStrips } from './Kit';
+import { BK_NW, TERRACE_X0, TERRACE_Z, Y_LOW, buildTerrainGeometry, terrainHeight } from './Terrain';
+import { DoorSystem, type DoorSpec } from './Doors';
 
 // Уровень «Термы Баден-Баден, Уктус» — светлый декабрьский вечер (до 03.12.2026 была тёмная ночь).
 // Геометрия по референсам: главный корпус с вывеской на севере, лестница на террасу,
@@ -53,6 +55,10 @@ export interface AABB {
   minX: number; maxX: number;
   minY: number; maxY: number;
   minZ: number; maxZ: number;
+  /** Выключен (распахнутая дверь): не мешает движению. */
+  off?: boolean;
+  /** Створка двери: поиск пути её не видит (зомби идут к двери и ломятся в неё). */
+  door?: boolean;
 }
 
 /** Зона воды для замедления: прямоугольник (центр, размеры) с поворотом rot, как у PoolSpec. */
@@ -60,6 +66,14 @@ interface Rect { x: number; z: number; w: number; d: number; rot?: number; }
 
 const STEP_UP = 0.3; // на такую высоту персонажи «заступают» без прыжка
 const WATER_Y = 0.14; // зеркало воды (бортики 0.26 — перешагиваются)
+/**
+ * Плавание (с 04.12.2026): в чаше ноги опускаются на WATER_Y − min(глубина, SWIM_SINK) —
+ * над водой голова и плечи, тело скрывает непрозрачная вода. Из воды выбираются на бортик
+ * или ступень до CLIMB_OUT над ногами (у края чаши, в полосе WET_MARGIN).
+ */
+const SWIM_SINK = 1.25;
+const CLIMB_OUT = 1.75;
+const WET_MARGIN = 0.9;
 /** Низкое вечернее солнце: и тени, и блики на воде считаются от него (смещение от цели). */
 const SUN_POS = new THREE.Vector3(30, 38, 18);
 /** Полуширина теневой камеры: она ездит за игроком, тени чёткие на всей большой арене. */
@@ -84,6 +98,31 @@ const SPAWN_LINES: Array<[number, number, number, number]> = [
   [-29, -42.9, -23, -42.9], // задворки за западным блоком
   [6, -42.9, 23, -42.9],    // задворки за мужской раздевалкой
 ];
+
+/**
+ * Дорога вдоль западного забора: с площади по пандусу вниз и дальше на юг под уклон
+ * (фото: укатанный снег, колеи). Осевая линия и полуширина.
+ */
+const ROAD: Array<[number, number]> = [[-28, -45], [-28, -9], [-27.6, 1], [-27.8, 12], [-28.2, 33]];
+const ROAD_HALF = 3.1;
+/** Нижний двор у западного торца БК: тоже укатан, чуть светлее дороги. */
+const YARD: Array<[number, number]> = [[-23, -5.2], [-10.3, -5.2], [-16.5, 10.2], [-22.5, 12.5]];
+
+/** Маска укатанного снега 0…1 (цвет вершин сетки земли). */
+function roadMask(x: number, z: number): number {
+  let d = Infinity;
+  for (let i = 0; i + 1 < ROAD.length; i++) d = Math.min(d, distToSeg(x, z, ROAD[i], ROAD[i + 1]));
+  let road = Math.min(1, Math.max(0, (ROAD_HALF + 0.8 - d) / 1.6));
+  // колеи: две полосы темнее по ±0,85 м от оси
+  if (d < ROAD_HALF) road = Math.min(1.25, road + 0.3 * Math.max(0, 1 - Math.abs(d - 0.85) / 0.45));
+  let yard = 0;
+  if (insidePoly(x, z, YARD)) {
+    let e = Infinity;
+    for (let i = 0; i < YARD.length; i++) e = Math.min(e, distToSeg(x, z, YARD[i], YARD[(i + 1) % YARD.length]));
+    yard = Math.min(1, e / 1.5) * 0.7;
+  }
+  return Math.max(road, yard);
+}
 
 interface BoxOpts {
   yBase?: number;
@@ -113,6 +152,8 @@ export class Level {
   };
   private colliders: AABB[] = [];
   private waterZones: Rect[] = [];
+  /** Чаши, где плавают: точный контур зеркала воды (со скруглением) и пол под водой. */
+  private swimZones: Array<Rect & { r: number; floor: number }> = [];
   private poolSpecs: PoolSpec[] = [];
   private water: PoolWater | null = null;
   private steam: Steam | null = null;
@@ -123,6 +164,9 @@ export class Level {
   private bathPools: BathResult['pools'] = [];
   private bathFoam: BathResult['foam'] = [];
   private readonly shadowFocus = new THREE.Vector3(1e9, 0, 1e9);
+  /** Двери входов: открыты по умолчанию, E — закрыть/открыть (Doors.ts). */
+  doors!: DoorSystem;
+  private doorSpecs: DoorSpec[] = [];
 
   constructor(private lowSpec = false) {
     this.buildGround();
@@ -134,6 +178,14 @@ export class Level {
     this.buildSky();
     this.buildLights();
     this.buildGarlands();
+    this.buildRoadLamps();
+    this.buildSnowbanks();
+    // фургон у витража пулбара — вдоль западного фасада БК (направление P1→P9)
+    this.buildCar(-16.2, 4.2, Math.atan2(0.927, -0.375));
+    // двери — последними: их коллайдеры в общем списке, выключены, пока створки открыты
+    this.doors = new DoorSystem(this.doorSpecs, this.surf.clearGlass(), this.colliders);
+    this.group.add(this.doors.group);
+    this.raycastTargets.push(...this.doors.raycastTargets);
   }
 
   // ---------- примитивы ----------
@@ -177,27 +229,126 @@ export class Level {
   // ---------- зоны ----------
 
   private buildGround(): void {
-    // декабрь: снег по территории и в лесу за забором (край тонет в дымке), поверх — мощение и настилы
-    const groundGeo = new THREE.PlaneGeometry(320, 320).rotateX(-Math.PI / 2);
-    applyWorldUV(groundGeo, new THREE.Vector3(), this.surf.scale('snow'));
-    const ground = new THREE.Mesh(groundGeo, this.surf.material('snow'));
+    // декабрь: снег по территории и в лесу за забором (край тонет в дымке), поверх — мощение и настилы.
+    // С 04.12.2026 — рельеф (Terrain.ts): к дороге на западе земля уходит на 2 м вниз;
+    // дорога и нижний двор — укатанный снег (цвет вершин сетки)
+    const snow = this.surf.material('snow').clone();
+    snow.vertexColors = true;
+    const ground = new THREE.Mesh(buildTerrainGeometry(roadMask, this.surf.scale('snow')), snow);
     ground.receiveShadow = true;
     this.group.add(ground);
     this.raycastTargets.push(ground);
 
-    // площадь перед корпусом — серые плиты (как вокруг бассейна на фото); южнее — снежный газон
-    this.box(0, -14.5, 42, 0.04, 18, 0, { yBase: -0.02, collide: false, shadow: false, surface: 'tiles' });
+    // площадь перед корпусом — серые плиты (как вокруг бассейна на фото); южнее — снежный газон.
+    // Западнее угла БК плиты кончаются у края террасы (дальше — подпорная стенка и двор внизу)
+    const tiles: BoxOpts = { yBase: -0.02, collide: false, shadow: false, surface: 'tiles' };
+    const xc = BK_NW[0] - 0.02;
+    this.box((-21 + xc) / 2, (-23.5 + TERRACE_Z - 0.4) / 2, xc + 21, 0.04, TERRACE_Z - 0.4 + 23.5, 0, tiles);
+    this.box((xc + 21) / 2, -14.5, 21 - xc, 0.04, 18, 0, tiles);
+    this.buildTerrace();
+  }
+
+  /**
+   * Терраса кафе АБК над нижним двором (фото): край площади — подпорная стенка в том же
+   * металлосайдинге, что БК, сверху перила (деревянные стойки, стальные прутья).
+   * Стенка идёт от пандуса дороги до северо-западного угла БК; у пандуса она ниже.
+   */
+  private buildTerrace(): void {
+    const x0 = TERRACE_X0;
+    const x1 = BK_NW[0];
+    const z = TERRACE_Z;
+    const top = 0.05;
+    // куски по 1 м с низом по земле двора; одинаковые подряд — одним боксом
+    const pieces: Array<[number, number, number]> = [];
+    for (let x = x0; x < x1 - 1e-3; x += 1) {
+      const xb = Math.min(x + 1, x1);
+      const low = Math.min(terrainHeight(x + 0.01, z + 0.02), terrainHeight(xb - 0.01, z + 0.02)) - 0.15;
+      const last = pieces[pieces.length - 1];
+      if (last && Math.abs(last[2] - low) < 0.01) last[1] = xb;
+      else pieces.push([x, xb, low]);
+    }
+    for (const [a, b, low] of pieces) {
+      this.box((a + b) / 2, z - 0.2, b - a, top - low, 0.4, 0, { yBase: low, surface: 'siding', rotateTex: true });
+    }
+    // перила: стойки и поручень из дерева, четыре стальных прутка, снег на поручне
+    const wood: THREE.BufferGeometry[] = [];
+    const bars: THREE.BufferGeometry[] = [];
+    const snowCap: THREE.BufferGeometry[] = [];
+    const rz = z - 0.2;
+    const len = x1 - x0 - 0.3;
+    const cx = x0 + 0.15 + len / 2;
+    const n = Math.max(2, Math.round(len / 1.7));
+    for (let i = 0; i <= n; i++) {
+      wood.push(new THREE.BoxGeometry(0.1, 1.1, 0.1).translate(x0 + 0.15 + (len * i) / n, top + 0.55, rz));
+    }
+    wood.push(new THREE.BoxGeometry(len + 0.1, 0.06, 0.14).translate(cx, top + 1.13, rz));
+    snowCap.push(new THREE.BoxGeometry(len + 0.1, 0.05, 0.16).translate(cx, top + 1.185, rz));
+    for (const y of [0.22, 0.44, 0.66, 0.88]) bars.push(new THREE.BoxGeometry(len, 0.025, 0.025).translate(cx, top + y, rz + 0.06));
+    const woodMesh = new THREE.Mesh(mergeGeometries(wood)!, new THREE.MeshStandardMaterial({ color: 0x5a3b26, roughness: 0.8 }));
+    const barMesh = new THREE.Mesh(mergeGeometries(bars)!, this.surf.steel());
+    const snowMesh = new THREE.Mesh(mergeGeometries(snowCap)!, this.surf.material('snow'));
+    woodMesh.castShadow = barMesh.castShadow = true;
+    this.group.add(woodMesh, barMesh, snowMesh);
+    this.raycastTargets.push(woodMesh);
+    this.colliders.push({ minX: x0, maxX: x1, minY: top, maxY: top + 1.2, minZ: rz - 0.1, maxZ: rz + 0.1 });
+
+    // столики летнего кафе под снегом (как на фото террасы)
+    const tableMat = new THREE.MeshStandardMaterial({ color: 0x3b3f45, roughness: 0.6, metalness: 0.4 });
+    const parts: THREE.BufferGeometry[] = [];
+    const caps: THREE.BufferGeometry[] = [];
+    for (const [tx, tz] of [[-19.2, -8.0], [-16.4, -7.6], [-13.6, -8.1]]) {
+      parts.push(new THREE.BoxGeometry(0.9, 0.04, 0.9).translate(tx, 0.74, tz));
+      parts.push(new THREE.CylinderGeometry(0.04, 0.04, 0.72, 6).translate(tx, 0.36, tz));
+      parts.push(new THREE.CylinderGeometry(0.28, 0.28, 0.03, 10).translate(tx, 0.015, tz));
+      caps.push(new THREE.BoxGeometry(0.86, 0.07, 0.86).translate(tx, 0.795, tz));
+      for (const [dx, dz] of [[-0.75, 0], [0.75, 0]]) {
+        parts.push(new THREE.BoxGeometry(0.42, 0.04, 0.42).translate(tx + dx, 0.45, tz + dz));
+        parts.push(new THREE.BoxGeometry(0.04, 0.4, 0.42).translate(tx + dx * 1.27, 0.67, tz + dz));
+        parts.push(new THREE.CylinderGeometry(0.025, 0.025, 0.45, 5).translate(tx + dx, 0.225, tz + dz));
+        caps.push(new THREE.BoxGeometry(0.4, 0.05, 0.4).translate(tx + dx, 0.495, tz + dz));
+      }
+      this.colliders.push({ minX: tx - 1.0, maxX: tx + 1.0, minY: 0, maxY: 0.82, minZ: tz - 0.45, maxZ: tz + 0.45 });
+    }
+    const tableMesh = new THREE.Mesh(mergeGeometries(parts)!, tableMat);
+    tableMesh.castShadow = true;
+    const capMesh = new THREE.Mesh(mergeGeometries(caps)!, this.surf.material('snow'));
+    this.group.add(tableMesh, capMesh);
+    this.raycastTargets.push(tableMesh);
   }
 
   private buildPerimeter(): void {
     // деревянный забор: доски вертикально; контур «Г» — старая площадь и северо-восток
+    // по рельефу — ступенями по 1 м там, где земля идёт под уклон (пандус дороги, спуск на юге)
     const fence: BoxOpts = { surface: 'planks' };
     for (let i = 0; i < FENCE.length; i++) {
       const [ax, az] = FENCE[i];
       const [bx, bz] = FENCE[(i + 1) % FENCE.length];
-      const w = Math.abs(bx - ax) + 1;
-      const d = Math.abs(bz - az) + 1;
-      this.box((ax + bx) / 2, (az + bz) / 2, w, 2.6, d, 0, fence);
+      const len = Math.hypot(bx - ax, bz - az);
+      const pieces: Array<[number, number, number, number]> = []; // t0, t1, низ, верх
+      const n = Math.ceil(len);
+      for (let k = 0; k < n; k++) {
+        const t0 = k / n;
+        const t1 = (k + 1) / n;
+        const h0 = terrainHeight(ax + (bx - ax) * t0, az + (bz - az) * t0);
+        const h1 = terrainHeight(ax + (bx - ax) * t1, az + (bz - az) * t1);
+        const lo = Math.min(h0, h1) - (h0 === h1 ? 0 : 0.15);
+        const hi = Math.max(h0, h1) + 2.6;
+        const last = pieces[pieces.length - 1];
+        if (last && Math.abs(last[2] - lo) < 0.01 && Math.abs(last[3] - hi) < 0.01) last[1] = t1;
+        else pieces.push([t0, t1, lo, hi]);
+      }
+      for (const [t0, t1, lo, hi] of pieces) {
+        // крайние куски — с нахлёстом 0,5 м на угол (как раньше: забор без щелей в углах)
+        const e0 = t0 === 0 ? -0.5 / len : 0;
+        const e1 = t1 === 1 ? 0.5 / len : 0;
+        const x0 = ax + (bx - ax) * (t0 + e0);
+        const z0 = az + (bz - az) * (t0 + e0);
+        const x1 = ax + (bx - ax) * (t1 + e1);
+        const z1 = az + (bz - az) * (t1 + e1);
+        const w = Math.max(Math.abs(x1 - x0), 1);
+        const d = Math.max(Math.abs(z1 - z0), 1);
+        this.box((x0 + x1) / 2, (z0 + z1) / 2, w, hi - lo, d, 0, { ...fence, yBase: lo });
+      }
     }
   }
 
@@ -237,6 +388,7 @@ export class Level {
     this.group.add(interior.shell, interior.inside);
     this.colliders.push(...interior.colliders);
     this.raycastTargets.push(...interior.raycastTargets);
+    this.doorSpecs.push(...interior.doors);
 
     // крыло зон 5–10: раздевалки, душевые, выплыв, кафе, детская
     const wing = buildWing(this.surf);
@@ -249,8 +401,10 @@ export class Level {
     this.group.add(bath.shell, bath.inside);
     this.colliders.push(...bath.colliders);
     this.raycastTargets.push(...bath.raycastTargets);
+    this.doorSpecs.push(...bath.doors);
     this.bathPools = bath.pools;
     this.bathFoam = bath.foam;
+    for (const [x, y, z, r] of bath.glows) this.lightPool(x, y, z, r);
 
     // лестница на террасу (ступени по 0.21 — берутся шагом, без прыжка)
     const stepTops = [0.84, 0.63, 0.42, 0.21];
@@ -393,6 +547,9 @@ export class Level {
       { x: cx, z: cz, w: P.x1 - P.x0 - 0.5, d: P.z1 - P.z0 - 0.5 },
       { x: (SWIM.x0 + P.x0) / 2, z: (SWIM.z0 + SWIM.z1) / 2, w: P.x0 - SWIM.x0, d: SWIM.z1 - SWIM.z0 - 0.4 },
     );
+    // канал заходит в бассейн на 0,6 м — на стыке нет «ступеньки» между зонами
+    this.addSwimZone(cx, cz, P.x1 - P.x0, P.z1 - P.z0, P.depth, P.radius);
+    this.addSwimZone((SWIM.x0 + P.x0 + 0.6) / 2, (SWIM.z0 + SWIM.z1) / 2, P.x0 + 0.6 - SWIM.x0, SWIM.z1 - SWIM.z0, P.depth, 0);
   }
 
   /**
@@ -415,6 +572,12 @@ export class Level {
       for (const c of scanStrips(rectPoly(spec.x, spec.z, spec.w + 2 * rimW, spec.d + 2 * rimW, rot), 0, rimH, 0.25)) this.colliders.push(c);
     }
     this.waterZones.push({ x: spec.x, z: spec.z, w: spec.w - 0.4, d: spec.d - 0.4, rot });
+    // купели с высоким бортиком — препятствие (в них не заходят); в остальных плавают
+    if (rimH <= STEP_UP) this.addSwimZone(spec.x, spec.z, spec.w, spec.d, spec.depth, spec.radius, rot);
+  }
+
+  private addSwimZone(x: number, z: number, w: number, d: number, depth: number, radius: number, rot = 0): void {
+    this.swimZones.push({ x, z, w, d, rot, r: Math.min(radius, w / 2, d / 2), floor: WATER_Y - Math.min(depth, SWIM_SINK) });
   }
 
   private pool(x: number, z: number, w: number, d: number, depth: number, radius: number): void {
@@ -448,6 +611,7 @@ export class Level {
     this.box(x, z, w + 4, 0.03, d + 4, 0, { collide: false, shadow: false, surface: 'tiles' });
 
     this.waterZones.push({ x, z, w: w - 1, d: d - 1 });
+    this.addSwimZone(x, z, W, D, depth, radius);
   }
 
   private buildFurniture(): void {
@@ -491,11 +655,12 @@ export class Level {
     this.group.add(umbrella);
     this.box(6, 19, 0.12, 2.4, 0.12, 0x44484e);
 
-    // бревенчатая сауна на юго-западе: брёвна горизонтально, на крыше снег
-    this.box(-23, 17, 7, 3.4, 5.5, 0, { surface: 'planks', rotateTex: true, tint: 0xc9a882 });
-    this.box(-23, 17, 8, 0.4, 6.5, 0x241a10, { yBase: 3.4, collide: false });
-    this.box(-23, 17, 7.6, 0.12, 6.1, 0, { yBase: 3.8, collide: false, shadow: false, surface: 'snow' });
-    this.box(-23, 19.85, 1.2, 2, 0.14, 0, { collide: false, glass: 'door' });
+    // бревенчатая сауна во дворе за БК (с юго-запада её вытеснила дорога под уклон):
+    // брёвна горизонтально, на крыше снег, дверь — на север, к БК
+    this.box(-12.5, 23.2, 7, 3.4, 5.5, 0, { surface: 'planks', rotateTex: true, tint: 0xc9a882 });
+    this.box(-12.5, 23.2, 8, 0.4, 6.5, 0x241a10, { yBase: 3.4, collide: false });
+    this.box(-12.5, 23.2, 7.6, 0.12, 6.1, 0, { yBase: 3.8, collide: false, shadow: false, surface: 'snow' });
+    this.box(-12.5, 20.38, 1.2, 2, 0.14, 0, { collide: false, glass: 'door' });
 
     // бар-киоск на площади: обшивка как у корпуса, снег на крыше (место у кухни занял её блок)
     this.box(10, -18, 4, 2.6, 3, 0, { surface: 'cladding', rotateTex: true });
@@ -507,26 +672,28 @@ export class Level {
     this.box(-4, -10, 1.25, 1.25, 1.25, 0, crate);
     this.box(-2.6, -10.3, 1.25, 1.25, 1.25, 0, crate);
     this.box(7, -12, 1.25, 1.25, 1.25, 0, crate);
-    this.box(-14, -6, 1.25, 1.25, 1.25, 0, crate);
+    this.box(-16.8, -9.6, 1.25, 1.25, 1.25, 0, crate); // на террасе (раньше стоял на краю)
     this.box(13, -8, 1.25, 1.25, 1.25, 0, crate);
   }
 
   private buildTrees(): void {
     // ели по периметру внутри забора (как раньше — с коллизией ствола)
+    // западные ели отодвинуты с дороги (рельеф 04.12.2026); у пандуса и во дворе — внизу
     const inside: Array<[number, number]> = [
-      [-29, 5], [-29, -8], [-28.5, 28], [-18, 29], [-5, 29.5], [8, 29],
-      [20, 29.5], [29, 24], [29, -6], [-27, -25],
-      [-29, 18], [16, 28.5],
+      [-23.0, 16.5], [-23.6, -20.5], [-23.0, 27.5], [-18, 29], [-5, 29.5], [8, 29],
+      [20, 29.5], [29, 24], [29, -6], [-24.3, -27],
+      [-22.5, 22.5], [16, 28.5],
       // у банного комплекса и во дворе за ним
-      [-19.5, 3.5], [-1, 19.5], [14, 16.2], [34, 24], [44, 20.5], [52, 27], [60, 20], [64.5, 12], [30, 28.5],
+      [-18.6, 13.8], [-1, 19.5], [14, 16.2], [34, 24], [44, 20.5], [52, 27], [60, 20], [64.5, 12], [30, 28.5],
       // задворки за корпусом
-      [-28.5, -37], [-17, -36.5],
+      [-24.3, -38], [-17, -36.5],
       // северо-восток: у забора вокруг бассейна выплыва и перед кафе
       [66, -13], [66, -52], [45, -55.5], [58, -55.8], [36, -10.8], [49.5, -13.5], [41.5, -54],
     ];
-    const spots: TreeSpot[] = inside.map(([x, z], i) => ({ x, z, kind: 'spruce', scale: 0.62 + ((i * 37) % 10) / 36 }));
+    const spots: TreeSpot[] = inside.map(([x, z], i) => ({ x, z, y: terrainHeight(x, z), kind: 'spruce', scale: 0.62 + ((i * 37) % 10) / 36 }));
     for (const [x, z] of inside) {
-      this.colliders.push({ minX: x - 0.35, maxX: x + 0.35, minY: 0, maxY: 2.4, minZ: z - 0.35, maxZ: z + 0.35 });
+      const y = terrainHeight(x, z);
+      this.colliders.push({ minX: x - 0.35, maxX: x + 0.35, minY: y, maxY: y + 2.4, minZ: z - 0.35, maxZ: z + 0.35 });
     }
 
     // лес за забором «Г»: гуще у забора, реже вдали; сосны выше елей. Дальние тонут в дымке
@@ -562,7 +729,7 @@ export class Level {
     for (const [x, z, off] of pts) {
       const pine = rnd() < 0.55;
       const far = off > 14; // вдали от забора — без теней (теневая камера ездит за игроком)
-      spots.push({ x, z, kind: pine ? 'pine' : 'spruce', scale: pine ? 0.8 + rnd() * 0.4 : 0.85 + rnd() * 0.55, far });
+      spots.push({ x, z, y: terrainHeight(x, z), kind: pine ? 'pine' : 'spruce', scale: pine ? 0.8 + rnd() * 0.4 : 0.85 + rnd() * 0.55, far });
     }
     this.group.add(new Forest(spots, this.lowSpec).group);
   }
@@ -664,6 +831,162 @@ export class Level {
     this.group.add(inst, coldInst);
   }
 
+  /**
+   * Тёплое пятно света от фонаря на земле: прозрачная плоскость с радиальным градиентом,
+   * аддитивно. Настоящий точечный свет стоит ~4 % кадра на все поверхности — пятно бесплатно.
+   */
+  private lightPool(x: number, y: number, z: number, r: number): void {
+    if (!Level.poolTex) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 128;
+      const g = c.getContext('2d')!;
+      const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+      grad.addColorStop(0, 'rgba(255, 196, 120, 0.55)');
+      grad.addColorStop(0.45, 'rgba(255, 170, 90, 0.22)');
+      grad.addColorStop(1, 'rgba(255, 150, 70, 0)');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 128, 128);
+      Level.poolTex = new THREE.CanvasTexture(c);
+      Level.poolTex.colorSpace = THREE.SRGBColorSpace;
+    }
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(r * 2, r * 2).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ map: Level.poolTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })
+    );
+    m.position.set(x, y + 0.03, z);
+    m.renderOrder = 1;
+    this.group.add(m);
+  }
+  private static poolTex: THREE.CanvasTexture | null = null;
+
+  /**
+   * Белый служебный фургон у витража западного торца (как на фото с дороги): кузов,
+   * кабина с тёмными стёклами, колёса, фары, снег на крыше. Местные координаты: x — вдоль.
+   */
+  private buildCar(cx: number, cz: number, ang: number): void {
+    const y = terrainHeight(cx, cz);
+    const L = 4.45;
+    const W = 1.75;
+    const paint: THREE.BufferGeometry[] = [];
+    const glass: THREE.BufferGeometry[] = [];
+    const dark: THREE.BufferGeometry[] = [];
+    const lamps: THREE.BufferGeometry[] = [];
+    const red: THREE.BufferGeometry[] = [];
+    const snowG: THREE.BufferGeometry[] = [];
+    const box = (list: THREE.BufferGeometry[], w: number, h: number, d: number, x: number, yy: number, z: number) =>
+      list.push(new THREE.BoxGeometry(w, h, d).translate(x, yy, z));
+    box(paint, L, 0.6, W, 0, 0.66, 0);                       // нижний кузов
+    box(paint, L - 1.0, 0.62, W - 0.08, -0.45, 1.27, 0);     // кабина и фургон (капот спереди)
+    box(glass, L - 1.12, 0.42, W - 0.06, -0.45, 1.27, 0);    // боковые стёкла поясом
+    const ws = new THREE.BoxGeometry(0.06, 0.5, W - 0.16);    // лобовое — с наклоном
+    ws.rotateZ(-0.55);
+    ws.translate(L / 2 - 0.88, 1.24, 0);
+    glass.push(ws);
+    box(glass, 0.04, 0.4, W - 0.3, -L / 2 + 0.03, 1.3, 0);   // заднее стекло
+    box(dark, 0.14, 0.24, W + 0.02, L / 2 - 0.02, 0.48, 0);  // бамперы
+    box(dark, 0.14, 0.24, W + 0.02, -L / 2 + 0.02, 0.48, 0);
+    for (const sx of [1.38, -1.32]) {
+      for (const sz of [-1, 1]) {
+        const wheel = new THREE.CylinderGeometry(0.31, 0.31, 0.2, 14);
+        wheel.rotateX(Math.PI / 2);
+        wheel.translate(sx, 0.31, sz * (W / 2 - 0.08));
+        dark.push(wheel);
+      }
+    }
+    for (const sz of [-0.62, 0.62]) {
+      box(lamps, 0.04, 0.12, 0.3, L / 2 + 0.01, 0.78, sz);
+      box(red, 0.04, 0.3, 0.1, -L / 2 - 0.01, 0.95, sz * 1.18);
+    }
+    box(snowG, L - 1.1, 0.1, W - 0.2, -0.5, 1.63, 0);
+    box(snowG, 0.85, 0.05, W - 0.15, L / 2 - 0.45, 0.98, 0);  // на капоте
+    const place = (list: THREE.BufferGeometry[], mat: THREE.Material, shadow: boolean): void => {
+      const g = mergeGeometries(list)!;
+      g.rotateY(-ang);
+      g.translate(cx, y, cz);
+      const m = new THREE.Mesh(g, mat);
+      m.castShadow = shadow;
+      m.receiveShadow = true;
+      this.group.add(m);
+      if (shadow) this.raycastTargets.push(m);
+    };
+    place(paint, new THREE.MeshStandardMaterial({ color: 0xe9e9e4, roughness: 0.32, metalness: 0.25 }), true);
+    place(glass, this.surf.shine(new THREE.MeshStandardMaterial({ color: 0x1b222b, roughness: 0.08, metalness: 0.6 })), false);
+    place(dark, new THREE.MeshStandardMaterial({ color: 0x1c1d20, roughness: 0.7 }), true);
+    place(lamps, new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff2d6, emissiveIntensity: 1.2 }), false);
+    place(red, new THREE.MeshStandardMaterial({ color: 0x8a1010, emissive: 0x6a0808, emissiveIntensity: 1.0 }), false);
+    place(snowG, this.surf.material('snow'), false);
+    for (const c of scanStrips(rectPoly(cx, cz, L, W, ang), y, y + 1.6, 0.3)) this.colliders.push(c);
+  }
+
+  /**
+   * Снежные отвалы по краям дороги после чистки (фото с дороги) и мусорный контейнер
+   * во дворе у подпорной стенки. Отвалы — сплюснутые эллипсоиды, без коллизий (низкие).
+   */
+  private buildSnowbanks(): void {
+    let seed = 77;
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    const banks: THREE.BufferGeometry[] = [];
+    for (let i = 0; i + 1 < ROAD.length; i++) {
+      const [ax, az] = ROAD[i];
+      const [bx, bz] = ROAD[i + 1];
+      const len = Math.hypot(bx - ax, bz - az);
+      const ux = (bx - ax) / len;
+      const uz = (bz - az) / len;
+      for (const side of [-1, 1]) {
+        for (let s = 1.5; s < len - 1; s += 2.6 + rnd() * 2.2) {
+          const off = (ROAD_HALF + 0.55) * side;
+          const x = ax + ux * s - uz * off;
+          const z = az + uz * s + ux * off;
+          if (side === 1 && z > -7 && z < 13.5) continue; // въезд во двор
+          if (x < -31.2 || insidePoly(x, z, YARD)) continue;
+          const lx = 1.3 + rnd() * 1.4;
+          const g = new THREE.SphereGeometry(1, 12, 8);
+          g.scale(lx, 0.55 + rnd() * 0.25, 0.75 + rnd() * 0.3);
+          g.rotateY(-Math.atan2(uz, ux) + (rnd() - 0.5) * 0.3);
+          // на склоне дороги — ниже по низкому концу, чтобы не висел
+          const h = Math.min(terrainHeight(x - ux * lx, z - uz * lx), terrainHeight(x + ux * lx, z + uz * lx));
+          g.translate(x, h - 0.3, z);
+          banks.push(g);
+        }
+      }
+    }
+    const geo = mergeGeometries(banks)!;
+    applyWorldUV(geo, new THREE.Vector3(), this.surf.scale('snow'));
+    const mesh = new THREE.Mesh(geo, this.surf.material('snow'));
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+
+    // контейнер для мусора: зелёный, крышка под снегом
+    const [cx, cz] = [-20.3, -3.7];
+    const y = terrainHeight(cx, cz);
+    this.box(cx, cz, 1.9, 1.15, 1.2, 0x2f5e3a, { yBase: y, rough: 0.6, metal: 0.3 });
+    this.box(cx, cz, 1.95, 0.08, 1.26, 0x284f31, { yBase: y + 1.15, collide: false, rough: 0.6, metal: 0.3 });
+    this.box(cx, cz, 1.9, 0.12, 1.2, 0, { yBase: y + 1.23, collide: false, shadow: false, surface: 'snow' });
+  }
+
+  /** Уличные фонари вдоль дороги (фото: высокие опоры с LED-головами) — без точечного света. */
+  private buildRoadLamps(): void {
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x8d949c, roughness: 0.45, metalness: 0.6 });
+    const headMat = new THREE.MeshStandardMaterial({ color: 0xfff4e0, emissive: 0xfff0d8, emissiveIntensity: 2.4 });
+    const poles: THREE.BufferGeometry[] = [];
+    const heads: THREE.BufferGeometry[] = [];
+    for (const [x, z, dir] of [[-31.2, -14, 1], [-31.2, 3, 1], [-31.0, 20, 1]] as Array<[number, number, number]>) {
+      const y = terrainHeight(x, z);
+      poles.push(new THREE.CylinderGeometry(0.07, 0.11, 7.5, 8).translate(x, y + 3.75, z));
+      poles.push(new THREE.BoxGeometry(1.3, 0.07, 0.07).translate(x + dir * 0.6, y + 7.35, z));
+      heads.push(new THREE.BoxGeometry(0.55, 0.08, 0.22).translate(x + dir * 1.15, y + 7.3, z));
+      this.colliders.push({ minX: x - 0.15, maxX: x + 0.15, minY: y, maxY: y + 7.5, minZ: z - 0.15, maxZ: z + 0.15 });
+      this.lightPool(x + dir * 1.6, terrainHeight(x + dir * 1.6, z), z, 5.5);
+    }
+    const poleMesh = new THREE.Mesh(mergeGeometries(poles)!, poleMat);
+    poleMesh.castShadow = true;
+    this.group.add(poleMesh, new THREE.Mesh(mergeGeometries(heads)!, headMat));
+    this.raycastTargets.push(poleMesh);
+  }
+
   // ---------- анимация ----------
 
   /** Каждый кадр: рябь, каустика и пар живут от общего времени; тени — вокруг игрока. */
@@ -705,21 +1028,61 @@ export class Level {
 
   // ---------- запросы от геймплея ----------
 
+  /** Высота земли (рельеф) под точкой — без построек. */
+  baseHeightAt(x: number, z: number): number {
+    return terrainHeight(x, z);
+  }
+
   /** Высота опоры под точкой (пол, ступени, ящики). feetY — текущая высота ног. */
   groundHeightAt(x: number, z: number, feetY: number): number {
-    let h = 0;
+    // в чаше — «пол» под водой (плывём); у края в воде — выбираемся на бортик
+    const sf = this.swimFloorAt(x, z);
+    let h = sf ?? this.baseHeightAt(x, z);
+    const step = feetY < WATER_Y - 0.3 && (sf !== null || this.swimFloorAt(x, z, WET_MARGIN) !== null) ? CLIMB_OUT : STEP_UP;
     for (const c of this.colliders) {
+      if (c.off) continue;
       if (x >= c.minX - 0.05 && x <= c.maxX + 0.05 && z >= c.minZ - 0.05 && z <= c.maxZ + 0.05) {
-        if (c.maxY <= feetY + STEP_UP && c.maxY > h) h = c.maxY;
+        if (c.maxY <= feetY + step && c.maxY > h) h = c.maxY;
       }
     }
     return h;
   }
 
+  /**
+   * Пол под водой в точке (ноги плывущего) или null — точка не в чаше. margin расширяет
+   * контур чаши (полоса у бортика, откуда выбираются из воды).
+   */
+  swimFloorAt(x: number, z: number, margin = 0): number | null {
+    for (const r of this.swimZones) {
+      const c = Math.cos(r.rot ?? 0);
+      const s = Math.sin(r.rot ?? 0);
+      const dx = x - r.x;
+      const dz = z - r.z;
+      const qx = Math.abs(dx * c + dz * s) - (r.w / 2 - r.r);
+      const qz = Math.abs(-dx * s + dz * c) - (r.d / 2 - r.r);
+      // скруглённый прямоугольник (как зеркало воды), расширенный на margin
+      if (Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0) < r.r + margin) return r.floor;
+    }
+    return null;
+  }
+
+  /** Плывёт ли персонаж (ноги под водой в чаше) — для брызг и звука. */
+  isSwimming(pos: THREE.Vector3): boolean {
+    return pos.y < WATER_Y - 0.25 && this.swimFloorAt(pos.x, pos.z) !== null;
+  }
+
+  /** Высота зеркала воды. */
+  get waterY(): number {
+    return WATER_Y;
+  }
+
   /** Горизонтальное выталкивание капсулы из препятствий + границы арены. */
   resolveCapsule(pos: THREE.Vector3, radius: number, height: number): void {
+    // в воде у края чаши бортик не держит — на него выбираются (см. groundHeightAt)
+    const step = pos.y < WATER_Y - 0.3 && this.swimFloorAt(pos.x, pos.z, WET_MARGIN) !== null ? CLIMB_OUT : STEP_UP;
     for (const c of this.colliders) {
-      if (pos.y + STEP_UP >= c.maxY) continue; // стоим сверху или можем заступить
+      if (c.off) continue;
+      if (pos.y + step >= c.maxY) continue; // стоим сверху или можем заступить
       if (pos.y + height <= c.minY) continue;  // препятствие целиком выше
       const cx = Math.min(Math.max(pos.x, c.minX), c.maxX);
       const cz = Math.min(Math.max(pos.z, c.minZ), c.maxZ);
@@ -749,9 +1112,17 @@ export class Level {
     pos.z = Math.min(Math.max(pos.z, b.minZ + 1), b.maxZ - 1);
   }
 
-  /** Все коллайдеры (поиск пути сам решает, где пол, а где препятствие, по высотам). */
+  /**
+   * Коллайдеры для поиска пути (он сам решает, где пол, а где препятствие, по высотам).
+   * Без створок дверей: путь идёт через дверь, закрытую зомби выбивают.
+   */
   allColliders(): ReadonlyArray<AABB> {
-    return this.colliders;
+    return this.colliders.filter((c) => !c.door);
+  }
+
+  /** Между точками закрытая дверь? (зомби не достаёт игрока сквозь створку) */
+  doorBetween(a: THREE.Vector3, b: THREE.Vector3): boolean {
+    return this.doors.blocks(a.x, a.z, b.x, b.z, Math.max(a.y, b.y) + 1);
   }
 
   /** Точка в воде бассейна? (для замедления) */
@@ -779,7 +1150,9 @@ export class Level {
         const len = Math.hypot(x1 - x0, z1 - z0);
         if ((k -= len) <= 0 || len === 0) {
           const t = Math.random();
-          return new THREE.Vector3(x0 + (x1 - x0) * t, 0, z0 + (z1 - z0) * t);
+          const x = x0 + (x1 - x0) * t;
+          const z = z0 + (z1 - z0) * t;
+          return new THREE.Vector3(x, terrainHeight(x, z), z);
         }
       }
       return new THREE.Vector3(0, 0, 29);

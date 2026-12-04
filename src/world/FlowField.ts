@@ -5,23 +5,30 @@ import type { Level } from './Level';
 // за корпусом), BFS от игрока раз в ~0,3 с. Каждая клетка знает направление шага
 // к игроку — все зомби читают его за O(1).
 //
-// Сетка учитывает высоту: у клетки есть «пол» (верх самого высокого коллайдера под
-// ней — земля 0, ступени, терраса 1,05, пол здания 1,05). Переход между соседними
-// клетками разрешён, только если перепад ≤ шага (0,3 м) — так зомби поднимаются по
-// лестнице на террасу и заходят в здание, но не «влезают» на террасу сбоку.
-// Препятствие — коллайдер выше пола клетки больше чем на шаг и не выше головы.
+// Сетка учитывает высоту и держит до ДВУХ ярусов на клетку:
+//   ярус 0 — «стопка» от земли: верх коллайдеров, на которые можно встать (земля,
+//            ступени, терраса 1,05, пол здания, сплошная площадка лестницы);
+//   ярус 1 — первая опора над головой яруса 0: антресоль, галерея, марш лестницы
+//            над проходом. Под ними можно ходить, по ним — тоже.
+// Переход между соседними узлами разрешён, только если перепад ≤ шага (0,31 м) —
+// так зомби поднимаются по лестнице на террасу и антресоль, но не «влезают» сбоку.
+// Препятствие — коллайдер выше пола узла больше чем на шаг и не выше головы.
 const CELL = 0.5;
-const STEP = 0.31;   // ступень 0,21 — проходима, бортик бассейна 0,26 — тоже
+const STEP = 0.31;   // ступень 0,28 — проходима, бортик бассейна 0,26 — тоже
 const CLEAR = 1.7;   // высота свободного пространства над полом
 const R = 0.45;      // радиус зомби с запасом
+const LEVELS = 2;
+const NONE = -1e9;   // яруса нет
 
 interface AABBLike { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; }
 
 export class FlowField {
   private readonly nx: number;
   private readonly nz: number;
+  private readonly n: number;
   private readonly x0: number;
   private readonly z0: number;
+  /** Пол узла: [0, n) — ярус 0, [n, 2n) — ярус 1 (NONE — яруса нет). */
   private floor: Float32Array;
   private blocked: Uint8Array;
   private dirX: Int8Array;
@@ -37,13 +44,13 @@ export class FlowField {
     this.z0 = b.minZ;
     this.nx = Math.ceil((b.maxX - b.minX) / CELL);
     this.nz = Math.ceil((b.maxZ - b.minZ) / CELL);
-    const n = this.nx * this.nz;
-    this.floor = new Float32Array(n);
-    this.blocked = new Uint8Array(n);
-    this.dirX = new Int8Array(n);
-    this.dirZ = new Int8Array(n);
-    this.dist = new Int32Array(n);
-    this.queue = new Int32Array(n);
+    const n = (this.n = this.nx * this.nz);
+    this.floor = new Float32Array(n * LEVELS).fill(NONE);
+    this.blocked = new Uint8Array(n * LEVELS);
+    this.dirX = new Int8Array(n * LEVELS);
+    this.dirZ = new Int8Array(n * LEVELS);
+    this.dist = new Int32Array(n * LEVELS);
+    this.queue = new Int32Array(n * LEVELS);
 
     const cols = level.allColliders();
     // корзины 4 × 4 м: клетка проверяет только коллайдеры рядом (арена ~100 м, коллайдеров ~1500)
@@ -60,10 +67,22 @@ export class FlowField {
     }
     const near = (x: number, z: number): AABBLike[] =>
       buckets[Math.min(bnz - 1, Math.floor((z - this.z0) / BK)) * bnx + Math.min(bnx - 1, Math.floor((x - this.x0) / BK))];
-    // 1) пол клетки — «стопка» от земли: верх коллайдеров, на которые можно встать
-    //    (низ не выше текущего пола + шаг). Навесы — притолоки дверей, верх башни над
-    //    проёмом — не в счёт, иначе порог получал «пол» на высоте 9,5 м и путь рвался.
-    const under: Array<{ minY: number; maxY: number }> = [];
+    // «стопка»: от высоты h вверх по коллайдерам, на которые можно заступить
+    const under: AABBLike[] = [];
+    const stack = (h: number): number => {
+      for (let changed = true; changed; ) {
+        changed = false;
+        for (const c of under) {
+          if (c.minY <= h + STEP && c.maxY > h) {
+            h = c.maxY;
+            changed = true;
+          }
+        }
+      }
+      return h;
+    };
+    // 1) полы ярусов. Навесы — притолоки дверей, верх башни над проёмом — в ярус 0 не
+    //    попадают (их низ выше шага), иначе порог получал «пол» на высоте 9,5 м и путь рвался
     for (let iz = 0; iz < this.nz; iz++) {
       const z = this.z0 + (iz + 0.5) * CELL;
       for (let ix = 0; ix < this.nx; ix++) {
@@ -72,35 +91,42 @@ export class FlowField {
         for (const c of near(x, z)) {
           if (x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ) under.push(c);
         }
-        let h = 0;
-        for (let changed = true; changed; ) {
-          changed = false;
-          for (const c of under) {
-            if (c.minY <= h + STEP && c.maxY > h) {
-              h = c.maxY;
-              changed = true;
-            }
-          }
+        const i = iz * this.nx + ix;
+        const base = level.baseHeightAt(x, z);
+        const h0 = stack(base);
+        this.floor[i] = h0;
+        // ярус 1 — самая низкая опора, висящая над землёй на высоте головы и выше яруса 0.
+        // От земли, а не от яруса 0: над высоким шкафом под галереей (душевая 2,3 м) «пол»
+        // яруса 0 — крыша шкафа, но галерея над ним всё равно проходима
+        let top = Infinity;
+        for (const c of under) {
+          if (c.minY >= base + CLEAR - 0.1 && c.maxY > h0 + STEP && c.maxY < top) top = c.maxY;
         }
-        this.floor[iz * this.nx + ix] = h;
+        if (top < Infinity) this.floor[n + i] = stack(top);
       }
     }
-    // 2) занята, если рядом (с запасом на радиус) препятствие относительно этого пола
-    for (let iz = 0; iz < this.nz; iz++) {
-      const z = this.z0 + (iz + 0.5) * CELL;
-      for (let ix = 0; ix < this.nx; ix++) {
-        const x = this.x0 + (ix + 0.5) * CELL;
-        const i = iz * this.nx + ix;
-        const h = this.floor[i];
-        let blocked = 0;
-        for (const c of near(x, z)) {
-          if (c.maxY <= h + STEP || c.minY >= h + CLEAR) continue;
-          if (x > c.minX - R && x < c.maxX + R && z > c.minZ - R && z < c.maxZ + R) {
-            blocked = 1;
-            break;
+    // 2) узел занят, если рядом (с запасом на радиус) препятствие относительно его пола
+    for (let L = 0; L < LEVELS; L++) {
+      for (let iz = 0; iz < this.nz; iz++) {
+        const z = this.z0 + (iz + 0.5) * CELL;
+        for (let ix = 0; ix < this.nx; ix++) {
+          const x = this.x0 + (ix + 0.5) * CELL;
+          const k = L * n + iz * this.nx + ix;
+          const h = this.floor[k];
+          if (h === NONE) {
+            this.blocked[k] = 1;
+            continue;
           }
+          let blocked = 0;
+          for (const c of near(x, z)) {
+            if (c.maxY <= h + STEP || c.minY >= h + CLEAR) continue;
+            if (x > c.minX - R && x < c.maxX + R && z > c.minZ - R && z < c.maxZ + R) {
+              blocked = 1;
+              break;
+            }
+          }
+          this.blocked[k] = blocked;
         }
-        this.blocked[i] = blocked;
       }
     }
   }
@@ -116,15 +142,15 @@ export class FlowField {
     this.compute(target.x, target.y, target.z);
   }
 
-  /** Направление шага к игроку из точки мира; null — решаем локально. */
-  direction(x: number, z: number, out: THREE.Vector3): THREE.Vector3 | null {
+  /** Направление шага к игроку из точки мира (y — высота ног); null — решаем локально. */
+  direction(x: number, z: number, y: number, out: THREE.Vector3): THREE.Vector3 | null {
     const cx = this.cellX(x);
     const cz = this.cellZ(z);
-    const i = cz * this.nx + cx;
-    if (!this.blocked[i] && this.dist[i] > 0) return out.set(this.dirX[i], 0, this.dirZ[i]).normalize();
-    if (this.dist[i] === 0) return null; // клетка игрока
-    // зомби прижало к стене (клетка «занята» по радиусу) или занесло в непройденную —
-    // тянем к ближайшей соседней клетке с маршрутом, иначе он упрётся в стену насовсем
+    const k = this.node(cz * this.nx + cx, y);
+    if (!this.blocked[k] && this.dist[k] > 0) return out.set(this.dirX[k], 0, this.dirZ[k]).normalize();
+    if (this.dist[k] === 0) return null; // узел игрока
+    // зомби прижало к стене (узел «занят» по радиусу) или занесло в непройденный —
+    // тянем к ближайшему соседнему узлу своего уровня с маршрутом, иначе он упрётся в стену насовсем
     let best = -1;
     let bestDist = Infinity;
     for (let dz = -2; dz <= 2; dz++) {
@@ -133,11 +159,14 @@ export class FlowField {
         const nz = cz + dz;
         if (nx < 0 || nz < 0 || nx >= this.nx || nz >= this.nz) continue;
         const j = nz * this.nx + nx;
-        if (this.blocked[j] || this.dist[j] < 0) continue;
-        const d = this.dist[j] + Math.hypot(dx, dz) * 0.5;
-        if (d < bestDist) {
-          bestDist = d;
-          best = j;
+        for (let L = 0; L < LEVELS; L++) {
+          const m = L * this.n + j;
+          if (this.blocked[m] || this.dist[m] < 0 || Math.abs(this.floor[m] - y) > 0.6) continue;
+          const d = this.dist[m] + Math.hypot(dx, dz) * 0.5;
+          if (d < bestDist) {
+            bestDist = d;
+            best = j;
+          }
         }
       }
     }
@@ -148,6 +177,11 @@ export class FlowField {
     return out.lengthSq() > 1e-6 ? out.normalize() : null;
   }
 
+  /** Высота пола узла под точкой на уровне y (для отладки и проверок). */
+  floorAt(x: number, z: number, y: number): number {
+    return this.floor[this.node(this.cellZ(z) * this.nx + this.cellX(x), y)];
+  }
+
   private cellX(v: number): number {
     return Math.min(this.nx - 1, Math.max(0, Math.floor((v - this.x0) / CELL)));
   }
@@ -156,28 +190,48 @@ export class FlowField {
     return Math.min(this.nz - 1, Math.max(0, Math.floor((v - this.z0) / CELL)));
   }
 
-  /** Клетку можно занять с высоты y: свободна и её пол примерно на этом уровне. */
-  private usable(i: number, y: number): boolean {
-    return !this.blocked[i] && Math.abs(this.floor[i] - y) <= 0.6;
+  /** Узел клетки i на высоте y: ярус с ближайшим полом. */
+  private node(i: number, y: number): number {
+    const f1 = this.floor[this.n + i];
+    if (f1 !== NONE && Math.abs(f1 - y) < Math.abs(this.floor[i] - y)) return this.n + i;
+    return i;
+  }
+
+  /** Узел можно занять с высоты y: свободен и его пол примерно на этом уровне. */
+  private usable(k: number, y: number): boolean {
+    return !this.blocked[k] && Math.abs(this.floor[k] - y) <= 0.6;
+  }
+
+  /** В клетке j есть свободный узел с полом в пределах шага от h. */
+  private passable(j: number, h: number): boolean {
+    for (let L = 0; L < LEVELS; L++) {
+      const m = L * this.n + j;
+      if (!this.blocked[m] && Math.abs(this.floor[m] - h) <= STEP) return true;
+    }
+    return false;
   }
 
   private compute(tx: number, ty: number, tz: number): void {
     const N = this.nx;
+    const n = this.n;
     this.dist.fill(-1);
-    let sx = this.cellX(tx);
-    let sz = this.cellZ(tz);
-    // игрок у стены или на препятствии — ближайшая свободная клетка его уровня
-    if (!this.usable(sz * N + sx, ty)) {
+    const sx0 = this.cellX(tx);
+    const sz0 = this.cellZ(tz);
+    let start = this.node(sz0 * N + sx0, ty);
+    // игрок у стены или на препятствии — ближайший свободный узел его уровня
+    if (!this.usable(start, ty)) {
       outer: for (let r = 1; r < 10; r++) {
         for (let dz = -r; dz <= r; dz++) {
           for (let dx = -r; dx <= r; dx++) {
-            const nx = sx + dx;
-            const nz = sz + dz;
+            const nx = sx0 + dx;
+            const nz = sz0 + dz;
             if (nx < 0 || nz < 0 || nx >= N || nz >= this.nz) continue;
-            if (this.usable(nz * N + nx, ty)) {
-              sx = nx;
-              sz = nz;
-              break outer;
+            for (let L = 0; L < LEVELS; L++) {
+              const m = L * n + nz * N + nx;
+              if (this.usable(m, ty)) {
+                start = m;
+                break outer;
+              }
             }
           }
         }
@@ -186,7 +240,6 @@ export class FlowField {
 
     let head = 0;
     let tail = 0;
-    const start = sz * N + sx;
     this.dist[start] = 0;
     this.dirX[start] = 0;
     this.dirZ[start] = 0;
@@ -194,8 +247,9 @@ export class FlowField {
 
     while (head < tail) {
       const cur = this.queue[head++];
-      const cx = cur % N;
-      const cz = (cur / N) | 0;
+      const ci = cur % n;
+      const cx = ci % N;
+      const cz = (ci / N) | 0;
       const h = this.floor[cur];
       for (let dz = -1; dz <= 1; dz++) {
         for (let dx = -1; dx <= 1; dx++) {
@@ -203,20 +257,18 @@ export class FlowField {
           const nx = cx + dx;
           const nz = cz + dz;
           if (nx < 0 || nz < 0 || nx >= N || nz >= this.nz) continue;
-          const ni = nz * N + nx;
-          if (this.dist[ni] !== -1 || this.blocked[ni]) continue;
-          if (Math.abs(this.floor[ni] - h) > STEP) continue; // уступ — не шагнуть
+          const j = nz * N + nx;
           // диагональ не срезает угол препятствия или уступа
-          if (dx !== 0 && dz !== 0) {
-            const a = cz * N + nx;
-            const b = nz * N + cx;
-            if (this.blocked[a] || this.blocked[b]) continue;
-            if (Math.abs(this.floor[a] - h) > STEP || Math.abs(this.floor[b] - h) > STEP) continue;
+          if (dx !== 0 && dz !== 0 && (!this.passable(cz * N + nx, h) || !this.passable(nz * N + cx, h))) continue;
+          for (let L = 0; L < LEVELS; L++) {
+            const m = L * n + j;
+            if (this.dist[m] !== -1 || this.blocked[m]) continue;
+            if (Math.abs(this.floor[m] - h) > STEP) continue; // уступ — не шагнуть
+            this.dist[m] = this.dist[cur] + 1;
+            this.dirX[m] = -dx; // шаг обратно — к игроку
+            this.dirZ[m] = -dz;
+            this.queue[tail++] = m;
           }
-          this.dist[ni] = this.dist[cur] + 1;
-          this.dirX[ni] = -dx; // шаг обратно — к игроку
-          this.dirZ[ni] = -dz;
-          this.queue[tail++] = ni;
         }
       }
     }

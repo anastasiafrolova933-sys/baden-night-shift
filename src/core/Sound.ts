@@ -139,6 +139,113 @@ export class Sound {
     this.osc('sine', 660, 660, 0.2, 0.22, 0.16);
   }
 
+  /** Дверь: открыли — скрип петли и щелчок, закрыли — глухой хлопок створки. */
+  door(open: boolean): void {
+    if (!this.ready || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (open) {
+      this.osc('sawtooth', 420, 300, 0.22, 0.05);
+      this.osc('square', 1500, 900, 0.02, 0.12, 0.2);
+      return;
+    }
+    const n = this.noise(0.12);
+    const g = this.env(0.12, 0.55, 0.15);
+    if (n && g) {
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 700;
+      n.connect(f);
+      f.connect(g);
+      n.start(t + 0.15);
+    }
+    this.osc('sine', 120, 60, 0.18, 0.45, 0.15);
+  }
+
+  /** Удар по закрытой двери (зомби ломятся) или выбитая дверь (heavy). */
+  doorBang(heavy = false): void {
+    if (!this.ready || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const dur = heavy ? 0.3 : 0.1;
+    const n = this.noise(dur);
+    const g = this.env(dur, heavy ? 0.8 : 0.3);
+    if (n && g) {
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = heavy ? 1400 : 500;
+      n.connect(f);
+      f.connect(g);
+      n.start(t);
+    }
+    this.osc('sine', heavy ? 140 : 95, 45, heavy ? 0.35 : 0.14, heavy ? 0.6 : 0.3);
+    if (heavy) this.osc('square', 2400, 1800, 0.06, 0.08, 0.04); // звон стекла / металла
+  }
+
+  /**
+   * Попадание пули по материалу (vol 0…1 — по дистанции): металл — звонкий «дзынь»,
+   * стекло — хруст и звон, дерево — глухой стук, снег — мягкий «пух», камень — сухой щелчок,
+   * вода — «бульк».
+   */
+  impact(kind: 'glass' | 'metal' | 'wood' | 'snow' | 'stone' | 'water', vol: number): void {
+    if (!this.ready || !this.ctx || vol <= 0.02) return;
+    const t = this.ctx.currentTime;
+    const v = vol * 0.6;
+    const noisy = (dur: number, peak: number, type: BiquadFilterType, freq: number, q = 1) => {
+      const n = this.noise(dur);
+      const g = this.env(dur, peak);
+      if (!n || !g || !this.ctx) return;
+      const f = this.ctx.createBiquadFilter();
+      f.type = type;
+      f.frequency.value = freq;
+      f.Q.value = q;
+      n.connect(f);
+      f.connect(g);
+      n.start(t);
+    };
+    switch (kind) {
+      case 'metal':
+        this.osc('sine', 2400 + Math.random() * 900, 1900, 0.18, 0.16 * v);
+        this.osc('triangle', 5200, 4100, 0.06, 0.06 * v);
+        noisy(0.03, 0.25 * v, 'highpass', 2500);
+        break;
+      case 'glass':
+        noisy(0.09, 0.35 * v, 'highpass', 3000);
+        for (let i = 0; i < 3; i++) this.osc('square', 3800 + Math.random() * 2500, 3000, 0.04, 0.04 * v, 0.02 + i * 0.035);
+        break;
+      case 'wood':
+        noisy(0.07, 0.4 * v, 'lowpass', 900);
+        this.osc('sine', 210, 120, 0.08, 0.2 * v);
+        break;
+      case 'snow':
+        noisy(0.1, 0.22 * v, 'lowpass', 500);
+        break;
+      case 'water':
+        this.osc('sine', 700, 220, 0.12, 0.18 * v);
+        noisy(0.08, 0.15 * v, 'bandpass', 1200, 0.8);
+        break;
+      default:
+        noisy(0.045, 0.38 * v, 'bandpass', 1900, 0.9);
+    }
+  }
+
+  /** Прыжок в воду / выход из воды: шумовой всплеск. */
+  splash(big = true): void {
+    if (!this.ready || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const n = this.noise(big ? 0.5 : 0.25);
+    const g = this.env(big ? 0.5 : 0.25, big ? 0.45 : 0.2);
+    if (n && g) {
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.setValueAtTime(1600, t);
+      f.frequency.exponentialRampToValueAtTime(500, t + (big ? 0.45 : 0.2));
+      f.Q.value = 0.7;
+      n.connect(f);
+      f.connect(g);
+      n.start(t);
+    }
+    this.osc('sine', 300, 120, 0.2, 0.15);
+  }
+
   /** Смерть игрока. */
   death(): void {
     if (!this.ready) return;

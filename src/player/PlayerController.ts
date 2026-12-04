@@ -214,24 +214,32 @@ export class PlayerController {
       this.beardProp = beard;
     }
 
-    // винтовка (метры)
+    // винтовка (метры): штурмовая, ~0,9 м — ствольная коробка, цевьё, магазин, рукоять,
+    // приклад, планка с прицелом. Вперёд — по −z персонажа
     const rifle = new THREE.Group();
-    const metal = new THREE.MeshStandardMaterial({ color: 0x22252a, roughness: 0.45, metalness: 0.6 });
-    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.07, 0.34), metal);
-    rifle.add(receiver);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.28, 8), metal);
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.016, -0.29);
-    rifle.add(barrel);
-    const stock = new THREE.Mesh(
-      new THREE.BoxGeometry(0.035, 0.085, 0.14),
-      new THREE.MeshStandardMaterial({ color: 0x3a2c1c, roughness: 0.8 })
-    );
-    stock.position.set(0, -0.015, 0.2);
-    rifle.add(stock);
+    const metal = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.42, metalness: 0.65 });
+    const polymer = new THREE.MeshStandardMaterial({ color: 0x2f3134, roughness: 0.75, metalness: 0.05 });
+    const wood = new THREE.MeshStandardMaterial({ color: 0x5b3a22, roughness: 0.6 });
+    const part = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number, rx = 0) => {
+      const mesh = new THREE.Mesh(geo, m);
+      mesh.position.set(x, y, z);
+      mesh.rotation.x = rx;
+      rifle.add(mesh);
+      return mesh;
+    };
+    part(new THREE.BoxGeometry(0.045, 0.08, 0.4), metal, 0, 0, 0);                          // ствольная коробка
+    part(new THREE.BoxGeometry(0.05, 0.065, 0.24), wood, 0, -0.005, -0.31);                 // цевьё
+    part(new THREE.CylinderGeometry(0.012, 0.012, 0.3, 8), metal, 0, 0.018, -0.55, Math.PI / 2); // ствол
+    part(new THREE.CylinderGeometry(0.018, 0.016, 0.07, 8), metal, 0, 0.018, -0.72, Math.PI / 2); // дульный тормоз
+    part(new THREE.BoxGeometry(0.008, 0.04, 0.012), metal, 0, 0.05, -0.66);                 // мушка
+    part(new THREE.BoxGeometry(0.03, 0.17, 0.065), polymer, 0, -0.12, -0.07, 0.32);         // магазин с изгибом
+    part(new THREE.BoxGeometry(0.034, 0.11, 0.05), polymer, 0, -0.085, 0.11, -0.35);        // пистолетная рукоять
+    part(new THREE.BoxGeometry(0.04, 0.1, 0.26), wood, 0, -0.03, 0.33, -0.08);              // приклад
+    part(new THREE.BoxGeometry(0.022, 0.018, 0.2), metal, 0, 0.05, -0.02);                  // планка
+    part(new THREE.BoxGeometry(0.03, 0.035, 0.08), metal, 0, 0.075, -0.01);                 // коллиматор
     rifle.traverse((m) => { m.castShadow = true; });
     const tip = new THREE.Object3D();
-    tip.position.set(0, 0.016, -0.43);
+    tip.position.set(0, 0.018, -0.76);
     rifle.add(tip);
     rifle.visible = !!this.handBone;
     this.mesh.add(rifle);
@@ -505,11 +513,15 @@ export class PlayerController {
     }
     this.vy -= P.gravity * dt;
     this.position.y += this.vy * dt;
-    const gh = this.level.groundHeightAt(this.position.x, this.position.z, Math.max(this.position.y, 0));
+    const gh = this.level.groundHeightAt(this.position.x, this.position.z, this.position.y);
     if (this.position.y <= gh && this.vy <= 0) {
       this.position.y = gh;
       this.vy = 0;
       this.grounded = true;
+    } else if (this.grounded && this.vy <= 0 && this.position.y - gh < 0.35) {
+      // вниз по пандусу и со ступеней — прилипаем к земле, а не «прыгаем» с каждого шага
+      this.position.y = gh;
+      this.vy = 0;
     } else if (this.position.y > gh + 0.02) {
       this.grounded = false;
     }
