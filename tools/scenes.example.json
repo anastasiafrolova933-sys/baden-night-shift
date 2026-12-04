@@ -1,0 +1,12 @@
+[
+  {
+    "name": "01_pool",
+    "wait": 2700,
+    "js": "async () => { const g = window.__game; for (let i = 0; i < 60 && !g.player.model; i++) await new Promise(r => setTimeout(r, 250)); g.startGame(); g.player.health.current = 1e9; g.player.position.set(-9.6, 0, 13.6); g.camera.yaw = -0.72; g.camera.pitch = -0.2; return 'ok'; }"
+  },
+  {
+    "name": "02_facade",
+    "wait": 1300,
+    "js": "async () => { const g = window.__game; g.player.position.set(-6, 0, -9); g.camera.yaw = 0.15; g.camera.pitch = -0.02; return 'ok'; }"
+  }
+]

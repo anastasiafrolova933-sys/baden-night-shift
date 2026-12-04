@@ -41,10 +41,8 @@ export class Game {
   state: GameState = 'menu';
   readonly debug = new URLSearchParams(location.search).has('debug');
   /** Сенсорный режим: без pointer lock, с виртуальным управлением. */
-  readonly touchMode =
-    new URLSearchParams(location.search).has('touch') ||
-    'ontouchstart' in window ||
-    navigator.maxTouchPoints > 0;
+  touchMode = Game.detectTouch();
+  private touch: TouchControls | null = null;
 
   private clock = new THREE.Clock();
   private muzzleTmp = new THREE.Vector3();
@@ -99,16 +97,60 @@ export class Game {
       cam.aspect = window.innerWidth / window.innerHeight;
       cam.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.level.onResize();
     });
 
     document.getElementById('overlay')!.addEventListener('click', () => this.onOverlayClick());
 
     new CharacterSelect();
+    this.setupMouseButton();
     this.hud.touchMode = this.touchMode;
-    if (this.touchMode) new TouchControls(this.input);
+    if (this.touchMode) this.touch = new TouchControls(this.input);
+    // ПК с тач-экраном стартует на мыши; коснулись экрана — включаем сенсорное управление
+    else window.addEventListener('touchstart', () => this.switchToTouch(), { once: true, passive: true });
     this.hud.showOverlay('start');
     this.renderer.setAnimationLoop(() => this.tick());
     void this.loadModels();
+  }
+
+  /**
+   * Телефон/планшет — когда основной указатель палец. Наличие тач-экрана само по себе
+   * не в счёт: ноутбук с сенсором или удалённый рабочий стол сообщают о касаниях,
+   * а играют мышью. ?touch — принудительно сенсорное, ?touch=0 — принудительно мышь.
+   */
+  private static detectTouch(): boolean {
+    const forced = new URLSearchParams(location.search).get('touch');
+    if (forced !== null) return forced !== '0';
+    return window.matchMedia('(pointer: coarse)').matches;
+  }
+
+  private switchToTouch(): void {
+    if (this.touchMode) return;
+    this.touchMode = true;
+    this.hud.touchMode = true;
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.touch = new TouchControls(this.input);
+    if (this.hud.overlayMode === 'start') {
+      this.hud.hideOverlay(); // перерисовать «Кликните» → «Коснитесь»
+      this.hud.showOverlay('start');
+    }
+  }
+
+  /** Кнопка «МЫШЬ: С ЗАХВАТОМ / БЕЗ ЗАХВАТА» на заставке и паузе. */
+  private setupMouseButton(): void {
+    const btn = document.getElementById('btn-mouse');
+    if (!btn) return;
+    const sync = () => {
+      btn.textContent = `МЫШЬ: ${this.input.preferFree ? 'БЕЗ ЗАХВАТА' : 'С ЗАХВАТОМ'} ▸`;
+    };
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation(); // не запускать игру кликом по кнопке
+      this.input.setPreferFree(!this.input.preferFree);
+      // если переключили на паузе — остаёмся на паузе до клика
+      if (this.state === 'playing') this.freePause = true;
+      sync();
+    });
+    sync();
   }
 
   /** Фоновая загрузка Mixamo-моделей выбранного героя; при неудаче остаёмся на low-poly. */
@@ -153,6 +195,7 @@ export class Game {
     this.player.reset();
     this.weapon.reset();
     this.manager.startGame();
+    this.touch?.resetToggles();
     this.hud.hideOverlay();
     if (!this.debug && !this.touchMode) void this.input.requestLock();
   }
@@ -189,8 +232,8 @@ export class Game {
       // страховка от гонки: захват мыши пришёл асинхронно, а «ПАУЗА» уже
       // успела перерисоваться — при захваченной мыши по ней не кликнуть
       if (this.hud.overlayMode === 'pause') this.hud.hideOverlay();
-      // C — «осмотреться»: мышь облетает камерой героя (можно заглянуть в лицо)
-      this.camera.setOrbiting(this.input.isDown('KeyC'));
+      // C (или кнопка «ОБЗОР» на телефоне) — «осмотреться»: камера облетает героя
+      this.camera.setOrbiting(this.input.isDown('KeyC') || this.input.orbitToggle);
       if (this.input.wasPressed('KeyH')) this.hud.toggleKeys();
       this.camera.handleMouse(
         this.input.mouseDX + this.input.edgeTurn() * EDGE_TURN_PX * dt,
@@ -228,6 +271,7 @@ export class Game {
 
     this.camera.update(dt, this.player.position);
     this.effects.update(dt);
+    this.level.update(this.clock.elapsedTime); // вода и пар живут и на паузе, и в меню
     this.hud.update(dt, {
       hp: this.player.health.current,
       maxHp: this.player.health.max,

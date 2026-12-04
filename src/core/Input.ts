@@ -1,6 +1,11 @@
 // Клавиатура + мышь с pointer lock. Дельты мыши копятся за кадр и сбрасываются в endFrame().
 
 const clampAbs = (v: number, lim: number): number => Math.max(-lim, Math.min(lim, v));
+const MOUSE_PREF_KEY = 'ns_mouse';
+
+function loadPreferFree(): boolean {
+  try { return localStorage.getItem(MOUSE_PREF_KEY) === 'free'; } catch { return false; }
+}
 
 export class Input {
   private keys = new Set<string>();
@@ -16,10 +21,19 @@ export class Input {
    * правого края окна доворачивает сама (edgeTurn). Курсор при этом виден.
    */
   freeMouse = false;
+  /**
+   * Выбор игрока «мышь без захвата» (кнопка на заставке/паузе, хранится в
+   * localStorage): для удалённого рабочего стола и окон, где захват сбоит.
+   */
+  preferFree = loadPreferFree();
   private everLocked = false;
+  private lockErrors = 0; // отказы в захвате подряд
   private cursorX = -1;   // последняя позиция курсора; −1 — курсор вне окна
+  private cursorY = -1;
   /** Аналоговый вектор виртуального джойстика (сенсорное управление). */
   readonly touchMove = { x: 0, z: 0 };
+  /** «Обзор» с сенсорной кнопки (переключатель) — то же, что удерживать C. */
+  orbitToggle = false;
 
   constructor(private lockTarget: HTMLElement) {
     window.addEventListener('keydown', (e) => {
@@ -29,15 +43,26 @@ export class Input {
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('mousemove', (e) => {
+      const prevX = this.cursorX;
+      const prevY = this.cursorY;
       this.cursorX = e.clientX;
+      this.cursorY = e.clientY;
       if (!this.locked && !this.freeMouse) return;
+      let dx = e.movementX;
+      let dy = e.movementY;
+      // встроенные окна без захвата могут отдавать movementX/Y = 0 — тогда
+      // смещение считаем сами по позиции курсора
+      if (!this.locked && dx === 0 && dy === 0 && prevX >= 0) {
+        dx = e.clientX - prevX;
+        dy = e.clientY - prevY;
+      }
       // без захвата первый move после входа курсора в окно бывает со скачком
       const lim = this.locked ? Infinity : 200;
-      this.mouseDX += clampAbs(e.movementX, lim);
-      this.mouseDY += clampAbs(e.movementY, lim);
+      this.mouseDX += clampAbs(dx, lim);
+      this.mouseDY += clampAbs(dy, lim);
     });
-    window.addEventListener('mouseout', (e) => { if (!e.relatedTarget) this.cursorX = -1; });
-    window.addEventListener('blur', () => { this.cursorX = -1; });
+    window.addEventListener('mouseout', (e) => { if (!e.relatedTarget) this.cursorX = this.cursorY = -1; });
+    window.addEventListener('blur', () => { this.cursorX = this.cursorY = -1; });
     window.addEventListener('mousedown', (e) => {
       if (!this.locked && !this.freeMouse) return;
       if (e.button === 0) this.fireHeld = true;
@@ -52,6 +77,7 @@ export class Input {
       this.locked = document.pointerLockElement === this.lockTarget;
       if (this.locked) {
         this.everLocked = true;
+        this.lockErrors = 0;
         this.freeMouse = false;
       } else {
         this.fireHeld = false;
@@ -60,12 +86,30 @@ export class Input {
       }
     });
     document.addEventListener('pointerlockerror', () => {
-      // Chrome отклоняет повторный запрос сразу после выхода по Esc — это не запрет.
-      // Запрет — когда захват не удался ни разу за сессию.
-      if (this.everLocked) return;
-      this.freeMouse = true;
-      this.lockTarget.style.cursor = 'crosshair';
+      // Chrome отклоняет один повторный запрос сразу после выхода по Esc — это не запрет.
+      // Запрет — захват не удался ни разу за сессию или отказ два раза подряд.
+      this.lockErrors++;
+      if (!this.everLocked || this.lockErrors >= 2) this.enableFreeMouse();
     });
+  }
+
+  private enableFreeMouse(): void {
+    this.freeMouse = true;
+    this.lockTarget.style.cursor = 'crosshair';
+  }
+
+  /** Переключатель «с захватом / без захвата» (запоминается). */
+  setPreferFree(on: boolean): void {
+    this.preferFree = on;
+    try { localStorage.setItem(MOUSE_PREF_KEY, on ? 'free' : 'lock'); } catch { /* некритично */ }
+    if (on) {
+      if (document.pointerLockElement) document.exitPointerLock();
+      this.enableFreeMouse();
+    } else {
+      this.freeMouse = false;
+      this.lockErrors = 0;
+      this.lockTarget.style.cursor = '';
+    }
   }
 
   /**
@@ -94,6 +138,17 @@ export class Input {
   }
 
   async requestLock(): Promise<void> {
+    if (this.preferFree) {
+      this.enableFreeMouse();
+      return;
+    }
+    if (!this.everLocked) {
+      // бывает, что окно не отвечает на запрос ни захватом, ни ошибкой —
+      // тогда не висим в «паузе», а играем без захвата
+      window.setTimeout(() => {
+        if (!this.locked && !this.everLocked && !this.freeMouse) this.enableFreeMouse();
+      }, 600);
+    }
     try {
       // Chrome может отклонить повторный запрос сразу после выхода из lock — это не ошибка.
       await (this.lockTarget.requestPointerLock() as unknown as Promise<void>);

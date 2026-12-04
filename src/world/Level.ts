@@ -1,9 +1,14 @@
 import * as THREE from 'three';
 import { CONFIG } from '../core/config';
+import { PoolWater, type PoolSpec } from './Water';
+import { Steam } from './Steam';
+import { Surfaces, applyWorldUV, type GlassKind, type SurfaceKind } from './Surfaces';
 
-// Уровень «Термы Баден-Баден, Уктус» — светлый вечер (до 03.12.2026 была тёмная ночь).
+// Уровень «Термы Баден-Баден, Уктус» — светлый декабрьский вечер (до 03.12.2026 была тёмная ночь).
 // Геометрия по референсам: главный корпус с вывеской на севере, лестница на террасу,
 // большой бассейн + детский, деревянные настилы, шезлонги, купол-глэмпинг, сосны по периметру.
+// Поверхности — CC0-текстуры (Surfaces.ts): снег по территории, плиты у воды и на площади,
+// настил, обшивка корпуса доской, композитные панели башни входа, снег на крышах.
 // Коллизии — AABB-боксы: этого достаточно для «серой коробки» с тематической обвязкой.
 
 /**
@@ -35,6 +40,9 @@ export interface AABB {
 interface Rect { x: number; z: number; w: number; d: number; }
 
 const STEP_UP = 0.3; // на такую высоту персонажи «заступают» без прыжка
+const WATER_Y = 0.14; // зеркало воды (бортики 0.26 — перешагиваются)
+/** Низкое вечернее солнце: и тени, и блики на воде считаются от него. */
+const SUN_POS = new THREE.Vector3(30, 38, 18);
 
 interface BoxOpts {
   yBase?: number;
@@ -44,6 +52,14 @@ interface BoxOpts {
   rough?: number;
   metal?: number;
   shadow?: boolean;
+  /** Текстурная поверхность (общий материал) вместо однотонного цвета. */
+  surface?: SurfaceKind;
+  /** Повернуть рисунок на 90° (доски горизонтально). */
+  rotateTex?: boolean;
+  /** Оттенок для текстурной поверхности (отдельный вариант материала). */
+  tint?: number;
+  /** Остекление с тёплым светом изнутри (рисунок на лицевой грани по ширине w). */
+  glass?: GlassKind;
 }
 
 export class Level {
@@ -51,7 +67,11 @@ export class Level {
   readonly raycastTargets: THREE.Object3D[] = [];
   private colliders: AABB[] = [];
   private waterZones: Rect[] = [];
+  private poolSpecs: PoolSpec[] = [];
+  private water: PoolWater | null = null;
+  private steam: Steam | null = null;
   private bulbPositions: THREE.Vector3[] = [];
+  private readonly surf = new Surfaces();
 
   constructor(private lowSpec = false) {
     this.buildGround();
@@ -69,16 +89,25 @@ export class Level {
 
   private box(x: number, z: number, w: number, h: number, d: number, color: number, opts: BoxOpts = {}): THREE.Mesh {
     const { yBase = 0, collide = true, shadow = true } = opts;
-    const mat = new THREE.MeshStandardMaterial({
-      color,
-      roughness: opts.rough ?? 0.85,
-      metalness: opts.metal ?? 0,
-    });
-    if (opts.emissive !== undefined) {
-      mat.emissive = new THREE.Color(opts.emissive);
-      mat.emissiveIntensity = opts.emissiveIntensity ?? 1;
+    const geo = new THREE.BoxGeometry(w, h, d);
+    let mat: THREE.MeshStandardMaterial;
+    if (opts.glass) {
+      mat = this.surf.glass(opts.glass, w);
+    } else if (opts.surface) {
+      mat = this.surf.material(opts.surface, opts.tint);
+      applyWorldUV(geo, new THREE.Vector3(x, yBase + h / 2, z), this.surf.scale(opts.surface), opts.rotateTex);
+    } else {
+      mat = new THREE.MeshStandardMaterial({
+        color,
+        roughness: opts.rough ?? 0.85,
+        metalness: opts.metal ?? 0,
+      });
+      if (opts.emissive !== undefined) {
+        mat.emissive = new THREE.Color(opts.emissive);
+        mat.emissiveIntensity = opts.emissiveIntensity ?? 1;
+      }
     }
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, yBase + h / 2, z);
     mesh.castShadow = shadow;
     mesh.receiveShadow = true;
@@ -97,54 +126,52 @@ export class Level {
   // ---------- зоны ----------
 
   private buildGround(): void {
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(70, 70),
-      new THREE.MeshStandardMaterial({ color: 0x26282c, roughness: 0.95 })
-    );
-    ground.rotation.x = -Math.PI / 2;
+    // декабрь: по всей территории снег, поверх — мощение и настилы
+    const groundGeo = new THREE.PlaneGeometry(70, 70).rotateX(-Math.PI / 2);
+    applyWorldUV(groundGeo, new THREE.Vector3(), this.surf.scale('snow'));
+    const ground = new THREE.Mesh(groundGeo, this.surf.material('snow'));
     ground.receiveShadow = true;
     this.group.add(ground);
     this.raycastTargets.push(ground);
 
-    // деревянный настил вокруг бассейнов
-    this.box(2, 8, 36, 0.04, 27, 0x4a3526, { yBase: -0.02, collide: false, rough: 0.9, shadow: false });
-    // дорожка от лестницы к бассейну
-    this.box(-10, -14, 6, 0.04, 13, 0x34383d, { yBase: -0.02, collide: false, shadow: false });
+    // площадь перед корпусом — серые плиты (как вокруг бассейна на фото)
+    this.box(0, -14.5, 42, 0.04, 18, 0, { yBase: -0.02, collide: false, shadow: false, surface: 'tiles' });
+    // деревянный настил вокруг бассейнов (зона шезлонгов)
+    this.box(2, 8, 36, 0.04, 27, 0, { yBase: -0.02, collide: false, shadow: false, surface: 'planks' });
   }
 
   private buildPerimeter(): void {
     const half = CONFIG.arena.half;
-    const c = 0x201d19; // тёмный деревянный забор
-    this.box(0, -half, half * 2 + 2, 2.6, 1, c);
-    this.box(0, half, half * 2 + 2, 2.6, 1, c);
-    this.box(-half, 0, 1, 2.6, half * 2 + 2, c);
-    this.box(half, 0, 1, 2.6, half * 2 + 2, c);
+    // деревянный забор: доски вертикально
+    const fence: BoxOpts = { surface: 'planks' };
+    this.box(0, -half, half * 2 + 2, 2.6, 1, 0, fence);
+    this.box(0, half, half * 2 + 2, 2.6, 1, 0, fence);
+    this.box(-half, 0, 1, 2.6, half * 2 + 2, 0, fence);
+    this.box(half, 0, 1, 2.6, half * 2 + 2, 0, fence);
   }
 
   private buildBuilding(): void {
-    // главный корпус вдоль северной стороны
-    this.box(0, -27.5, 42, 6, 8, 0x2b2e33, { rough: 0.7 });
-    // тёмная кровля с выносом
+    // главный корпус вдоль северной стороны: обшивка тёплой доской горизонтально
+    this.box(0, -27.5, 42, 6, 8, 0, { surface: 'cladding', rotateTex: true });
+    // тёмная кровля с выносом, на ней снег
     this.box(0, -27.5, 44, 0.5, 10, 0x1a1c1f, { yBase: 6, collide: false });
+    this.box(0, -27.5, 43.6, 0.12, 9.6, 0, { yBase: 6.5, collide: false, shadow: false, surface: 'snow' });
     // тёплое остекление первого этажа
-    this.box(6, -23.3, 26, 3.2, 0.25, 0x3a2c1a, {
-      yBase: 0.9, collide: false, emissive: 0xffa04d, emissiveIntensity: 0.7,
-    });
+    this.box(6, -23.3, 26, 3.2, 0.25, 0, { yBase: 0.9, collide: false, glass: 'facade' });
 
-    // башня входа с вывеской
-    this.box(-10, -23.6, 6.5, 9.5, 1.8, 0x33373d, { rough: 0.6 });
+    // башня входа с вывеской: светло-серые композитные панели
+    this.box(-10, -23.6, 6.5, 9.5, 1.8, 0, { surface: 'panels' });
+    this.box(-10, -23.6, 6.3, 0.12, 1.6, 0, { yBase: 9.5, collide: false, shadow: false, surface: 'snow' });
     this.buildSign();
 
     // терраса перед входом + светящиеся двери
-    this.box(-10, -21.5, 10, 1.05, 2.6, 0x35393f);
-    this.box(-10, -22.6, 2.6, 2.2, 0.15, 0x3a2a18, {
-      yBase: 1.05, collide: false, emissive: 0xffc078, emissiveIntensity: 1.1,
-    });
+    this.box(-10, -21.5, 10, 1.05, 2.6, 0, { surface: 'tiles', tint: 0xa9adb2 });
+    this.box(-10, -22.6, 2.6, 2.2, 0.15, 0, { yBase: 1.05, collide: false, glass: 'door' });
 
     // лестница на террасу (ступени по 0.21 — берутся шагом, без прыжка)
     const stepTops = [0.84, 0.63, 0.42, 0.21];
     for (let i = 0; i < stepTops.length; i++) {
-      this.box(-10, -19.9 + i * 0.55, 7, stepTops[i], 0.55, 0x3c4046);
+      this.box(-10, -19.9 + i * 0.55, 7, stepTops[i], 0.55, 0, { surface: 'tiles', tint: 0x8c9096 });
     }
   }
 
@@ -178,37 +205,44 @@ export class Level {
   }
 
   private buildPools(): void {
-    this.pool(-2, 6, 19, 13);      // большой бассейн
-    this.pool(11.5, 14.5, 7, 5);   // детский
+    this.pool(-2, 6, 19, 13, 1.4);      // большой бассейн
+    this.pool(11.5, 14.5, 7, 5, 0.6);   // детский
     // «массажные пушки» из нержавейки в большом бассейне
     this.box(1.5, 6, 2.6, 0.9, 0.7, 0x9aa2a8, { metal: 0.8, rough: 0.35 });
     this.box(-6, 3, 0.7, 0.9, 2.6, 0x9aa2a8, { metal: 0.8, rough: 0.35 });
+
+    // вода — один меш на оба бассейна (отражение считается одним проходом)
+    const A = ATMOSPHERE;
+    this.water = new PoolWater({
+      pools: this.poolSpecs,
+      waterY: WATER_Y,
+      lowSpec: this.lowSpec,
+      sunDir: SUN_POS,
+      sunColor: A.sun,
+      sky: { top: A.skyTop, mid: A.skyMid, horizon: A.skyHorizon },
+      jets: [{ x: 1.5, z: 6, r: 2 }, { x: -6, z: 3, r: 2 }],
+    });
+    this.group.add(this.water.mesh);
+    this.raycastTargets.push(this.water.mesh);
+
+    // пар над тёплой водой
+    this.steam = new Steam(this.poolSpecs, WATER_Y, this.lowSpec);
+    this.group.add(this.steam.mesh);
   }
 
-  private pool(x: number, z: number, w: number, d: number): void {
-    // светящаяся вода
-    const water = new THREE.Mesh(
-      new THREE.PlaneGeometry(w - 0.5, d - 0.5),
-      new THREE.MeshStandardMaterial({
-        color: 0x0e6570,
-        emissive: 0x2fc4d6,
-        emissiveIntensity: 0.65,
-        roughness: 0.25,
-      })
-    );
-    water.rotation.x = -Math.PI / 2;
-    water.position.set(x, 0.14, z);
-    water.userData.water = true;
-    this.group.add(water);
-    this.raycastTargets.push(water);
+  private pool(x: number, z: number, w: number, d: number, depth: number): void {
+    // зеркало воды — по внутренний край бортиков
+    this.poolSpecs.push({ x, z, w: w - 0.5, d: d - 0.5, depth });
 
-    // бортики (0.26 — перешагиваются)
-    const c = 0xb9bcc0;
+    // бортики из светлого камня (0.26 — перешагиваются)
     const t = 0.5;
-    this.box(x, z - d / 2, w + t, 0.26, t, c, { rough: 0.6 });
-    this.box(x, z + d / 2, w + t, 0.26, t, c, { rough: 0.6 });
-    this.box(x - w / 2, z, t, 0.26, d + t, c, { rough: 0.6 });
-    this.box(x + w / 2, z, t, 0.26, d + t, c, { rough: 0.6 });
+    const rim: BoxOpts = { surface: 'stone' };
+    this.box(x, z - d / 2, w + t, 0.26, t, 0, rim);
+    this.box(x, z + d / 2, w + t, 0.26, t, 0, rim);
+    this.box(x - w / 2, z, t, 0.26, d + t, 0, rim);
+    this.box(x + w / 2, z, t, 0.26, d + t, 0, rim);
+    // обход вокруг чаши — серые плиты по 2 м (на фото — камень у воды, дальше настил)
+    this.box(x, z, w + 4, 0.03, d + 4, 0, { collide: false, shadow: false, surface: 'tiles' });
 
     this.waterZones.push({ x, z, w: w - 1, d: d - 1 });
   }
@@ -248,26 +282,24 @@ export class Level {
     this.group.add(umbrella);
     this.box(6, 19, 0.12, 2.4, 0.12, 0x44484e);
 
-    // бревенчатая сауна на юго-западе
-    this.box(-23, 17, 7, 3.4, 5.5, 0x52381f, { rough: 0.9 });
+    // бревенчатая сауна на юго-западе: брёвна горизонтально, на крыше снег
+    this.box(-23, 17, 7, 3.4, 5.5, 0, { surface: 'planks', rotateTex: true, tint: 0xc9a882 });
     this.box(-23, 17, 8, 0.4, 6.5, 0x241a10, { yBase: 3.4, collide: false });
-    this.box(-23, 19.85, 1.2, 2, 0.14, 0x2a1c10, {
-      collide: false, emissive: 0xffaa55, emissiveIntensity: 0.8,
-    });
+    this.box(-23, 17, 7.6, 0.12, 6.1, 0, { yBase: 3.8, collide: false, shadow: false, surface: 'snow' });
+    this.box(-23, 19.85, 1.2, 2, 0.14, 0, { collide: false, glass: 'door' });
 
-    // бар-киоск на юго-востоке
-    this.box(16, -17, 4, 2.6, 3, 0x3b3f45, { rough: 0.7 });
-    this.box(16, -15.4, 3.2, 1, 0.15, 0x3a2c1a, {
-      yBase: 0.9, collide: false, emissive: 0xff9a44, emissiveIntensity: 0.9,
-    });
+    // бар-киоск на юго-востоке: обшивка как у корпуса, снег на крыше
+    this.box(16, -17, 4, 2.6, 3, 0, { surface: 'cladding', rotateTex: true });
+    this.box(16, -17, 3.9, 0.1, 2.9, 0, { yBase: 2.6, collide: false, shadow: false, surface: 'snow' });
+    this.box(16, -15.4, 3.2, 1, 0.15, 0, { yBase: 0.9, collide: false, glass: 'facade' });
 
     // деревянные ящики — укрытия на площади между корпусом и бассейном
-    const crate = 0x584a38;
-    this.box(-4, -10, 1.25, 1.25, 1.25, crate);
-    this.box(-2.6, -10.3, 1.25, 1.25, 1.25, crate);
-    this.box(7, -12, 1.25, 1.25, 1.25, crate);
-    this.box(-14, -6, 1.25, 1.25, 1.25, crate);
-    this.box(13, -8, 1.25, 1.25, 1.25, crate);
+    const crate: BoxOpts = { surface: 'planks', tint: 0xd6c2a4 };
+    this.box(-4, -10, 1.25, 1.25, 1.25, 0, crate);
+    this.box(-2.6, -10.3, 1.25, 1.25, 1.25, 0, crate);
+    this.box(7, -12, 1.25, 1.25, 1.25, 0, crate);
+    this.box(-14, -6, 1.25, 1.25, 1.25, 0, crate);
+    this.box(13, -8, 1.25, 1.25, 1.25, 0, crate);
   }
 
   private buildTrees(): void {
@@ -358,7 +390,7 @@ export class Level {
     this.group.add(new THREE.HemisphereLight(A.hemiSky, A.hemiGround, A.hemiIntensity));
 
     const sun = new THREE.DirectionalLight(A.sun, A.sunIntensity);
-    sun.position.set(30, 38, 18);
+    sun.position.copy(SUN_POS);
     sun.castShadow = true;
     // на телефонах тени вдвое легче
     const shadowRes = this.lowSpec ? 1024 : 2048;
@@ -425,6 +457,19 @@ export class Level {
     });
     inst.count = warmI;
     this.group.add(inst, coldInst);
+  }
+
+  // ---------- анимация ----------
+
+  /** Каждый кадр: рябь, каустика и пар живут от общего времени. */
+  update(time: number): void {
+    this.water?.update(time);
+    this.steam?.update(time);
+  }
+
+  /** Окно изменило размер — отражение в воде пересчитать под новый размер. */
+  onResize(): void {
+    this.water?.setSize();
   }
 
   // ---------- запросы от геймплея ----------

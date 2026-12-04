@@ -1,0 +1,430 @@
+import * as THREE from 'three';
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+// Вода термальных бассейнов. Один меш на все бассейны (они на одной высоте),
+// поэтому отражение — один дополнительный проход рендера (Reflector), а не по проходу
+// на бассейн. На телефонах прохода нет: отражается только небо по формуле.
+//
+// Внутренность чаши нарисована в шейдере: луч от камеры преломляется на поверхности,
+// упирается в стенку или дно воображаемой чаши — там плитка, каустика и подводные
+// фонари, а толща воды по пути гасит красный канал (бирюза глубже, светлее у бортика).
+
+export interface PoolSpec {
+  x: number; z: number;   // центр зеркала воды
+  w: number; d: number;   // размер зеркала воды по X и Z
+  depth: number;          // глубина чаши, м
+}
+
+export interface WaterOptions {
+  pools: PoolSpec[];
+  waterY: number;
+  lowSpec: boolean;
+  sunDir: THREE.Vector3;
+  sunColor: THREE.ColorRepresentation;
+  sky: { top: THREE.ColorRepresentation; mid: THREE.ColorRepresentation; horizon: THREE.ColorRepresentation };
+  /** Массажные пушки: вода вокруг бурлит и пенится. */
+  jets: Array<{ x: number; z: number; r: number }>;
+}
+
+const MAX_JETS = 2;
+const MAX_LAMPS = 10;
+/** Отражение рисуем в половинном разрешении — рябь всё равно размывает детали. */
+const MIRROR_SCALE = 0.5;
+
+const vertexShader = /* glsl */ `
+  uniform mat4 textureMatrix;
+  attribute vec4 pool;
+  attribute float poolDepth;
+  varying vec4 vMirrorCoord;
+  varying vec3 vWorldPos;
+  varying vec4 vPool;
+  varying float vDepth;
+  #include <common>
+  #include <fog_pars_vertex>
+  void main() {
+    vec4 worldPos = modelMatrix * vec4(position, 1.0);
+    vWorldPos = worldPos.xyz;
+    vPool = pool;
+    vDepth = poolDepth;
+    vMirrorCoord = textureMatrix * vec4(position, 1.0);
+    vec4 mvPosition = viewMatrix * worldPos;
+    gl_Position = projectionMatrix * mvPosition;
+    #include <fog_vertex>
+  }
+`;
+
+const fragmentShader = /* glsl */ `
+  uniform sampler2D tDiffuse;   // отражение (Reflector)
+  uniform sampler2D tNormal;    // бесшовная карта ряби
+  uniform vec3 color;           // нужен Reflector'у, не используется
+  uniform float time;
+  uniform float waterY;
+  uniform float ripple;
+  uniform vec3 sunDir;
+  uniform vec3 sunColor;
+  uniform vec3 skyTop;
+  uniform vec3 skyMid;
+  uniform vec3 skyHorizon;
+  uniform vec3 envColor;
+  uniform vec3 tileColor;
+  uniform vec3 groutColor;
+  uniform vec3 absorb;
+  uniform vec3 scatterColor;
+  uniform vec3 glowColor;
+  uniform vec3 ambient;
+  uniform vec4 jets[${MAX_JETS}];
+  uniform vec4 lamps[${MAX_LAMPS}];
+  varying vec4 vMirrorCoord;
+  varying vec3 vWorldPos;
+  varying vec4 vPool;
+  varying float vDepth;
+  #include <common>
+  #include <fog_pars_fragment>
+
+  vec2 hash22(vec2 p) {
+    p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+    return fract(sin(p) * 43758.5453);
+  }
+  float hash12(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+  float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), u.x),
+               mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), u.x), u.y);
+  }
+
+  // расстояние до границы ближайших «ячеек»: ~0 на стыках — это и есть линии каустики
+  float cellEdge(vec2 p, float t) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    float d1 = 8.0;
+    float d2 = 8.0;
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        vec2 g = vec2(float(x), float(y));
+        vec2 o = hash22(i + g);
+        o = 0.5 + 0.42 * sin(t * (0.5 + 0.5 * o) + 6.2831 * o);
+        float d = length(g + o - f);
+        if (d < d1) { d2 = d1; d1 = d; }
+        else if (d < d2) { d2 = d; }
+      }
+    }
+    return d2 - d1;
+  }
+
+  float caustics(vec2 p, float t, float blur) {
+    float c = 1.0 - smoothstep(0.0, 0.1 + blur, cellEdge(p * 1.3, t));
+    #ifndef LOW_SPEC
+      c = c * 0.7 + 0.5 * (1.0 - smoothstep(0.0, 0.09 + blur, cellEdge(p * 2.1 + 7.3, t * 1.27)));
+    #endif
+    return c / (1.0 + blur * 6.0); // вдали линии сливаются — гасим, чтобы не рябило
+  }
+
+  vec3 tiles(vec2 p, float size) {
+    vec2 q = p / size;
+    vec2 f = fract(q) - 0.5;
+    vec2 w = fwidth(q);
+    float aa = max(w.x, w.y);
+    float edge = max(abs(f.x), abs(f.y));
+    float grout = smoothstep(0.44 - aa, 0.44 + aa, edge);
+    grout *= 1.0 - smoothstep(0.25, 0.6, aa); // мелкую сетку вдали не рисуем — муар
+    vec3 c = tileColor * (0.9 + 0.1 * hash12(floor(q)));
+    return mix(c, groutColor, grout * 0.85);
+  }
+
+  vec3 skyColor(vec3 dir) {
+    float h = dir.y;
+    vec3 c = mix(skyHorizon, skyMid, smoothstep(-0.02, 0.25, h));
+    c = mix(c, skyTop, smoothstep(0.25, 0.8, h));
+    // у горизонта — сосны, забор и корпус
+    return mix(c, envColor, 1.0 - smoothstep(0.02, 0.16, h));
+  }
+
+  void main() {
+    vec2 p = vWorldPos.xz;
+
+    // --- рябь: три слоя одной карты, разный масштаб и направление
+    vec2 slope = (texture2D(tNormal, p * 0.085 + vec2(time * 0.011, time * 0.006)).xy * 2.0 - 1.0) * 0.5;
+    slope += (texture2D(tNormal, p * 0.19 + vec2(-time * 0.009, time * 0.014)).xy * 2.0 - 1.0) * 0.35;
+    slope += (texture2D(tNormal, p * 0.47 + vec2(time * 0.024, -time * 0.019)).xy * 2.0 - 1.0) * 0.22;
+    slope *= ripple;
+
+    // --- массажные пушки: бурление и пена
+    float foam = 0.0;
+    for (int i = 0; i < ${MAX_JETS}; i++) {
+      vec4 j = jets[i];
+      float k = 1.0 - smoothstep(j.z * 0.3, j.z, length(p - j.xy));
+      if (k > 0.0) {
+        slope += (texture2D(tNormal, p * 0.9 + vec2(time * 0.21, time * 0.17)).xy * 2.0 - 1.0) * k * j.w;
+        float n = vnoise(p * 3.5 + vec2(time * 0.9, -time * 0.6)) * 0.6
+                + vnoise(p * 8.0 - vec2(time * 1.4, time * 1.1)) * 0.4;
+        foam = max(foam, k * smoothstep(0.5, 0.78, n + k * 0.22));
+      }
+    }
+
+    vec3 N = normalize(vec3(slope.x, 1.0, slope.y));
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+
+    // --- отражение
+    #ifdef USE_MIRROR
+      vec2 muv = vMirrorCoord.xy / vMirrorCoord.w + N.xz * 0.09;
+      vec3 refl = texture2D(tDiffuse, muv).rgb;
+    #else
+      vec3 refl = skyColor(reflect(-V, N));
+    #endif
+
+    // --- сквозь воду: преломлённый луч до стенки или дна чаши
+    vec3 T = refract(-V, N, 0.75);
+    T.y = min(T.y, -0.04);
+    vec3 o = vec3(p.x, waterY, p.y);
+    vec2 lo = vPool.xy - vPool.zw;
+    vec2 hi = vPool.xy + vPool.zw;
+    float tFloor = -vDepth / T.y;
+    float tx = T.x > 0.0 ? (hi.x - o.x) / T.x : (lo.x - o.x) / min(T.x, -1e-4);
+    float tz = T.z > 0.0 ? (hi.y - o.z) / T.z : (lo.y - o.z) / min(T.z, -1e-4);
+    float t = max(min(tFloor, min(tx, tz)), 0.0);
+    vec3 hit = o + T * t;
+    bool onFloor = tFloor <= min(tx, tz);
+    vec2 tuv = onFloor ? hit.xz : (tx < tz ? hit.zy : hit.xy);
+    vec3 surf = tiles(tuv, 0.25);
+
+    float blur = clamp(length(fwidth(hit.xz)) * 1.5, 0.0, 1.0);
+    float caus = caustics(hit.xz, time * 0.9, blur) * (onFloor ? 1.0 : 0.45);
+
+    vec3 light = ambient + sunColor * caus * 0.6;
+    for (int i = 0; i < ${MAX_LAMPS}; i++) {
+      vec4 L = lamps[i];
+      vec3 dl = hit - L.xyz;
+      float d2 = dot(dl, dl);
+      light += glowColor * (L.w / (1.0 + 2.2 * d2));
+      light += vec3(0.75, 1.0, 1.0) * L.w * 2.2 * (1.0 - smoothstep(0.004, 0.03, d2)); // сам фонарь
+    }
+    float lightDepth = waterY - hit.y;
+    vec3 trans = exp(-absorb * (t + lightDepth));
+    vec3 body = surf * light * trans + (scatterColor + glowColor * 0.08) * (1.0 - trans);
+
+    // --- блик солнца
+    vec3 H = normalize(sunDir + V);
+    float nh = max(dot(N, H), 0.0);
+    vec3 spec = sunColor * (pow(nh, 700.0) * 6.0 + pow(nh, 90.0) * 0.12);
+
+    vec3 col = mix(body, refl, fresnel) + spec;
+    col = mix(col, vec3(0.9, 0.96, 1.0) * (ambient + 0.35), foam * 0.85);
+
+    gl_FragColor = vec4(col, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    #include <fog_fragment>
+  }
+`;
+
+const WATER_SHADER = {
+  name: 'PoolWater',
+  uniforms: THREE.UniformsUtils.merge([
+    THREE.UniformsLib.fog,
+    {
+      tDiffuse: { value: null },
+      tNormal: { value: null },
+      color: { value: null },
+      textureMatrix: { value: new THREE.Matrix4() },
+      time: { value: 0 },
+      waterY: { value: 0 },
+      ripple: { value: 0.32 },
+      sunDir: { value: new THREE.Vector3(0, 1, 0) },
+      sunColor: { value: new THREE.Color() },
+      skyTop: { value: new THREE.Color() },
+      skyMid: { value: new THREE.Color() },
+      skyHorizon: { value: new THREE.Color() },
+      envColor: { value: new THREE.Color(0.05, 0.055, 0.06) },
+      tileColor: { value: new THREE.Color(0xc2e0e3) },
+      groutColor: { value: new THREE.Color(0x7f9ea2) },
+      absorb: { value: new THREE.Vector3(0.55, 0.09, 0.07) },
+      scatterColor: { value: new THREE.Color(0.012, 0.1, 0.13) },
+      glowColor: { value: new THREE.Color(0x2fc4d6) },
+      ambient: { value: new THREE.Color(0.32, 0.36, 0.42) },
+      jets: { value: [] as THREE.Vector4[] },
+      lamps: { value: [] as THREE.Vector4[] },
+    },
+  ]),
+  vertexShader,
+  fragmentShader,
+};
+
+export class PoolWater {
+  readonly mesh: THREE.Mesh;
+  private readonly mat: THREE.ShaderMaterial;
+  private readonly mirror: Reflector | null;
+
+  constructor(opts: WaterOptions) {
+    const geo = buildGeometry(opts.pools);
+    if (opts.lowSpec) {
+      this.mirror = null;
+      this.mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+        name: WATER_SHADER.name,
+        uniforms: THREE.UniformsUtils.clone(WATER_SHADER.uniforms),
+        vertexShader,
+        fragmentShader,
+      }));
+    } else {
+      const [w, h] = mirrorSize();
+      this.mirror = new Reflector(geo, {
+        shader: WATER_SHADER,
+        textureWidth: w,
+        textureHeight: h,
+        clipBias: 0.003,
+        multisample: 0,
+      });
+      this.mesh = this.mirror;
+    }
+
+    const mat = this.mesh.material as THREE.ShaderMaterial;
+    this.mat = mat;
+    mat.fog = true;
+    mat.defines = opts.lowSpec ? { LOW_SPEC: '' } : { USE_MIRROR: '' };
+    const u = mat.uniforms;
+    u.tNormal.value = makeRippleNormalMap(256);
+    u.waterY.value = opts.waterY;
+    u.sunDir.value = opts.sunDir.clone().normalize();
+    u.sunColor.value = new THREE.Color(opts.sunColor);
+    u.skyTop.value = new THREE.Color(opts.sky.top);
+    u.skyMid.value = new THREE.Color(opts.sky.mid);
+    u.skyHorizon.value = new THREE.Color(opts.sky.horizon);
+    u.jets.value = Array.from({ length: MAX_JETS }, (_, i) => {
+      const j = opts.jets[i];
+      return j ? new THREE.Vector4(j.x, j.z, j.r, 0.85) : new THREE.Vector4(0, 0, 0.001, 0);
+    });
+    u.lamps.value = placeLamps(opts.pools, opts.waterY);
+
+    this.mesh.rotation.x = -Math.PI / 2; // плоскость Reflector смотрит по своей +Z
+    this.mesh.position.y = opts.waterY;
+    this.mesh.userData.water = true;     // попадание пули → брызги (Weapon)
+  }
+
+  update(time: number): void {
+    this.mat.uniforms.time.value = time;
+  }
+
+  /** После изменения размера окна — отражение в половину нового размера. */
+  setSize(): void {
+    if (!this.mirror) return;
+    const [w, h] = mirrorSize();
+    this.mirror.getRenderTarget().setSize(w, h);
+  }
+}
+
+function mirrorSize(): [number, number] {
+  const dpr = Math.min(window.devicePixelRatio, 2);
+  return [
+    Math.max(256, Math.round(window.innerWidth * dpr * MIRROR_SCALE)),
+    Math.max(256, Math.round(window.innerHeight * dpr * MIRROR_SCALE)),
+  ];
+}
+
+/**
+ * Плоскости бассейнов в локальных координатах Reflector (до поворота на −90° по X:
+ * локальная y = −мировая z) + атрибуты чаши для шейдера.
+ */
+function buildGeometry(pools: PoolSpec[]): THREE.BufferGeometry {
+  const parts = pools.map((pl) => {
+    const g = new THREE.PlaneGeometry(pl.w, pl.d, 1, 1);
+    g.translate(pl.x, -pl.z, 0);
+    const n = g.attributes.position.count;
+    const pool = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) pool.set([pl.x, pl.z, pl.w / 2, pl.d / 2], i * 4);
+    g.setAttribute('pool', new THREE.BufferAttribute(pool, 4));
+    g.setAttribute('poolDepth', new THREE.BufferAttribute(new Float32Array(n).fill(pl.depth), 1));
+    return g;
+  });
+  const merged = mergeGeometries(parts);
+  if (!merged) throw new Error('PoolWater: не удалось собрать геометрию бассейнов');
+  return merged;
+}
+
+/** Подводные фонари по стенкам чаши: по длинным сторонам через ~6 м, по коротким — по одному. */
+function placeLamps(pools: PoolSpec[], waterY: number): THREE.Vector4[] {
+  const lamps: THREE.Vector4[] = [];
+  for (const pl of pools) {
+    const y = waterY - Math.min(0.55, pl.depth * 0.6);
+    const inset = 0.03;
+    const alongX = Math.max(1, Math.round(pl.w / 6));
+    for (let i = 0; i < alongX; i++) {
+      const x = pl.x - pl.w / 2 + (pl.w * (i + 0.5)) / alongX;
+      lamps.push(new THREE.Vector4(x, y, pl.z - pl.d / 2 + inset, 0.55));
+      lamps.push(new THREE.Vector4(x, y, pl.z + pl.d / 2 - inset, 0.55));
+    }
+    if (pl.w >= 12) {
+      lamps.push(new THREE.Vector4(pl.x - pl.w / 2 + inset, y, pl.z, 0.55));
+      lamps.push(new THREE.Vector4(pl.x + pl.w / 2 - inset, y, pl.z, 0.55));
+    }
+  }
+  const out = lamps.slice(0, MAX_LAMPS);
+  while (out.length < MAX_LAMPS) out.push(new THREE.Vector4(0, -100, 0, 0));
+  return out;
+}
+
+/**
+ * Бесшовная карта нормалей ряби: периодический value-noise в 4 октавы
+ * (решётки 8…64 ячеек укладываются в текстуру целиком — швов нет).
+ */
+export function makeRippleNormalMap(size: number): THREE.DataTexture {
+  let s = 0x2f6b9d;
+  const rnd = () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  const smooth = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
+  const height = new Float32Array(size * size);
+  const octaves: Array<[number, number]> = [[8, 1], [16, 0.55], [32, 0.3], [64, 0.16]];
+  for (const [cells, amp] of octaves) {
+    const grid = new Float32Array(cells * cells);
+    for (let i = 0; i < grid.length; i++) grid[i] = rnd() * 2 - 1;
+    const step = size / cells;
+    for (let y = 0; y < size; y++) {
+      const fy = y / step;
+      const y0 = Math.floor(fy);
+      const ty = smooth(fy - y0);
+      const r0 = (y0 % cells) * cells;
+      const r1 = ((y0 + 1) % cells) * cells;
+      for (let x = 0; x < size; x++) {
+        const fx = x / step;
+        const x0 = Math.floor(fx);
+        const tx = smooth(fx - x0);
+        const c0 = x0 % cells;
+        const c1 = (x0 + 1) % cells;
+        const a = grid[r0 + c0] + (grid[r0 + c1] - grid[r0 + c0]) * tx;
+        const b = grid[r1 + c0] + (grid[r1 + c1] - grid[r1 + c0]) * tx;
+        height[y * size + x] += (a + (b - a) * ty) * amp;
+      }
+    }
+  }
+  const data = new Uint8Array(size * size * 4);
+  const k = 1.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const l = height[y * size + ((x - 1 + size) % size)];
+      const r = height[y * size + ((x + 1) % size)];
+      const u = height[((y - 1 + size) % size) * size + x];
+      const d = height[((y + 1) % size) * size + x];
+      let nx = (l - r) * k;
+      let ny = (u - d) * k;
+      let nz = 1;
+      const len = Math.hypot(nx, ny, nz);
+      nx /= len; ny /= len; nz /= len;
+      const i = (y * size + x) * 4;
+      data[i] = Math.round((nx * 0.5 + 0.5) * 255);
+      data[i + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      data[i + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      data[i + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}

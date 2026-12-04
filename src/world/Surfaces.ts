@@ -1,0 +1,251 @@
+import * as THREE from 'three';
+
+// Материалы поверхностей уровня. Текстуры — CC0 с Poly Haven (public/textures/SOURCES.md),
+// фасадные панели рисуются на canvas. Один материал на вид поверхности (и оттенок) —
+// общий для всех боксов, текстуры грузятся один раз.
+//
+// UV считаются по мировым координатам (applyWorldUV): текстура лежит «в метрах» и
+// одинаково крупная на любом боксе, а соседние боксы продолжают рисунок без шва.
+
+export type SurfaceKind = 'planks' | 'tiles' | 'cladding' | 'snow' | 'stone' | 'panels';
+/** Остекление: витраж фасада (модули 1,5 м) или двустворчатая дверь на всю ширину. */
+export type GlassKind = 'facade' | 'door';
+
+interface SurfaceDef {
+  file?: string;        // набор Poly Haven: <file>_diff/_nor_gl/_rough_1k.jpg
+  scale: number;        // метров на один тайл текстуры (из карточки Poly Haven)
+  color?: number;       // множитель цвета
+  noMap?: boolean;      // только рельеф и шероховатость, цвет — color
+  normalScale?: number;
+}
+
+const DEFS: Record<SurfaceKind, SurfaceDef> = {
+  planks: { file: 'weathered_planks', scale: 2 },           // настил, сауна, забор, ящики
+  tiles: { file: 'large_grey_tiles', scale: 3 },            // плиты у бассейнов, площадь
+  cladding: { file: 'synthetic_wood', scale: 2 },           // обшивка корпуса
+  snow: { file: 'snow_02', scale: 2, color: 0xe3e8f0 },     // снег — чуть голубее, не в белый
+  stone: { file: 'large_grey_tiles', scale: 3, color: 0xd0d4d8, noMap: true, normalScale: 0.6 }, // бортики
+  panels: { scale: 3 },                                     // композитные панели башни входа
+};
+
+export class Surfaces {
+  private readonly loader = new THREE.TextureLoader();
+  private readonly textures = new Map<string, THREE.Texture>();
+  private readonly materials = new Map<string, THREE.MeshStandardMaterial>();
+
+  scale(kind: SurfaceKind): number {
+    return DEFS[kind].scale;
+  }
+
+  /** Общий материал поверхности; tint — отдельный вариант с другим оттенком. */
+  material(kind: SurfaceKind, tint?: number): THREE.MeshStandardMaterial {
+    const key = `${kind}:${tint ?? ''}`;
+    const cached = this.materials.get(key);
+    if (cached) return cached;
+
+    const d = DEFS[kind];
+    const m = new THREE.MeshStandardMaterial({ color: tint ?? d.color ?? 0xffffff, roughness: 1, metalness: 0 });
+    if (kind === 'panels') {
+      m.map = panelTexture();
+      m.roughness = 0.5;
+      m.metalness = 0.1;
+    } else if (d.file) {
+      if (!d.noMap) m.map = this.texture(`${d.file}_diff_1k.jpg`, true);
+      m.normalMap = this.texture(`${d.file}_nor_gl_1k.jpg`, false);
+      m.roughnessMap = this.texture(`${d.file}_rough_1k.jpg`, false);
+      if (d.normalScale !== undefined) m.normalScale.setScalar(d.normalScale);
+    }
+    this.materials.set(key, m);
+    return m;
+  }
+
+  /**
+   * Стекло с тёплым светом изнутри: рамы и импосты, сверху отражение неба, ниже —
+   * освещённый интерьер (светится только стекло, рамы тёмные). width — ширина проёма, м.
+   */
+  glass(kind: GlassKind, width: number): THREE.MeshStandardMaterial {
+    const modules = kind === 'door' ? 1 : Math.max(1, Math.round(width / 1.5));
+    const key = `glass:${kind}:${modules}`;
+    const cached = this.materials.get(key);
+    if (cached) return cached;
+    let pair = this.glassCanvases.get(kind);
+    if (!pair) {
+      pair = glassCanvases(kind);
+      this.glassCanvases.set(kind, pair);
+    }
+    const map = new THREE.CanvasTexture(pair.color);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const glow = new THREE.CanvasTexture(pair.glow);
+    glow.colorSpace = THREE.SRGBColorSpace;
+    for (const t of [map, glow]) {
+      t.wrapS = THREE.RepeatWrapping;
+      t.repeat.set(modules, 1);
+      t.anisotropy = 8;
+    }
+    const m = new THREE.MeshStandardMaterial({
+      map,
+      emissiveMap: glow,
+      emissive: 0xffffff,
+      emissiveIntensity: kind === 'door' ? 1.15 : 0.95,
+      roughness: 0.12,
+      metalness: 0,
+    });
+    this.materials.set(key, m);
+    return m;
+  }
+
+  private readonly glassCanvases = new Map<GlassKind, { color: HTMLCanvasElement; glow: HTMLCanvasElement }>();
+
+  private texture(name: string, srgb: boolean): THREE.Texture {
+    const cached = this.textures.get(name);
+    if (cached) return cached;
+    // путь относительный: на GitHub Pages игра живёт в подпапке
+    const t = this.loader.load(`textures/${name}`);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = 8; // рендерер сам урежет до возможностей видеокарты
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    this.textures.set(name, t);
+    return t;
+  }
+}
+
+/**
+ * UV по мировым координатам для неповёрнутого бокса/плоскости: верх и низ — (x, z),
+ * бока — (z, y) или (x, y). offset — мировое положение центра геометрии.
+ * rotate — повернуть рисунок на 90° (доски обшивки горизонтально).
+ */
+export function applyWorldUV(geo: THREE.BufferGeometry, offset: THREE.Vector3, scale: number, rotate = false): void {
+  const pos = geo.attributes.position;
+  const nor = geo.attributes.normal;
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i) + offset.x;
+    const y = pos.getY(i) + offset.y;
+    const z = pos.getZ(i) + offset.z;
+    const nx = Math.abs(nor.getX(i));
+    const ny = Math.abs(nor.getY(i));
+    const nz = Math.abs(nor.getZ(i));
+    let u: number;
+    let v: number;
+    if (ny >= nx && ny >= nz) { u = x; v = z; }
+    else if (nx >= nz) { u = z; v = y; }
+    else { u = x; v = y; }
+    if (rotate) [u, v] = [v, u];
+    uv.setXY(i, u / scale, v / scale);
+  }
+  uv.needsUpdate = true;
+}
+
+/**
+ * Пара канвасов остекления: color — как стекло выглядит днём (отражение неба сверху,
+ * тёплый интерьер ниже, тёмные алюминиевые рамы), glow — что светится (только стекло,
+ * ярче под потолочными светильниками). Модуль тайлится по горизонтали без шва.
+ */
+function glassCanvases(kind: GlassKind): { color: HTMLCanvasElement; glow: HTMLCanvasElement } {
+  const W = 256;
+  const H = 512;
+  const mk = () => {
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    return c;
+  };
+  const color = mk();
+  const glow = mk();
+  const gc = color.getContext('2d')!;
+  const gg = glow.getContext('2d')!;
+
+  // стекло: сверху отражение вечернего неба, к низу — тёплый интерьер
+  const sky = gc.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#6f8199');
+  sky.addColorStop(0.32, '#8a7a66');
+  sky.addColorStop(1, '#b07a45');
+  gc.fillStyle = sky;
+  gc.fillRect(0, 0, W, H);
+
+  // свет изнутри: ровный тёплый фон + пятна потолочных светильников
+  gg.fillStyle = '#000';
+  gg.fillRect(0, 0, W, H);
+  const warm = gg.createLinearGradient(0, 0, 0, H);
+  warm.addColorStop(0, 'rgba(255,196,130,0.35)');
+  warm.addColorStop(0.25, 'rgba(255,190,120,0.85)');
+  warm.addColorStop(1, 'rgba(255,170,95,0.55)');
+  gg.fillStyle = warm;
+  gg.fillRect(0, 0, W, H);
+  for (const cx of kind === 'door' ? [W * 0.28, W * 0.72] : [W * 0.5]) {
+    const spot = gg.createRadialGradient(cx, H * 0.16, 2, cx, H * 0.16, W * 0.42);
+    spot.addColorStop(0, 'rgba(255,236,200,1)');
+    spot.addColorStop(1, 'rgba(255,236,200,0)');
+    gg.fillStyle = spot;
+    gg.fillRect(0, 0, W, H);
+  }
+  // тёмные силуэты мебели/шезлонгов внутри — внизу
+  gg.fillStyle = 'rgba(0,0,0,0.45)';
+  gc.fillStyle = 'rgba(40,28,18,0.35)';
+  for (let i = 0; i < 3; i++) {
+    const x = (i * 97 + 23) % (W - 60);
+    gg.fillRect(x, H * 0.8, 60, H * 0.12);
+    gc.fillRect(x, H * 0.8, 60, H * 0.12);
+  }
+
+  // рамы: в обоих канвасах — тёмные (в glow — не светятся)
+  const frame = (ctx: CanvasRenderingContext2D, fill: string) => {
+    ctx.fillStyle = fill;
+    if (kind === 'door') {
+      ctx.fillRect(0, 0, W, 22);              // верхняя рама
+      ctx.fillRect(0, H - 14, W, 14);         // порог
+      ctx.fillRect(0, 0, 14, H);              // боковые
+      ctx.fillRect(W - 14, 0, 14, H);
+      ctx.fillRect(W / 2 - 7, 0, 14, H);      // стык створок
+      ctx.fillRect(0, H * 0.55, W, 8);        // перекладина
+    } else {
+      ctx.fillRect(0, 0, 6, H);               // половина импоста слева
+      ctx.fillRect(W - 6, 0, 6, H);           // и справа — модуль тайлится
+      ctx.fillRect(0, 0, W, 10);              // верх
+      ctx.fillRect(0, H - 10, W, 10);         // низ
+      ctx.fillRect(0, H * 0.7, W, 7);         // фрамуга
+    }
+  };
+  frame(gc, '#23262b');
+  frame(gg, '#000');
+  if (kind === 'door') {
+    // ручки-скобы
+    gc.fillStyle = '#c9ccd1';
+    gc.fillRect(W / 2 - 22, H * 0.42, 5, H * 0.2);
+    gc.fillRect(W / 2 + 17, H * 0.42, 5, H * 0.2);
+  }
+  return { color, glow };
+}
+
+/** Светло-серые композитные панели 1,5 × 1,5 м с тёмными швами (башня входа, как на фото). */
+function panelTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const cells = 2; // 3 м текстуры = 2 × 2 панели
+  const s = size / cells;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d')!;
+  for (let y = 0; y < cells; y++) {
+    for (let x = 0; x < cells; x++) {
+      const v = 148 + ((x * 7 + y * 13) % 5) * 3;
+      g.fillStyle = `rgb(${v}, ${v + 4}, ${v + 9})`;
+      g.fillRect(x * s, y * s, s, s);
+      const sheen = g.createLinearGradient(0, y * s, 0, (y + 1) * s);
+      sheen.addColorStop(0, 'rgba(255,255,255,0.06)');
+      sheen.addColorStop(1, 'rgba(0,0,0,0.06)');
+      g.fillStyle = sheen;
+      g.fillRect(x * s, y * s, s, s);
+    }
+  }
+  // швы по краям ячеек: по половине шва с каждой стороны — текстура тайлится без стыка
+  g.fillStyle = '#30343a';
+  for (let i = 0; i <= cells; i++) {
+    g.fillRect(i * s - 2, 0, 4, size);
+    g.fillRect(0, i * s - 2, size, 4);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  return tex;
+}

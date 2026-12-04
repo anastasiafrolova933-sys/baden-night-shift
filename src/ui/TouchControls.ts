@@ -1,7 +1,8 @@
 import type { Input } from '../core/Input';
 
 // Сенсорное управление: виртуальный джойстик слева, обзор свайпом по остальному
-// экрану, кнопки ОГОНЬ (удержание) / ПРИЦЕЛ (переключатель) / ПРЫЖОК / R.
+// экрану, кнопки ОГОНЬ (удержание) / ПРИЦЕЛ (переключатель) / ПРЫЖОК / R /
+// ОБЗОР (переключатель: свайп облетает камерой героя — аналог клавиши C).
 // Создаётся только в touch-режиме; DOM вставляется ПОД оверлеи (меню кликается).
 const JOY_RADIUS = 50;
 const LOOK_SENS = 2.4; // свайп «медленнее» мыши — компенсируем
@@ -14,6 +15,8 @@ export class TouchControls {
 
   private joyBase!: HTMLElement;
   private joyStick!: HTMLElement;
+  private aimBtn!: HTMLElement;
+  private lookBtn!: HTMLElement;
 
   constructor(private input: Input) {
     document.body.classList.add('touch');
@@ -35,6 +38,7 @@ export class TouchControls {
       <div class="tbtn" id="btn-aim">ПРИЦЕЛ</div>
       <div class="tbtn" id="btn-jump">ПРЫЖОК</div>
       <div class="tbtn" id="btn-reload">R</div>
+      <div class="tbtn" id="btn-look">ОБЗОР</div>
     `;
     hud.insertBefore(ui, hud.firstChild); // оверлеи остаются поверх
 
@@ -111,16 +115,32 @@ export class TouchControls {
     lookZone.addEventListener('touchcancel', lookEnd);
 
     // кнопки
+    // огонь и прицел выключают «обзор»: камера сама вернётся за спину
     const fire = document.getElementById('btn-fire')!;
-    fire.addEventListener('touchstart', (e) => { e.preventDefault(); this.input.fireHeld = true; }, opts);
+    fire.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      this.setOrbit(false);
+      this.input.fireHeld = true;
+    }, opts);
     fire.addEventListener('touchend', () => { this.input.fireHeld = false; });
     fire.addEventListener('touchcancel', () => { this.input.fireHeld = false; });
 
-    const aim = document.getElementById('btn-aim')!;
-    aim.addEventListener('touchstart', (e) => {
+    this.aimBtn = document.getElementById('btn-aim')!;
+    this.aimBtn.addEventListener('touchstart', (e) => {
       e.preventDefault();
+      this.setOrbit(false);
       this.input.aimHeld = !this.input.aimHeld;
-      aim.classList.toggle('on', this.input.aimHeld);
+      this.aimBtn.classList.toggle('on', this.input.aimHeld);
+    }, opts);
+
+    this.lookBtn = document.getElementById('btn-look')!;
+    this.lookBtn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      if (!this.input.orbitToggle && this.input.aimHeld) {
+        this.input.aimHeld = false;
+        this.aimBtn.classList.remove('on');
+      }
+      this.setOrbit(!this.input.orbitToggle);
     }, opts);
 
     document.getElementById('btn-jump')!.addEventListener('touchstart', (e) => {
@@ -131,6 +151,18 @@ export class TouchControls {
       e.preventDefault();
       this.input.press('KeyR');
     }, opts);
+  }
+
+  private setOrbit(on: boolean): void {
+    this.input.orbitToggle = on;
+    this.lookBtn.classList.toggle('on', on);
+  }
+
+  /** Новая игра: переключатели ПРИЦЕЛ и ОБЗОР — в исходное. */
+  resetToggles(): void {
+    this.input.aimHeld = false;
+    this.aimBtn.classList.remove('on');
+    this.setOrbit(false);
   }
 
   private showJoy(bx: number, by: number, sx: number, sy: number): void {
@@ -146,7 +178,8 @@ export class TouchControls {
     const controls = document.getElementById('overlay-controls');
     if (controls) {
       controls.innerHTML =
-        'Левая половина — джойстик · свайп справа — камера<br />кнопки: ОГОНЬ · ПРИЦЕЛ · ПРЫЖОК · R';
+        'Левая половина — джойстик · свайп справа — камера<br />кнопки: ОГОНЬ · ПРИЦЕЛ · ПРЫЖОК · R<br />' +
+        'ОБЗОР — включить и свайпом облететь героя, ещё раз — камера за спину';
     }
   }
 }
