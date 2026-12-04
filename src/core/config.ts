@@ -57,7 +57,7 @@ export const CONFIG = {
     clearBonus: 50,
     clearHeal: 20,       // лечение за зачистку волны
     killScore: 10,       // + wave*2 сверху
-    spawnRadius: 26,
+    spawnRadius: 28,   // желаемое расстояние появления от игрока
     maxAlive: 35,        // предохранитель по толпе
   },
   pickups: {
@@ -65,6 +65,7 @@ export const CONFIG = {
     healAmount: 25,
     lifetime: 20,
   },
-  // арена: x от −half до half, z от −north (задворки за корпусом) до half
-  arena: { half: 32, north: 44 },
+  // прямоугольник, в который вписан забор-«Г» (см. FENCE в Level.ts): x от −west до east,
+  // z от −north (северо-восток с крылом и бассейном выплыва) до south
+  arena: { west: 32, east: 68, north: 58, south: 32 },
 };

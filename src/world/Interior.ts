@@ -16,7 +16,7 @@ import { MAIN_ONLY_LAYER } from './layers';
 //   зона 2.1 — линия турникетов, касса, стойка с мерчем и экранами тарифов
 //   зона 3  — белый шкаф с подсвеченными полками (мерч)
 //   зона 4  — коридор: деревянная стена, киоски самообслуживания, панорамное окно,
-//             стеклянные двери во двор (второй выход — можно пробежать здание насквозь)
+//             стеклянные двери в крыло раздевалок (зоны 5–10 — Wing.ts)
 //   гардероб и шкафчики — у задней стены, с окнами
 //
 // Мировые координаты: x — восток, z — юг; корпус от z −23,5 (фасад) до −41,8.
@@ -36,7 +36,7 @@ interface BoxOpts {
 }
 
 /** Геометрия, сгруппированная по материалам и склеенная в один меш на материал. */
-class Batch {
+export class Batch {
   private parts = new Map<THREE.Material, { geos: THREE.BufferGeometry[]; solid: boolean; shadow: boolean }>();
 
   add(mat: THREE.Material, geo: THREE.BufferGeometry, solid: boolean, shadow: boolean): void {
@@ -130,9 +130,10 @@ export function buildInterior(surf: Surfaces): InteriorResult {
     box(S, M.glass, x0, x1, F + 0.9, F + 2.7, -41.72, -41.68, { collide: true, shadow: false });
     for (const x of [x0, (x0 + x1) / 2, x1]) box(S, M.frame, x - 0.03, x + 0.03, F + 0.9, F + 2.7, -41.76, -41.64);
   }
-  // восточная стена: проём стеклянных дверей зоны 4 во двор
+  // восточная стена: проём стеклянных дверей зоны 4 в крыло раздевалок (Wing.ts);
+  // южнее проёма — стена до стеклянной стены зала (раньше её закрывал восточный блок)
   box(S, M.shell, 4.75, 4.95, 0, SHELL, -41.8, -35.1, sh);
-  box(S, M.shell, 4.75, 4.95, 0, SHELL, -32.4, -31.5, sh);
+  box(S, M.shell, 4.75, 4.95, 0, SHELL, -32.4, -27.2, sh);
   box(S, M.shell, 4.75, 4.95, F + 2.6, SHELL, -35.1, -32.4, sh);
 
   // стеклянная стена зала в нише фасада (с улицы видно холл, изнутри — снег и сосны)
@@ -150,10 +151,6 @@ export function buildInterior(surf: Surfaces): InteriorResult {
   box(S, M.roof, -7.7, 5.15, SHELL, SHELL + 0.5, -42.0, -26.5);
   box(S, M.snow, -7.6, 5.05, SHELL + 0.5, SHELL + 0.62, -41.9, -26.6, { uv: 2, shadow: false });
 
-  // ступени вниз из зоны 4 во двор (4 ступени по 0,21)
-  for (let k = 0; k < 4; k++) {
-    box(S, M.plinth, 4.95 + 0.5 * k, 5.45 + 0.5 * k, 0, 0.84 - 0.21 * k, -35.1, -32.4, { ...sh, uv: 3 });
-  }
   // кофейный автомат и урна у входа (на террасе, как на фото)
   box(S, M.black, -13.05, -12.15, F, F + 2.05, -22.7, -22.0, sh);
   plane(S, M.coffee, 0.72, 1.45, -12.6, F + 1.22, -21.995, 's');
@@ -280,7 +277,7 @@ export function buildInterior(surf: Surfaces): InteriorResult {
     box(I, M.black, 2.84, 2.95, F + 1.0, F + 1.12, zc + 0.12, zc + 0.26, { shadow: false });
   }
   box(I, M.black, 2.7, 4.75, F, F + 0.006, -27.75, -27.35, { shadow: false });
-  // распахнутые наружу двери во двор
+  // распахнутые двери в крыло раздевалок
   door(I, M, 4.95, -32.4, 1.35, 'east-north');
   door(I, M, 4.95, -35.1, 1.35, 'east-south');
 
@@ -479,14 +476,14 @@ function makeMaterials(surf: Surfaces) {
   };
 }
 
-function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+export function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   return [c, c.getContext('2d')!];
 }
 
-function tex(c: HTMLCanvasElement, repeat = false): THREE.CanvasTexture {
+export function tex(c: HTMLCanvasElement, repeat = false): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 8;
@@ -494,7 +491,7 @@ function tex(c: HTMLCanvasElement, repeat = false): THREE.CanvasTexture {
   return t;
 }
 
-function rng(seed: number): () => number {
+export function rng(seed: number): () => number {
   let s = seed >>> 0;
   return () => {
     s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
@@ -503,7 +500,7 @@ function rng(seed: number): () => number {
 }
 
 /** Светлый керамогранит 60×120 см (тайл текстуры — 1,2 × 1,2 м, ряды со смещением). */
-function floorTexture(): THREE.CanvasTexture {
+export function floorTexture(): THREE.CanvasTexture {
   const S = 512;
   const [c, g] = canvas(S, S);
   const r = rng(3);
@@ -524,7 +521,7 @@ function floorTexture(): THREE.CanvasTexture {
 }
 
 /** Светлый дуб: вертикальные доски по 0,3 м с волокнами (тайл 1,2 × 1,2 м). */
-function oakTexture(): THREE.CanvasTexture {
+export function oakTexture(): THREE.CanvasTexture {
   const S = 512;
   const [c, g] = canvas(S, S);
   const r = rng(17);
@@ -612,7 +609,7 @@ function priceTexture(): THREE.CanvasTexture {
 }
 
 /** Экран киоска: белый, знак-лепестки и «Баден Баден Уктус», кнопка «Начать». */
-function kioskTexture(): THREE.CanvasTexture {
+export function kioskTexture(): THREE.CanvasTexture {
   const [c, g] = canvas(256, 440);
   g.fillStyle = '#f7f8fa';
   g.fillRect(0, 0, 256, 440);

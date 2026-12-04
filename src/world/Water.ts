@@ -15,6 +15,12 @@ export interface PoolSpec {
   w: number; d: number;   // размер зеркала воды по X и Z
   depth: number;          // глубина чаши, м
   radius: number;         // скругление углов чаши, м (как на фото — чаша без острых углов)
+  /**
+   * Сторона чаши без стенки на участке [from, to] — там вода продолжается в соседнюю
+   * чашу (канал выплыва переходит в большой бассейн). Сторона: w/e — x min/max,
+   * n/s — z min/max; from/to — координаты вдоль этой стороны.
+   */
+  open?: { side: 'w' | 'e' | 'n' | 's'; from: number; to: number };
 }
 
 /** Прямоугольник со скруглёнными углами в плоскости XY (для Shape/Path). */
@@ -57,6 +63,83 @@ export function roundedRimGeometry(cx: number, cz: number, w: number, d: number,
   return g;
 }
 
+export type RimSide = 'w' | 'e' | 'n' | 's';
+export interface RimGap { side: RimSide; from: number; to: number; }
+export interface RimRect { x0: number; x1: number; z0: number; z1: number; }
+
+/**
+ * Бортик чаши с разрывами (там вода уходит в канал выплыва): прямые участки и угловые
+ * дуги — отдельными кусками с той же фаской, что у сплошного кольца. Чаша — прямоугольник
+ * x0..x1 × z0..z1 со скруглением r (r = 0 — без углов). sides — какие стороны вообще есть.
+ * Возвращает геометрию и прямые участки (для коллайдеров).
+ */
+export function rimWithGaps(
+  x0: number, x1: number, z0: number, z1: number, r: number, width: number, height: number,
+  gaps: RimGap[] = [], sides: RimSide[] = ['w', 'e', 'n', 's'],
+): { geometry: THREE.BufferGeometry; straight: RimRect[] } {
+  const bevel = 0.03;
+  const shapes: THREE.Shape[] = [];
+  const straight: RimRect[] = [];
+  // фигуры — в плоскости (x, y = −z), как у сплошного кольца
+  const rect = (a: RimRect) => {
+    if (a.x1 - a.x0 < 0.05 || a.z1 - a.z0 < 0.05) return;
+    straight.push(a);
+    const sh = new THREE.Shape();
+    sh.moveTo(a.x0, -a.z0);
+    sh.lineTo(a.x1, -a.z0);
+    sh.lineTo(a.x1, -a.z1);
+    sh.lineTo(a.x0, -a.z1);
+    sh.closePath();
+    shapes.push(sh);
+  };
+  // сторона по участкам между разрывами: along — диапазон вдоль стороны
+  const side = (sd: RimSide, from: number, to: number, make: (p: number, q: number) => RimRect) => {
+    if (!sides.includes(sd)) return;
+    const cuts = gaps.filter((g) => g.side === sd).sort((p, q) => p.from - q.from);
+    let p = from;
+    for (const g of cuts) {
+      if (g.from > p) rect(make(p, Math.min(g.from, to)));
+      p = Math.max(p, g.to);
+    }
+    if (p < to) rect(make(p, to));
+  };
+  side('n', x0 + r, x1 - r, (p, q) => ({ x0: p, x1: q, z0: z0 - width, z1: z0 }));
+  side('s', x0 + r, x1 - r, (p, q) => ({ x0: p, x1: q, z0: z1, z1: z1 + width }));
+  side('w', z0 + r, z1 - r, (p, q) => ({ x0: x0 - width, x1: x0, z0: p, z1: q }));
+  side('e', z0 + r, z1 - r, (p, q) => ({ x0: x1, x1: x1 + width, z0: p, z1: q }));
+  if (r > 0) {
+    // угловые дуги: центр и углы в плоскости фигуры (север мира = +y)
+    const corners: Array<[number, number, number, number]> = [
+      [x0 + r, -(z0 + r), Math.PI / 2, Math.PI],          // северо-запад
+      [x1 - r, -(z0 + r), 0, Math.PI / 2],                // северо-восток
+      [x1 - r, -(z1 - r), -Math.PI / 2, 0],               // юго-восток
+      [x0 + r, -(z1 - r), Math.PI, Math.PI * 1.5],        // юго-запад
+    ];
+    for (const [cx, cy, a0, a1] of corners) {
+      const sh = new THREE.Shape();
+      sh.absarc(cx, cy, r + width, a0, a1, false);
+      sh.absarc(cx, cy, r, a1, a0, true);
+      shapes.push(sh);
+    }
+  }
+  const parts = shapes.map((sh) => {
+    const g = new THREE.ExtrudeGeometry(sh, {
+      depth: height - 2 * bevel,
+      bevelEnabled: true,
+      bevelThickness: bevel,
+      bevelSize: bevel * 0.8,
+      bevelSegments: 2,
+      curveSegments: 14,
+    });
+    g.rotateX(-Math.PI / 2);
+    g.translate(0, bevel, 0);
+    return g.index ? g.toNonIndexed() : g;
+  });
+  const geometry = mergeGeometries(parts);
+  if (!geometry) throw new Error('rimWithGaps: не удалось собрать бортик');
+  return { geometry, straight };
+}
+
 export interface WaterOptions {
   pools: PoolSpec[];
   waterY: number;
@@ -68,8 +151,8 @@ export interface WaterOptions {
   jets: Array<{ x: number; z: number; r: number }>;
 }
 
-const MAX_JETS = 2;
-const MAX_LAMPS = 10;
+const MAX_JETS = 4;
+const MAX_LAMPS = 20;
 /** Отражение рисуем в половинном разрешении — рябь всё равно размывает детали. */
 const MIRROR_SCALE = 0.5;
 
@@ -77,11 +160,13 @@ const vertexShader = /* glsl */ `
   uniform mat4 textureMatrix;
   attribute vec4 pool;       // центр (x, z) и половины размеров чаши
   attribute vec2 poolShape;  // глубина, радиус скругления углов
+  attribute vec4 poolOpen;   // сторона без стенки (0 — нет, 1..4 = w e n s) и участок на ней
   varying vec4 vMirrorCoord;
   varying vec3 vWorldPos;
   varying vec4 vPool;
   varying float vDepth;
   varying float vRadius;
+  varying vec4 vOpen;
   #include <common>
   #include <fog_pars_vertex>
   void main() {
@@ -90,6 +175,7 @@ const vertexShader = /* glsl */ `
     vPool = pool;
     vDepth = poolShape.x;
     vRadius = poolShape.y;
+    vOpen = poolOpen;
     vMirrorCoord = textureMatrix * vec4(position, 1.0);
     vec4 mvPosition = viewMatrix * worldPos;
     gl_Position = projectionMatrix * mvPosition;
@@ -123,6 +209,7 @@ const fragmentShader = /* glsl */ `
   varying vec4 vPool;
   varying float vDepth;
   varying float vRadius;
+  varying vec4 vOpen;
   #include <common>
   #include <fog_pars_fragment>
 
@@ -229,6 +316,18 @@ const fragmentShader = /* glsl */ `
     float tFloor = -vDepth / T.y;
     float tx = T.x > 0.0 ? (hi.x - o.x) / T.x : (lo.x - o.x) / min(T.x, -1e-4);
     float tz = T.z > 0.0 ? (hi.y - o.z) / T.z : (lo.y - o.z) / min(T.z, -1e-4);
+    // проём в стенке: вода продолжается в соседнюю чашу — луч идёт дальше, до дна
+    if (vOpen.x > 0.5) {
+      if (vOpen.x < 2.5) {
+        bool facing = vOpen.x < 1.5 ? T.x < 0.0 : T.x > 0.0;
+        float zh = o.z + T.z * tx;
+        if (facing && zh > vOpen.y && zh < vOpen.z) tx = 1e6;
+      } else {
+        bool facing = vOpen.x < 3.5 ? T.z < 0.0 : T.z > 0.0;
+        float xh = o.x + T.x * tz;
+        if (facing && xh > vOpen.y && xh < vOpen.z) tz = 1e6;
+      }
+    }
     float tWall = min(tx, tz);
     // скруглённые углы: если стенку «коробки» луч встретил в угловом квадрате,
     // на самом деле он вышел через дугу — берём выход из окружности угла
@@ -395,12 +494,16 @@ function buildGeometry(pools: PoolSpec[]): THREE.BufferGeometry {
     const n = g.attributes.position.count;
     const pool = new Float32Array(n * 4);
     const shape = new Float32Array(n * 2);
+    const open = new Float32Array(n * 4);
+    const code = pl.open ? { w: 1, e: 2, n: 3, s: 4 }[pl.open.side] : 0;
     for (let i = 0; i < n; i++) {
       pool.set([pl.x, pl.z, pl.w / 2, pl.d / 2], i * 4);
       shape.set([pl.depth, pl.radius], i * 2);
+      open.set([code, pl.open?.from ?? 0, pl.open?.to ?? 0, 0], i * 4);
     }
     g.setAttribute('pool', new THREE.BufferAttribute(pool, 4));
     g.setAttribute('poolShape', new THREE.BufferAttribute(shape, 2));
+    g.setAttribute('poolOpen', new THREE.BufferAttribute(open, 4));
     return g;
   });
   const merged = mergeGeometries(parts);

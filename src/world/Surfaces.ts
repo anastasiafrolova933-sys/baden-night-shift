@@ -75,6 +75,16 @@ export class Surfaces {
     return m;
   }
 
+  /** Зеркала раздевалок: гладкий металл, отражает карту окружения (комнату не отражает — дорого). */
+  mirror(): THREE.MeshStandardMaterial {
+    const cached = this.materials.get('mirror');
+    if (cached) return cached;
+    const m = new THREE.MeshStandardMaterial({ color: 0xc9d1d8, metalness: 1, roughness: 0.06, envMapIntensity: 0.9 });
+    this.materials.set('mirror', m);
+    this.addShiny(m);
+    return m;
+  }
+
   /** Отражения неба для стали и стекла (вызывается, когда есть рендерер). */
   setEnvMap(tex: THREE.Texture): void {
     this.envMap = tex;

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CONFIG } from '../core/config';
-import { PoolWater, roundedRimGeometry, type PoolSpec } from './Water';
+import { PoolWater, rimWithGaps, roundedRimGeometry, type PoolSpec, type RimGap, type RimSide } from './Water';
 import { Steam } from './Steam';
 import { Surfaces, applyWorldUV, type GlassKind, type SurfaceKind } from './Surfaces';
 import {
@@ -11,10 +11,16 @@ import {
 import { Forest, type TreeSpot } from './Trees';
 import { createSkyMaterial, makeEnvironmentMap } from './Environment';
 import { FLOOR_Y, buildInterior } from './Interior';
+import { SWIM, buildWing } from './Wing';
 
 // Уровень «Термы Баден-Баден, Уктус» — светлый декабрьский вечер (до 03.12.2026 была тёмная ночь).
 // Геометрия по референсам: главный корпус с вывеской на севере, лестница на террасу,
 // большой бассейн + детский, деревянные настилы, шезлонги, купол-глэмпинг, сосны по периметру.
+// С 04.12.2026 — крыло зон 5–10 (Wing.ts) к востоку от зала: раздевалки, душевые, кафе,
+// детская и выплыв; из выплыва канал уходит под витраж в бассейн «9» по схеме комплекса.
+// Арена стала «Г»: к старой площади добавлен северо-восток с крылом и бассейном выплыва.
+// Бассейны перед главным входом убраны (по схеме их там нет): на их месте снежный газон
+// с шезлонгами, детский бассейн — у основного, на месте «10» по схеме.
 // Поверхности — CC0-текстуры (Surfaces.ts): снег по территории, плиты у воды и на площади,
 // настил, обшивка корпуса доской, композитные панели башни входа, снег на крышах.
 // Коллизии — AABB-боксы: этого достаточно для «серой коробки» с тематической обвязкой.
@@ -49,8 +55,30 @@ interface Rect { x: number; z: number; w: number; d: number; }
 
 const STEP_UP = 0.3; // на такую высоту персонажи «заступают» без прыжка
 const WATER_Y = 0.14; // зеркало воды (бортики 0.26 — перешагиваются)
-/** Низкое вечернее солнце: и тени, и блики на воде считаются от него. */
+/** Низкое вечернее солнце: и тени, и блики на воде считаются от него (смещение от цели). */
 const SUN_POS = new THREE.Vector3(30, 38, 18);
+/** Полуширина теневой камеры: она ездит за игроком, тени чёткие на всей большой арене. */
+const SHADOW_HALF = 48;
+
+/** Забор арены (обход по контуру): основная площадь и северо-восток с крылом и бассейном выплыва. */
+const FENCE: Array<[number, number]> = [[-32, 32], [32, 32], [32, -8], [68, -8], [68, -58], [24, -58], [24, -44], [-32, -44]];
+/** Бассейн у выплыва («9» на схеме): зеркало воды. Канал из здания входит в западную сторону. */
+const POOL9 = { x0: 43.5, x1: 62.5, z0: -44.5, z1: -25.5, radius: 3.5, depth: 1.4 };
+/**
+ * Отрезки появления зомби: у забора и на задворках — не в зданиях и не в воде.
+ * [x0, z0, x1, z1]; точку выбираем с упором на ~30 м от игрока (арена большая).
+ */
+const SPAWN_LINES: Array<[number, number, number, number]> = [
+  [-29, 29, 29, 29],        // юг
+  [-29, -40, -29, 29],      // запад
+  [29, -5, 29, 29],         // восток старой площади
+  [35, -10.5, 65, -10.5],   // перед кафе
+  [65.5, -55, 65.5, -46],   // восток, севернее шезлонгов
+  [65.5, -21, 65.5, -11],   // восток, южнее шезлонгов
+  [27, -55.5, 65, -55.5],   // север за детской и бассейном
+  [-29, -42.9, -23, -42.9], // задворки за западным блоком
+  [6, -42.9, 23, -42.9],    // задворки за мужской раздевалкой
+];
 
 interface BoxOpts {
   yBase?: number;
@@ -73,10 +101,10 @@ interface BoxOpts {
 export class Level {
   readonly group = new THREE.Group();
   readonly raycastTargets: THREE.Object3D[] = [];
-  /** Границы арены по забору: на севере — задворки за удлинённым корпусом. */
+  /** Прямоугольник, в который вписан забор-«Г» (сетка поиска пути, ограничение движения). */
   readonly bounds = {
-    minX: -CONFIG.arena.half, maxX: CONFIG.arena.half,
-    minZ: -CONFIG.arena.north, maxZ: CONFIG.arena.half,
+    minX: -CONFIG.arena.west, maxX: CONFIG.arena.east,
+    minZ: -CONFIG.arena.north, maxZ: CONFIG.arena.south,
   };
   private colliders: AABB[] = [];
   private waterZones: Rect[] = [];
@@ -86,6 +114,8 @@ export class Level {
   private jets: JetsResult | null = null;
   private bulbPositions: THREE.Vector3[] = [];
   private readonly surf = new Surfaces();
+  private sun!: THREE.DirectionalLight;
+  private readonly shadowFocus = new THREE.Vector3(1e9, 0, 1e9);
 
   constructor(private lowSpec = false) {
     this.buildGround();
@@ -148,23 +178,20 @@ export class Level {
     this.group.add(ground);
     this.raycastTargets.push(ground);
 
-    // площадь перед корпусом — серые плиты (как вокруг бассейна на фото)
+    // площадь перед корпусом — серые плиты (как вокруг бассейна на фото); южнее — снежный газон
     this.box(0, -14.5, 42, 0.04, 18, 0, { yBase: -0.02, collide: false, shadow: false, surface: 'tiles' });
-    // деревянный настил вокруг бассейнов (зона шезлонгов)
-    this.box(2, 8, 36, 0.04, 27, 0, { yBase: -0.02, collide: false, shadow: false, surface: 'planks' });
   }
 
   private buildPerimeter(): void {
-    const { minX, maxX, minZ, maxZ } = this.bounds;
-    // деревянный забор: доски вертикально; северный — за задворками корпуса
+    // деревянный забор: доски вертикально; контур «Г» — старая площадь и северо-восток
     const fence: BoxOpts = { surface: 'planks' };
-    const w = maxX - minX + 2;
-    const d = maxZ - minZ + 2;
-    const cz = (minZ + maxZ) / 2;
-    this.box(0, minZ, w, 2.6, 1, 0, fence);
-    this.box(0, maxZ, w, 2.6, 1, 0, fence);
-    this.box(minX, cz, 1, 2.6, d, 0, fence);
-    this.box(maxX, cz, 1, 2.6, d, 0, fence);
+    for (let i = 0; i < FENCE.length; i++) {
+      const [ax, az] = FENCE[i];
+      const [bx, bz] = FENCE[(i + 1) % FENCE.length];
+      const w = Math.abs(bx - ax) + 1;
+      const d = Math.abs(bz - az) + 1;
+      this.box((ax + bx) / 2, (az + bz) / 2, w, 2.6, d, 0, fence);
+    }
   }
 
   private buildBuilding(): void {
@@ -174,7 +201,7 @@ export class Level {
     const clad: BoxOpts = { surface: 'cladding', rotateTex: true };
     this.box(-16.875, -27.5, 8.25, 6, 8, 0, clad);    // западный блок: x −21…−12,75
     this.box(-5.225, -25.25, 4.55, 6, 3.5, 0, clad);  // блок туалетов: x −7,5…−2,95 (по плану)
-    this.box(12.875, -27.5, 16.25, 6, 8, 0, clad);    // восточный блок: x 4,75…21
+    // восточнее зала — крыло зон 5–10 по плану (Wing.ts) вместо прежнего глухого блока
     // кровля над блоками (над входной группой — в Interior), на ней снег
     const roof = (x0: number, x1: number, z0: number, z1: number) => {
       const cx = (x0 + x1) / 2;
@@ -183,9 +210,6 @@ export class Level {
       this.box(cx, cz, x1 - x0 - 0.4, 0.12, z1 - z0 - 0.4, 0, { yBase: 6.5, collide: false, shadow: false, surface: 'snow' });
     };
     roof(-21.5, -2.95, -31.7, -23.0);
-    roof(4.75, 21.5, -31.7, -23.0);
-    // тёплое остекление первого этажа восточного блока
-    this.box(12.125, -23.3, 13.75, 3.2, 0.25, 0, { yBase: 0.9, collide: false, glass: 'facade' });
 
     // башня входа с вывеской: пилоны и верх над дверным проёмом — через неё входят в тамбур
     const panels: BoxOpts = { surface: 'panels' };
@@ -197,14 +221,21 @@ export class Level {
     this.buildSign();
 
     // терраса перед входом (уровень пола здания) и плитка в нише перед стеклянной стеной зала
+    // и окнами женской раздевалки
     this.box(-10, -21.5, 10, FLOOR_Y, 2.6, 0, { surface: 'tiles', tint: 0xa9adb2 });
-    this.box(0.9, -25.25, 7.7, 0.04, 3.5, 0, { yBase: -0.02, collide: false, shadow: false, surface: 'tiles' });
+    this.box(6.835, -25.225, 19.57, 0.04, 3.45, 0, { yBase: -0.02, collide: false, shadow: false, surface: 'tiles' });
 
     // входная группа по плану и фото: оболочка, полы, стены, мебель
     const interior = buildInterior(this.surf);
     this.group.add(interior.shell, interior.inside);
     this.colliders.push(...interior.colliders);
     this.raycastTargets.push(...interior.raycastTargets);
+
+    // крыло зон 5–10: раздевалки, душевые, выплыв, кафе, детская
+    const wing = buildWing(this.surf);
+    this.group.add(wing.shell, wing.inside);
+    this.colliders.push(...wing.colliders);
+    this.raycastTargets.push(...wing.raycastTargets);
 
     // лестница на террасу (ступени по 0.21 — берутся шагом, без прыжка)
     const stepTops = [0.84, 0.63, 0.42, 0.21];
@@ -260,14 +291,17 @@ export class Level {
   }
 
   private buildPools(): void {
-    this.pool(-2, 6, 19, 13, 1.4, 2.6);      // большой бассейн
-    this.pool(11.5, 14.5, 7, 5, 0.6, 1.2);   // детский
+    // бассейны — по схеме комплекса: основной у выплыва (с каналом из здания)
+    // и маленький детский рядом с ним («10»); перед главным входом бассейнов нет
+    this.buildSwimPool();
+    this.pool(43.5, -18.8, 7, 4.5, 0.6, 1.0);
 
     // массажные «гусаки» из нержавейки на каменных площадках (как на фото):
     // вода падает из загнутых труб, у места падения — пена и бурление
     const stations: JetStationSpec[] = [
-      { x: 1.5, z: 6, along: 'x', out: 1, count: 4, spacing: 0.8, topY: 0.42 },
-      { x: -6, z: 3, along: 'z', out: 1, count: 4, spacing: 0.8, topY: 0.42 },
+      // островок с «гусаками» посередине и ряд у западной стенки
+      { x: 55.5, z: -35, along: 'x', out: 1, count: 5, spacing: 0.8, topY: 0.42 },
+      { x: 48.5, z: -39, along: 'z', out: 1, count: 4, spacing: 0.8, topY: 0.42 },
     ];
     for (const s of stations) {
       const len = (s.count - 1) * s.spacing + 0.9;
@@ -278,7 +312,7 @@ export class Level {
     this.group.add(this.jets.pipes, this.jets.streams, this.jets.splashes);
     this.raycastTargets.push(this.jets.pipes);
 
-    // вода — один меш на оба бассейна (отражение считается одним проходом)
+    // вода — один меш на все бассейны (отражение считается одним проходом)
     const A = ATMOSPHERE;
     this.water = new PoolWater({
       pools: this.poolSpecs,
@@ -295,6 +329,53 @@ export class Level {
     // пар над тёплой водой
     this.steam = new Steam(this.poolSpecs, WATER_Y, this.lowSpec);
     this.group.add(this.steam.mesh);
+  }
+
+  /**
+   * Бассейн у выплыва («9» на схеме) и канал из здания («8»): одна вода, у бассейна в западном
+   * бортике разрыв под канал, у канала бортики только по бокам. Шейдер воды знает про стыки
+   * (open) — на месте стыка не рисует стенку чаши.
+   */
+  private buildSwimPool(): void {
+    const P = POOL9;
+    const t = 0.5;
+    const h = 0.26;
+    const gap: RimGap = { side: 'w', from: SWIM.z0, to: SWIM.z1 };
+    this.poolSpecs.push({
+      x: (P.x0 + P.x1) / 2, z: (P.z0 + P.z1) / 2, w: P.x1 - P.x0, d: P.z1 - P.z0,
+      depth: P.depth, radius: P.radius, open: { side: 'w', from: SWIM.z0, to: SWIM.z1 },
+    });
+    // канал: от подножия ступеней в здании до бассейна (под витражом — притолока и шторка)
+    this.poolSpecs.push({
+      x: (SWIM.x0 + P.x0) / 2, z: (SWIM.z0 + SWIM.z1) / 2, w: P.x0 - SWIM.x0, d: SWIM.z1 - SWIM.z0,
+      depth: P.depth, radius: 0, open: { side: 'e', from: SWIM.z0, to: SWIM.z1 },
+    });
+    const rims = [
+      rimWithGaps(P.x0, P.x1, P.z0, P.z1, P.radius, t, h, [gap]),
+      // бортики канала снаружи: от фасада выплыва (он косой) до бортика бассейна
+      rimWithGaps(36.6, P.x0 - t, SWIM.z0, SWIM.z1, 0, t, h, [], ['n']),
+      rimWithGaps(38.3, P.x0 - t, SWIM.z0, SWIM.z1, 0, t, h, [], ['s']),
+    ];
+    const geo = mergeGeometries(rims.map((r) => r.geometry))!;
+    applyWorldUV(geo, new THREE.Vector3(), this.surf.scale('stone'));
+    const rim = new THREE.Mesh(geo, this.surf.material('stone'));
+    rim.castShadow = true;
+    rim.receiveShadow = true;
+    this.group.add(rim);
+    this.raycastTargets.push(rim);
+    for (const r of rims) {
+      for (const a of r.straight) this.colliders.push({ minX: a.x0, maxX: a.x1, minY: 0, maxY: h, minZ: a.z0, maxZ: a.z1 });
+    }
+    // плиты у воды и настил под шезлонги вокруг
+    const cx = (P.x0 + P.x1) / 2;
+    const cz = (P.z0 + P.z1) / 2;
+    this.box(cx, cz, P.x1 - P.x0 + 4.5, 0.03, P.z1 - P.z0 + 4.5, 0, { collide: false, shadow: false, surface: 'tiles' });
+    this.box(40.6, (SWIM.z0 + SWIM.z1) / 2, 5.2, 0.03, SWIM.z1 - SWIM.z0 + 2.4, 0, { collide: false, shadow: false, surface: 'tiles' });
+    this.box(54, -35, 27, 0.04, 28, 0, { yBase: -0.02, collide: false, shadow: false, surface: 'planks' });
+    this.waterZones.push(
+      { x: cx, z: cz, w: P.x1 - P.x0 - 0.5, d: P.z1 - P.z0 - 0.5 },
+      { x: (SWIM.x0 + P.x0) / 2, z: (SWIM.z0 + SWIM.z1) / 2, w: P.x0 - SWIM.x0, d: SWIM.z1 - SWIM.z0 - 0.4 },
+    );
   }
 
   private pool(x: number, z: number, w: number, d: number, depth: number, radius: number): void {
@@ -334,9 +415,12 @@ export class Level {
     // белые шезлонги группами по три вдоль краёв настила, ногами к воде (как на аэрофото);
     // между группами проходы — зомби и игрок не упираются в сплошную стену
     const loungers: LoungerSpot[] = [];
-    for (const z0 of [-4, 0.5, 5, 9.5]) for (let k = 0; k < 3; k++) loungers.push({ x: 18.9, z: z0 + k, head: 'e' });
-    for (const z0 of [0, 5]) for (let k = 0; k < 3; k++) loungers.push({ x: -14.9, z: z0 + k, head: 'w' });
-    for (const x0 of [-9, -3]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: 19.4, head: 's' });
+    // газон перед корпусом: три ряда групп по три, проходы между группами по 4 м
+    for (const z of [1.5, 7.5, 13.5]) for (const x0 of [-11, -4, 3]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z, head: 'n' });
+    // бассейн у выплыва: ряды по трём сторонам (как на фото — вдоль дальнего края)
+    for (const z0 of [-42, -37, -32]) for (let k = 0; k < 3; k++) loungers.push({ x: 65.0, z: z0 + k, head: 'e' });
+    for (const x0 of [46, 51, 56]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: -47.0, head: 'n' });
+    for (const x0 of [47, 53, 59]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: -23.0, head: 's' });
     const lo = buildLoungers(loungers);
     this.group.add(lo.mesh);
     this.raycastTargets.push(lo.mesh);
@@ -349,7 +433,7 @@ export class Level {
     this.raycastTargets.push(dome);
     this.colliders.push({ minX: -25.6, maxX: -20.4, minY: 0, maxY: 3, minZ: -16.6, maxZ: -11.4 });
 
-    // синий шатёр у детского бассейна: стойки, подзор, пирамидальная крыша
+    // синий шатёр на газоне: стойки, подзор, пирамидальная крыша
     const tent = gazebo(3.2, 2.3, this.surf.steel());
     tent.position.set(24, 0, 14);
     this.group.add(tent);
@@ -373,10 +457,10 @@ export class Level {
     this.box(-23, 17, 7.6, 0.12, 6.1, 0, { yBase: 3.8, collide: false, shadow: false, surface: 'snow' });
     this.box(-23, 19.85, 1.2, 2, 0.14, 0, { collide: false, glass: 'door' });
 
-    // бар-киоск на юго-востоке: обшивка как у корпуса, снег на крыше
-    this.box(16, -17, 4, 2.6, 3, 0, { surface: 'cladding', rotateTex: true });
-    this.box(16, -17, 3.9, 0.1, 2.9, 0, { yBase: 2.6, collide: false, shadow: false, surface: 'snow' });
-    this.box(16, -15.4, 3.2, 1, 0.15, 0, { yBase: 0.9, collide: false, glass: 'facade' });
+    // бар-киоск на площади: обшивка как у корпуса, снег на крыше (место у кухни занял её блок)
+    this.box(10, -18, 4, 2.6, 3, 0, { surface: 'cladding', rotateTex: true });
+    this.box(10, -18, 3.9, 0.1, 2.9, 0, { yBase: 2.6, collide: false, shadow: false, surface: 'snow' });
+    this.box(10, -16.4, 3.2, 1, 0.15, 0, { yBase: 0.9, collide: false, glass: 'facade' });
 
     // деревянные ящики — укрытия на площади между корпусом и бассейном
     const crate: BoxOpts = { surface: 'planks', tint: 0xd6c2a4 };
@@ -391,40 +475,53 @@ export class Level {
     // ели по периметру внутри забора (как раньше — с коллизией ствола)
     const inside: Array<[number, number]> = [
       [-29, 5], [-29, -8], [-28.5, 28], [-18, 29], [-5, 29.5], [8, 29],
-      [20, 29.5], [29, 24], [29.5, 8], [29, -6], [26, -25], [-27, -25],
+      [20, 29.5], [29, 24], [29.5, 8], [29, -6], [-27, -25],
       [-29, 18], [16, 28.5],
-      // задворки за удлинённым корпусом
-      [-28.5, -37], [-17, -36.5], [28.5, -38], [14, -38.5],
+      // газон на месте прежних бассейнов: ели — и укрытия
+      [-15.5, 4.5], [11.5, 4], [-1, 19.5], [14, 16],
+      // задворки за корпусом
+      [-28.5, -37], [-17, -36.5],
+      // северо-восток: у забора вокруг бассейна выплыва и перед кафе
+      [66, -13], [66, -52], [45, -55.5], [58, -55.8], [36, -10.8], [52, -10.6], [41.5, -54],
     ];
     const spots: TreeSpot[] = inside.map(([x, z], i) => ({ x, z, kind: 'spruce', scale: 0.62 + ((i * 37) % 10) / 36 }));
     for (const [x, z] of inside) {
       this.colliders.push({ minX: x - 0.35, maxX: x + 0.35, minY: 0, maxY: 2.4, minZ: z - 0.35, maxZ: z + 0.35 });
     }
 
-    // лес за забором: гуще у забора, реже вдали; сосны выше елей. Дальние тонут в дымке
+    // лес за забором «Г»: гуще у забора, реже вдали; сосны выше елей. Дальние тонут в дымке
     let s = 0x5eed1234;
     const rnd = () => {
       s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
       return s / 4294967296;
     };
-    const want = this.lowSpec ? 55 : 150;
-    const pts: Array<[number, number]> = [];
-    const b = this.bounds;
+    const want = this.lowSpec ? 65 : 175;
+    const pts: Array<[number, number, number]> = [];
     const gap = 3.5; // от забора до первых деревьев
-    for (let guard = 0; pts.length < want && guard < 8000; guard++) {
-      const off = 42 * Math.pow(rnd(), 1.7);          // насколько дальше забора
-      const side = Math.floor(rnd() * 4);
-      const alongX = (rnd() * 2 - 1) * 80;
-      const alongZ = b.minZ - 48 + rnd() * (b.maxZ - b.minZ + 96);
-      const x = side === 0 ? b.maxX + gap + off : side === 1 ? b.minX - gap - off : alongX;
-      const z = side === 2 ? b.maxZ + gap + off : side === 3 ? b.minZ - gap - off : alongZ;
-      if (x > b.minX - gap && x < b.maxX + gap && z > b.minZ - gap && z < b.maxZ + gap) continue;
+    const edges = FENCE.map((a, i) => {
+      const b = FENCE[(i + 1) % FENCE.length];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const n: [number, number] = [-(b[1] - a[1]) / len, (b[0] - a[0]) / len];
+      const mx = (a[0] + b[0]) / 2 + n[0] * 0.5;
+      const mz = (a[1] + b[1]) / 2 + n[1] * 0.5;
+      const out: [number, number] = insidePoly(mx, mz, FENCE) ? [-n[0], -n[1]] : n;
+      return { a, b, len, out };
+    });
+    const total = edges.reduce((acc, e) => acc + e.len, 0);
+    for (let guard = 0; pts.length < want && guard < 9000; guard++) {
+      let pick = rnd() * total;
+      const e = edges.find((ed) => (pick -= ed.len) < 0) ?? edges[0];
+      const t = rnd() * 1.3 - 0.15;                     // и чуть за концами отрезка — углы тоже в лесу
+      const off = gap + 42 * Math.pow(rnd(), 1.7);       // насколько дальше забора
+      const x = e.a[0] + (e.b[0] - e.a[0]) * t + e.out[0] * off;
+      const z = e.a[1] + (e.b[1] - e.a[1]) * t + e.out[1] * off;
+      if (insidePoly(x, z, FENCE) || edges.some((ed) => distToSeg(x, z, ed.a, ed.b) < gap)) continue;
       if (pts.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 14)) continue;
-      pts.push([x, z]);
+      pts.push([x, z, off]);
     }
-    for (const [x, z] of pts) {
+    for (const [x, z, off] of pts) {
       const pine = rnd() < 0.55;
-      const far = Math.max(Math.abs(x), Math.abs(z)) > 46; // дальше теневой камеры (±48) — без теней
+      const far = off > 14; // вдали от забора — без теней (теневая камера ездит за игроком)
       spots.push({ x, z, kind: pine ? 'pine' : 'spruce', scale: pine ? 0.8 + rnd() * 0.4 : 0.85 + rnd() * 0.55, far });
     }
     this.group.add(new Forest(spots, this.lowSpec).group);
@@ -440,6 +537,8 @@ export class Level {
       new THREE.SphereGeometry(120, 32, 16),
       createSkyMaterial({ top: ATMOSPHERE.skyTop, mid: ATMOSPHERE.skyMid, horizon: ATMOSPHERE.skyHorizon })
     );
+    // центр купола — в центре арены: с любого угла дальний край неба ближе плоскости отсечения
+    sky.position.set((this.bounds.minX + this.bounds.maxX) / 2, 0, (this.bounds.minZ + this.bounds.maxZ) / 2);
     sky.renderOrder = -1;
     sky.frustumCulled = false;
     this.group.add(sky);
@@ -450,22 +549,23 @@ export class Level {
     this.group.add(new THREE.HemisphereLight(A.hemiSky, A.hemiGround, A.hemiIntensity));
 
     const sun = new THREE.DirectionalLight(A.sun, A.sunIntensity);
-    sun.position.copy(SUN_POS);
     sun.castShadow = true;
     // на телефонах тени вдвое легче
     const shadowRes = this.lowSpec ? 1024 : 2048;
     sun.shadow.mapSize.set(shadowRes, shadowRes);
-    // ±48: вместе с удлинённым корпусом и задворками (северный забор на z −44)
-    sun.shadow.camera.left = -48;
-    sun.shadow.camera.right = 48;
-    sun.shadow.camera.top = 48;
-    sun.shadow.camera.bottom = -48;
+    // теневая камера ±48 м едет за игроком (арена ~100 м — целиком в карту теней не влезает)
+    sun.shadow.camera.left = -SHADOW_HALF;
+    sun.shadow.camera.right = SHADOW_HALF;
+    sun.shadow.camera.top = SHADOW_HALF;
+    sun.shadow.camera.bottom = -SHADOW_HALF;
     sun.shadow.camera.near = 5;
-    sun.shadow.camera.far = 110;
-    this.group.add(sun);
+    sun.shadow.camera.far = 120;
+    this.group.add(sun, sun.target);
+    this.sun = sun;
+    this.followShadow(new THREE.Vector3(-10, 0, -16)); // старт игрока у лестницы
 
     // тёплые фонари на площади и настиле
-    const lampSpots: Array<[number, number]> = [[-16, -12], [16, -13], [-14, 16], [18, 4]];
+    const lampSpots: Array<[number, number]> = [[-16, -12], [16, -13], [-14, 16], [18, 4], [64.5, -24]];
     for (const [x, z] of lampSpots) {
       this.box(x, z, 0.16, 4.6, 0.16, 0x26282c);
       const bulb = new THREE.Mesh(
@@ -501,10 +601,10 @@ export class Level {
     };
     // холодная по фасаду — двумя кусками, над нишей со стеклянной стеной зала разрыв
     addString(new THREE.Vector3(-20, 5.9, -23.4), new THREE.Vector3(-3.3, 5.9, -23.4), 15, 0.2);
-    addString(new THREE.Vector3(5.1, 5.9, -23.4), new THREE.Vector3(20, 5.9, -23.4), 13, 0.2);
+    addString(new THREE.Vector3(5.1, 5.9, -26.85), new THREE.Vector3(16.5, 5.9, -26.85), 11, 0.2);
     const coldCount = this.bulbPositions.length;
     addString(new THREE.Vector3(-21, 5.2, -23.5), new THREE.Vector3(-16, 4.45, -12.2), 14, 0.7);
-    addString(new THREE.Vector3(21, 5.2, -23.5), new THREE.Vector3(16, 4.45, -13.2), 14, 0.7);
+    addString(new THREE.Vector3(24.6, 5.0, -15.4), new THREE.Vector3(16, 4.45, -13.2), 12, 0.6);
     addString(new THREE.Vector3(-16, 4.45, -12), new THREE.Vector3(16, 4.45, -13), 30, 1.1);
 
     const geo = new THREE.SphereGeometry(0.07, 6, 6);
@@ -526,11 +626,30 @@ export class Level {
 
   // ---------- анимация ----------
 
-  /** Каждый кадр: рябь, каустика и пар живут от общего времени. */
-  update(time: number): void {
+  /** Каждый кадр: рябь, каустика и пар живут от общего времени; тени — вокруг игрока. */
+  update(time: number, focus?: THREE.Vector3): void {
     this.water?.update(time);
     this.steam?.update(time);
     this.jets?.update(time);
+    if (focus) this.followShadow(focus);
+  }
+
+  /**
+   * Теневая камера солнца — над игроком, со сдвигом кратно текселю карты теней:
+   * так тени не «дрожат», когда камера едет.
+   */
+  private followShadow(p: THREE.Vector3): void {
+    if (this.shadowFocus.distanceToSquared(p) < 0.25) return;
+    this.shadowFocus.copy(p);
+    const texel = (2 * SHADOW_HALF) / this.sun.shadow.mapSize.x;
+    const dir = _sunDir.copy(SUN_POS).normalize();
+    const right = _right.crossVectors(_upY, dir).normalize();
+    const up = _upCam.crossVectors(dir, right);
+    const u = Math.round(p.dot(right) / texel) * texel;
+    const v = Math.round(p.dot(up) / texel) * texel;
+    const c = _focus.copy(right).multiplyScalar(u).addScaledVector(up, v).addScaledVector(dir, p.dot(dir));
+    this.sun.target.position.copy(c);
+    this.sun.position.copy(c).add(SUN_POS);
   }
 
   /** Отражения неба для стали и стекла — нужен рендерер, поэтому после создания уровня. */
@@ -603,17 +722,60 @@ export class Level {
     return false;
   }
 
-  /** Точка спавна зомби: лес по периметру + проходы по бокам корпуса и задворки за ним. */
-  randomSpawnPoint(): THREE.Vector3 {
-    if (Math.random() < 0.2) {
-      const x = Math.random() < 0.5 ? -26 : 26;
-      return new THREE.Vector3(x, 0, Math.random() < 0.6 ? -27 : -41);
+  /**
+   * Точка появления зомби — на отрезке у забора или на задворках. Если известен игрок,
+   * из нескольких случайных берём ту, что ближе к ~spawnRadius от него: арена большая,
+   * зомби не должны появляться ни вплотную, ни на другом её конце.
+   */
+  randomSpawnPoint(near?: THREE.Vector3): THREE.Vector3 {
+    const total = SPAWN_LINES.reduce((acc, [x0, z0, x1, z1]) => acc + Math.hypot(x1 - x0, z1 - z0), 0);
+    const pick = (): THREE.Vector3 => {
+      let k = Math.random() * total;
+      for (const [x0, z0, x1, z1] of SPAWN_LINES) {
+        const len = Math.hypot(x1 - x0, z1 - z0);
+        if ((k -= len) <= 0 || len === 0) {
+          const t = Math.random();
+          return new THREE.Vector3(x0 + (x1 - x0) * t, 0, z0 + (z1 - z0) * t);
+        }
+      }
+      return new THREE.Vector3(0, 0, 29);
+    };
+    if (!near) return pick();
+    const want = CONFIG.waves.spawnRadius;
+    let best = pick();
+    let bestScore = Infinity;
+    for (let i = 0; i < 4; i++) {
+      const p = i === 0 ? best : pick();
+      const d = Math.hypot(p.x - near.x, p.z - near.z);
+      const score = d < 14 ? 1000 - d : Math.abs(d - want);
+      if (score < bestScore) {
+        bestScore = score;
+        best = p;
+      }
     }
-    const r = CONFIG.waves.spawnRadius + Math.random() * 3;
-    const side = Math.floor(Math.random() * 3); // юг, восток, запад
-    const t = (Math.random() * 2 - 1) * r;
-    if (side === 0) return new THREE.Vector3(t, 0, r);
-    if (side === 1) return new THREE.Vector3(r, 0, t);
-    return new THREE.Vector3(-r, 0, t);
+    return best;
   }
+}
+
+const _sunDir = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _upCam = new THREE.Vector3();
+const _upY = new THREE.Vector3(0, 1, 0);
+const _focus = new THREE.Vector3();
+
+function insidePoly(x: number, z: number, poly: Array<[number, number]>): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, zi] = poly[i];
+    const [xj, zj] = poly[j];
+    if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+function distToSeg(x: number, z: number, a: [number, number], b: [number, number]): number {
+  const dx = b[0] - a[0];
+  const dz = b[1] - a[1];
+  const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz)));
+  return Math.hypot(x - (a[0] + dx * t), z - (a[1] + dz * t));
 }

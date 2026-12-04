@@ -313,7 +313,7 @@ export class Game {
 
     this.camera.update(dt, this.player.position);
     this.effects.update(dt);
-    this.level.update(this.clock.elapsedTime); // вода и пар живут и на паузе, и в меню
+    this.level.update(this.clock.elapsedTime, this.player.position); // вода и пар — и на паузе, и в меню; тени — у игрока
     this.hud.update(dt, {
       hp: this.player.health.current,
       maxHp: this.player.health.max,

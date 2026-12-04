@@ -20,6 +20,9 @@ export class GameManager {
   private intermission = 0;
   private active = false;
 
+  /** Где игрок был в последнем кадре — зомби появляются на разумном расстоянии от него. */
+  private readonly lastPlayer = new THREE.Vector3(-10, 0, -16);
+
   constructor(private scene: THREE.Scene, private level: Level, private flow: FlowField) {}
 
   startGame(): void {
@@ -39,6 +42,7 @@ export class GameManager {
 
   update(dt: number, playerPos: THREE.Vector3, playerAlive: boolean): void {
     if (!this.active) return;
+    this.lastPlayer.copy(playerPos);
     if (playerAlive) this.flow.update(dt, playerPos);
 
     if (this.intermission > 0) {
@@ -82,7 +86,7 @@ export class GameManager {
   }
 
   private spawnZombie(): void {
-    const z = new Zombie(this.level.randomSpawnPoint(), this.wave, this.level, this.flow);
+    const z = new Zombie(this.level.randomSpawnPoint(this.lastPlayer), this.wave, this.level, this.flow);
     z.health.onDeath(() => {
       this.kills++;
       this.score += WV.killScore + this.wave * 2; // поздние волны ценнее

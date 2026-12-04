@@ -15,6 +15,8 @@ const STEP = 0.31;   // ступень 0,21 — проходима, бортик
 const CLEAR = 1.7;   // высота свободного пространства над полом
 const R = 0.45;      // радиус зомби с запасом
 
+interface AABBLike { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; }
+
 export class FlowField {
   private readonly nx: number;
   private readonly nz: number;
@@ -44,6 +46,20 @@ export class FlowField {
     this.queue = new Int32Array(n);
 
     const cols = level.allColliders();
+    // корзины 4 × 4 м: клетка проверяет только коллайдеры рядом (арена ~100 м, коллайдеров ~1500)
+    const BK = 4;
+    const bnx = Math.ceil((this.nx * CELL) / BK);
+    const bnz = Math.ceil((this.nz * CELL) / BK);
+    const buckets: AABBLike[][] = Array.from({ length: bnx * bnz }, () => []);
+    for (const c of cols) {
+      const bx0 = Math.max(0, Math.floor((c.minX - R - this.x0) / BK));
+      const bx1 = Math.min(bnx - 1, Math.floor((c.maxX + R - this.x0) / BK));
+      const bz0 = Math.max(0, Math.floor((c.minZ - R - this.z0) / BK));
+      const bz1 = Math.min(bnz - 1, Math.floor((c.maxZ + R - this.z0) / BK));
+      for (let bz = bz0; bz <= bz1; bz++) for (let bx = bx0; bx <= bx1; bx++) buckets[bz * bnx + bx].push(c);
+    }
+    const near = (x: number, z: number): AABBLike[] =>
+      buckets[Math.min(bnz - 1, Math.floor((z - this.z0) / BK)) * bnx + Math.min(bnx - 1, Math.floor((x - this.x0) / BK))];
     // 1) пол клетки — «стопка» от земли: верх коллайдеров, на которые можно встать
     //    (низ не выше текущего пола + шаг). Навесы — притолоки дверей, верх башни над
     //    проёмом — не в счёт, иначе порог получал «пол» на высоте 9,5 м и путь рвался.
@@ -53,7 +69,7 @@ export class FlowField {
       for (let ix = 0; ix < this.nx; ix++) {
         const x = this.x0 + (ix + 0.5) * CELL;
         under.length = 0;
-        for (const c of cols) {
+        for (const c of near(x, z)) {
           if (x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ) under.push(c);
         }
         let h = 0;
@@ -77,7 +93,7 @@ export class FlowField {
         const i = iz * this.nx + ix;
         const h = this.floor[i];
         let blocked = 0;
-        for (const c of cols) {
+        for (const c of near(x, z)) {
           if (c.maxY <= h + STEP || c.minY >= h + CLEAR) continue;
           if (x > c.minX - R && x < c.maxX + R && z > c.minZ - R && z < c.maxZ + R) {
             blocked = 1;
