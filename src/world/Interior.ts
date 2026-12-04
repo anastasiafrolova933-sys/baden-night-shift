@@ -53,7 +53,13 @@ export class Batch {
   flush(group: THREE.Group, layer: number | null, raycast: THREE.Object3D[], castShadows: boolean): void {
     for (const [mat, e] of this.parts) {
       const merged = mergeGeometries(e.geos);
-      if (!merged) continue;
+      if (!merged) {
+        // разные наборы атрибутов (uv/цвет) — меш пропал бы молча; называем виновника
+        const sets = [...new Set(e.geos.map((g) => Object.keys(g.attributes).sort().join(',')))];
+        const m = mat as THREE.MeshStandardMaterial;
+        console.error(`Batch: не склеилось (${e.geos.length} шт., цвет #${m.color?.getHexString?.() ?? '?'}): ${sets.join(' | ')}`);
+        continue;
+      }
       merged.computeBoundingSphere();
       const mesh = new THREE.Mesh(merged, mat);
       mesh.castShadow = castShadows && e.shadow;

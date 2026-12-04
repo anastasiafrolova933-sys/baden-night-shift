@@ -21,6 +21,11 @@ export interface PoolSpec {
    * n/s — z min/max; from/to — координаты вдоль этой стороны.
    */
   open?: { side: 'w' | 'e' | 'n' | 's'; from: number; to: number };
+  /**
+   * Поворот чаши вокруг вертикали, рад: локальная ось x (ширина w) смотрит в мировое
+   * направление (cos rot, sin rot) по (x, z). Нужен для косых залов банного комплекса.
+   */
+  rot?: number;
 }
 
 /** Прямоугольник со скруглёнными углами в плоскости XY (для Shape/Path). */
@@ -159,13 +164,14 @@ const MIRROR_SCALE = 0.5;
 const vertexShader = /* glsl */ `
   uniform mat4 textureMatrix;
   attribute vec4 pool;       // центр (x, z) и половины размеров чаши
-  attribute vec2 poolShape;  // глубина, радиус скругления углов
+  attribute vec3 poolShape;  // глубина, радиус скругления углов, поворот чаши
   attribute vec4 poolOpen;   // сторона без стенки (0 — нет, 1..4 = w e n s) и участок на ней
   varying vec4 vMirrorCoord;
   varying vec3 vWorldPos;
   varying vec4 vPool;
   varying float vDepth;
   varying float vRadius;
+  varying float vRot;
   varying vec4 vOpen;
   #include <common>
   #include <fog_pars_vertex>
@@ -175,6 +181,7 @@ const vertexShader = /* glsl */ `
     vPool = pool;
     vDepth = poolShape.x;
     vRadius = poolShape.y;
+    vRot = poolShape.z;
     vOpen = poolOpen;
     vMirrorCoord = textureMatrix * vec4(position, 1.0);
     vec4 mvPosition = viewMatrix * worldPos;
@@ -209,6 +216,7 @@ const fragmentShader = /* glsl */ `
   varying vec4 vPool;
   varying float vDepth;
   varying float vRadius;
+  varying float vRot;
   varying vec4 vOpen;
   #include <common>
   #include <fog_pars_fragment>
@@ -310,9 +318,13 @@ const fragmentShader = /* glsl */ `
     // --- сквозь воду: преломлённый луч до стенки или дна чаши
     vec3 T = refract(-V, N, 0.75);
     T.y = min(T.y, -0.04);
-    vec3 o = vec3(p.x, waterY, p.y);
-    vec2 lo = vPool.xy - vPool.zw;
-    vec2 hi = vPool.xy + vPool.zw;
+    // луч — в осях чаши (центр в нуле, чаша может быть повёрнута)
+    vec2 cs = vec2(cos(vRot), sin(vRot));
+    vec2 dp = p - vPool.xy;
+    vec3 o = vec3(dp.x * cs.x + dp.y * cs.y, waterY, -dp.x * cs.y + dp.y * cs.x);
+    T = vec3(T.x * cs.x + T.z * cs.y, T.y, -T.x * cs.y + T.z * cs.x);
+    vec2 lo = -vPool.zw;
+    vec2 hi = vPool.zw;
     float tFloor = -vDepth / T.y;
     float tx = T.x > 0.0 ? (hi.x - o.x) / T.x : (lo.x - o.x) / min(T.x, -1e-4);
     float tz = T.z > 0.0 ? (hi.y - o.z) / T.z : (lo.y - o.z) / min(T.z, -1e-4);
@@ -331,11 +343,11 @@ const fragmentShader = /* glsl */ `
     float tWall = min(tx, tz);
     // скруглённые углы: если стенку «коробки» луч встретил в угловом квадрате,
     // на самом деле он вышел через дугу — берём выход из окружности угла
-    vec2 rel = o.xz + T.xz * tWall - vPool.xy;
+    vec2 rel = o.xz + T.xz * tWall;
     vec2 q = abs(rel) - (vPool.zw - vRadius);
     bool onArc = false;
     if (vRadius > 0.0 && q.x > 0.0 && q.y > 0.0) {
-      vec2 oc = o.xz - (vPool.xy + sign(rel) * (vPool.zw - vRadius));
+      vec2 oc = o.xz - sign(rel) * (vPool.zw - vRadius);
       vec2 dd = T.xz;
       float a2 = dot(dd, dd);
       float bq = dot(oc, dd);
@@ -346,9 +358,10 @@ const fragmentShader = /* glsl */ `
       }
     }
     float t = max(min(tFloor, tWall), 0.0);
-    vec3 hit = o + T * t;
+    vec3 hitL = o + T * t;   // точка на чаше в её осях — плитка ложится вдоль стенок
+    vec3 hit = vec3(vPool.x + hitL.x * cs.x - hitL.z * cs.y, hitL.y, vPool.y + hitL.x * cs.y + hitL.z * cs.x);
     bool onFloor = tFloor <= tWall;
-    vec2 tuv = onFloor ? hit.xz : (onArc ? vec2(hit.x + hit.z, hit.y) : (tx < tz ? hit.zy : hit.xy));
+    vec2 tuv = onFloor ? hitL.xz : (onArc ? vec2(hitL.x + hitL.z, hitL.y) : (tx < tz ? hitL.zy : hitL.xy));
     vec3 surf = tiles(tuv, 0.25);
 
     float blur = clamp(length(fwidth(hit.xz)) * 1.5, 0.0, 1.0);
@@ -489,20 +502,26 @@ function mirrorSize(pixelRatio = Math.min(window.devicePixelRatio, 2)): [number,
  */
 function buildGeometry(pools: PoolSpec[]): THREE.BufferGeometry {
   const parts = pools.map((pl) => {
-    // зеркало со скруглёнными углами; фигура сразу в координатах (x, −z)
-    const g = new THREE.ShapeGeometry(roundedRectPath(new THREE.Shape(), pl.x, -pl.z, pl.w, pl.d, pl.radius), 12);
+    // зеркало со скруглёнными углами; фигура сразу в координатах (x, −z):
+    // строим у нуля, поворачиваем (в этой плоскости поворот на −rot) и ставим на место
+    const rot = pl.rot ?? 0;
+    const g = new THREE.ShapeGeometry(roundedRectPath(new THREE.Shape(), 0, 0, pl.w, pl.d, pl.radius), 12);
+    g.rotateZ(-rot);
+    g.translate(pl.x, -pl.z, 0);
     const n = g.attributes.position.count;
     const pool = new Float32Array(n * 4);
-    const shape = new Float32Array(n * 2);
+    const shape = new Float32Array(n * 3);
     const open = new Float32Array(n * 4);
     const code = pl.open ? { w: 1, e: 2, n: 3, s: 4 }[pl.open.side] : 0;
+    // участок проёма — в осях чаши (от её центра)
+    const along = pl.open && (pl.open.side === 'w' || pl.open.side === 'e') ? pl.z : pl.x;
     for (let i = 0; i < n; i++) {
       pool.set([pl.x, pl.z, pl.w / 2, pl.d / 2], i * 4);
-      shape.set([pl.depth, pl.radius], i * 2);
-      open.set([code, pl.open?.from ?? 0, pl.open?.to ?? 0, 0], i * 4);
+      shape.set([pl.depth, pl.radius, rot], i * 3);
+      open.set([code, (pl.open?.from ?? 0) - along, (pl.open?.to ?? 0) - along, 0], i * 4);
     }
     g.setAttribute('pool', new THREE.BufferAttribute(pool, 4));
-    g.setAttribute('poolShape', new THREE.BufferAttribute(shape, 2));
+    g.setAttribute('poolShape', new THREE.BufferAttribute(shape, 3));
     g.setAttribute('poolOpen', new THREE.BufferAttribute(open, 4));
     return g;
   });
@@ -517,15 +536,19 @@ function placeLamps(pools: PoolSpec[], waterY: number): THREE.Vector4[] {
   for (const pl of pools) {
     const y = waterY - Math.min(0.55, pl.depth * 0.6);
     const inset = 0.03;
+    const c = Math.cos(pl.rot ?? 0);
+    const s = Math.sin(pl.rot ?? 0);
+    // фонарь в осях чаши → в мир
+    const lamp = (lx: number, lz: number) => new THREE.Vector4(pl.x + lx * c - lz * s, y, pl.z + lx * s + lz * c, 0.55);
     const alongX = Math.max(1, Math.round(pl.w / 6));
     for (let i = 0; i < alongX; i++) {
-      const x = pl.x - pl.w / 2 + (pl.w * (i + 0.5)) / alongX;
-      lamps.push(new THREE.Vector4(x, y, pl.z - pl.d / 2 + inset, 0.55));
-      lamps.push(new THREE.Vector4(x, y, pl.z + pl.d / 2 - inset, 0.55));
+      const lx = -pl.w / 2 + (pl.w * (i + 0.5)) / alongX;
+      lamps.push(lamp(lx, -pl.d / 2 + inset));
+      lamps.push(lamp(lx, pl.d / 2 - inset));
     }
     if (pl.w >= 12) {
-      lamps.push(new THREE.Vector4(pl.x - pl.w / 2 + inset, y, pl.z, 0.55));
-      lamps.push(new THREE.Vector4(pl.x + pl.w / 2 - inset, y, pl.z, 0.55));
+      lamps.push(lamp(-pl.w / 2 + inset, 0));
+      lamps.push(lamp(pl.w / 2 - inset, 0));
     }
   }
   const out = lamps.slice(0, MAX_LAMPS);

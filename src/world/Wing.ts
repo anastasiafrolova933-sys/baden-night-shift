@@ -675,10 +675,10 @@ export function buildWing(surf: Surfaces): WingResult {
     const n = Math.max(1, Math.round(len / 1.5));
     for (let k = 0; k <= n; k++) {
       const s = (len * k) / n;
-      seg(S, M.frameBlack, at(Math.max(0, s - 0.035)), at(Math.min(len, s + 0.035)), bottom, top, 0.14);
+      seg(S, M.frameBlack, at(Math.max(0, s - 0.035)), at(Math.min(len, s + 0.035)), bottom, top, 0.14, { shadow: false });
     }
-    seg(S, M.frameBlack, a, c, F + 3.0, F + 3.07, 0.12);
-    seg(S, M.frameBlack, a, c, top - 0.08, top, 0.12);
+    seg(S, M.frameBlack, a, c, F + 3.0, F + 3.07, 0.12, { shadow: false });
+    seg(S, M.frameBlack, a, c, top - 0.08, top, 0.12, { shadow: false });
     seg(S, M.fascia, a, c, top, SHELL, 0.3, { uv: 2 });
     if (open) {
       seg(S, M.fascia, a, c, LINTEL, LINTEL + 0.22, 0.34);

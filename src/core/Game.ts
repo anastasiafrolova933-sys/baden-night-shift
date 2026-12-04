@@ -56,6 +56,7 @@ export class Game {
    * возвращается. Окно 2 с; пропуски кадров (свёрнутая вкладка) замер сбрасывают.
    */
   private res = { max: 1, cur: 1, frames: 0, time: 0, good: 0 };
+  private shadowFrame = 0;
 
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -65,6 +66,9 @@ export class Game {
     this.renderer.shadowMap.enabled = true;
     // обычный PCF: края теней чуть жёстче мягкого, но кадр на ~8 % дешевле
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // карту теней перерисовываем сами — через кадр: статичные тени стоят на месте, а
+    // при автообновлении её заново рисовал и вложенный рендер отражения воды (2 раза за кадр)
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = ATMOSPHERE.exposure;
     container.appendChild(this.renderer.domElement);
@@ -326,6 +330,7 @@ export class Game {
       inGame: playing && !paused,
     });
     this.input.endFrame();
+    if ((this.shadowFrame++ & 1) === 0) this.renderer.shadowMap.needsUpdate = true;
     this.renderer.render(this.scene, this.camera.camera);
   }
 

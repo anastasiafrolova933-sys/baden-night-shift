@@ -12,6 +12,8 @@ import { Forest, type TreeSpot } from './Trees';
 import { createSkyMaterial, makeEnvironmentMap } from './Environment';
 import { FLOOR_Y, buildInterior } from './Interior';
 import { SWIM, buildWing } from './Wing';
+import { buildBath, type BathResult } from './Bath';
+import { rectPoly, scanStrips } from './Kit';
 
 // Уровень «Термы Баден-Баден, Уктус» — светлый декабрьский вечер (до 03.12.2026 была тёмная ночь).
 // Геометрия по референсам: главный корпус с вывеской на севере, лестница на террасу,
@@ -21,6 +23,8 @@ import { SWIM, buildWing } from './Wing';
 // Арена стала «Г»: к старой площади добавлен северо-восток с крылом и бассейном выплыва.
 // Бассейны перед главным входом убраны (по схеме их там нет): на их месте снежный газон
 // с шезлонгами, детский бассейн — у основного, на месте «10» по схеме.
+// Южнее — банный комплекс (Bath.ts): корпус от площади до зала аэро-гидро у основного
+// бассейна, с крытыми бассейнами, саунами и барами; арена снова почти прямоугольная.
 // Поверхности — CC0-текстуры (Surfaces.ts): снег по территории, плиты у воды и на площади,
 // настил, обшивка корпуса доской, композитные панели башни входа, снег на крышах.
 // Коллизии — AABB-боксы: этого достаточно для «серой коробки» с тематической обвязкой.
@@ -51,7 +55,8 @@ export interface AABB {
   minZ: number; maxZ: number;
 }
 
-interface Rect { x: number; z: number; w: number; d: number; }
+/** Зона воды для замедления: прямоугольник (центр, размеры) с поворотом rot, как у PoolSpec. */
+interface Rect { x: number; z: number; w: number; d: number; rot?: number; }
 
 const STEP_UP = 0.3; // на такую высоту персонажи «заступают» без прыжка
 const WATER_Y = 0.14; // зеркало воды (бортики 0.26 — перешагиваются)
@@ -60,8 +65,8 @@ const SUN_POS = new THREE.Vector3(30, 38, 18);
 /** Полуширина теневой камеры: она ездит за игроком, тени чёткие на всей большой арене. */
 const SHADOW_HALF = 48;
 
-/** Забор арены (обход по контуру): основная площадь и северо-восток с крылом и бассейном выплыва. */
-const FENCE: Array<[number, number]> = [[-32, 32], [32, 32], [32, -8], [68, -8], [68, -58], [24, -58], [24, -44], [-32, -44]];
+/** Забор арены (обход по контуру): вся площадка с БК, северо-восток с крылом и бассейном выплыва. */
+const FENCE: Array<[number, number]> = [[-32, 32], [68, 32], [68, -58], [24, -58], [24, -44], [-32, -44]];
 /** Бассейн у выплыва («9» на схеме): зеркало воды. Канал из здания входит в западную сторону. */
 const POOL9 = { x0: 43.5, x1: 62.5, z0: -44.5, z1: -25.5, radius: 3.5, depth: 1.4 };
 /**
@@ -69,12 +74,12 @@ const POOL9 = { x0: 43.5, x1: 62.5, z0: -44.5, z1: -25.5, radius: 3.5, depth: 1.
  * [x0, z0, x1, z1]; точку выбираем с упором на ~30 м от игрока (арена большая).
  */
 const SPAWN_LINES: Array<[number, number, number, number]> = [
-  [-29, 29, 29, 29],        // юг
+  [-29, 29, 65, 29],        // юг, за банным комплексом
   [-29, -40, -29, 29],      // запад
-  [29, -5, 29, 29],         // восток старой площади
-  [35, -10.5, 65, -10.5],   // перед кафе
+  [30, -13, 48, -13],       // между кафе и банным комплексом
   [65.5, -55, 65.5, -46],   // восток, севернее шезлонгов
-  [65.5, -21, 65.5, -11],   // восток, южнее шезлонгов
+  [65.5, -21, 65.5, -11],   // восток, у зала аэро-гидро
+  [65.5, 0, 65.5, 27],      // восток, за банным комплексом
   [27, -55.5, 65, -55.5],   // север за детской и бассейном
   [-29, -42.9, -23, -42.9], // задворки за западным блоком
   [6, -42.9, 23, -42.9],    // задворки за мужской раздевалкой
@@ -115,6 +120,8 @@ export class Level {
   private bulbPositions: THREE.Vector3[] = [];
   private readonly surf = new Surfaces();
   private sun!: THREE.DirectionalLight;
+  private bathPools: BathResult['pools'] = [];
+  private bathFoam: BathResult['foam'] = [];
   private readonly shadowFocus = new THREE.Vector3(1e9, 0, 1e9);
 
   constructor(private lowSpec = false) {
@@ -237,6 +244,14 @@ export class Level {
     this.colliders.push(...wing.colliders);
     this.raycastTargets.push(...wing.raycastTargets);
 
+    // банный комплекс к югу: сауны, пулбар, немецкий бар, морской и аэро-гидро бассейны
+    const bath = buildBath(this.surf);
+    this.group.add(bath.shell, bath.inside);
+    this.colliders.push(...bath.colliders);
+    this.raycastTargets.push(...bath.raycastTargets);
+    this.bathPools = bath.pools;
+    this.bathFoam = bath.foam;
+
     // лестница на террасу (ступени по 0.21 — берутся шагом, без прыжка)
     const stepTops = [0.84, 0.63, 0.42, 0.21];
     for (let i = 0; i < stepTops.length; i++) {
@@ -295,6 +310,8 @@ export class Level {
     // и маленький детский рядом с ним («10»); перед главным входом бассейнов нет
     this.buildSwimPool();
     this.pool(43.5, -18.8, 7, 4.5, 0.6, 1.0);
+    // крытые бассейны банного комплекса (в т.ч. повёрнутые по осям его залов)
+    for (const b of this.bathPools) this.addPool(b.spec, b.rimW, b.rimH);
 
     // массажные «гусаки» из нержавейки на каменных площадках (как на фото):
     // вода падает из загнутых труб, у места падения — пена и бурление
@@ -321,7 +338,7 @@ export class Level {
       sunDir: SUN_POS,
       sunColor: A.sun,
       sky: { top: A.skyTop, mid: A.skyMid, horizon: A.skyHorizon },
-      jets: this.jets.foam,
+      jets: [...this.jets.foam, ...this.bathFoam],
     });
     this.group.add(this.water.mesh);
     this.raycastTargets.push(this.water.mesh);
@@ -378,6 +395,28 @@ export class Level {
     );
   }
 
+  /**
+   * Чаша по PoolSpec (в т.ч. повёрнутая): зеркало воды, каменный бортик, зона замедления.
+   * Низкий бортик перешагивают; высокий (купели) — препятствие.
+   */
+  private addPool(spec: PoolSpec, rimW: number, rimH: number): void {
+    this.poolSpecs.push(spec);
+    const rot = spec.rot ?? 0;
+    const rim = rimWithGaps(-spec.w / 2, spec.w / 2, -spec.d / 2, spec.d / 2, spec.radius, rimW, rimH);
+    rim.geometry.rotateY(-rot);
+    rim.geometry.translate(spec.x, 0, spec.z);
+    applyWorldUV(rim.geometry, new THREE.Vector3(), this.surf.scale('stone'));
+    const mesh = new THREE.Mesh(rim.geometry, this.surf.material('stone'));
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+    this.raycastTargets.push(mesh);
+    if (rimH > STEP_UP) {
+      for (const c of scanStrips(rectPoly(spec.x, spec.z, spec.w + 2 * rimW, spec.d + 2 * rimW, rot), 0, rimH, 0.25)) this.colliders.push(c);
+    }
+    this.waterZones.push({ x: spec.x, z: spec.z, w: spec.w - 0.4, d: spec.d - 0.4, rot });
+  }
+
   private pool(x: number, z: number, w: number, d: number, depth: number, radius: number): void {
     // зеркало воды — по внутренний край бортиков, углы скруглены
     const W = w - 0.5;
@@ -415,8 +454,8 @@ export class Level {
     // белые шезлонги группами по три вдоль краёв настила, ногами к воде (как на аэрофото);
     // между группами проходы — зомби и игрок не упираются в сплошную стену
     const loungers: LoungerSpot[] = [];
-    // газон перед корпусом: три ряда групп по три, проходы между группами по 4 м
-    for (const z of [1.5, 7.5, 13.5]) for (const x0 of [-11, -4, 3]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z, head: 'n' });
+    // газон между кафе и банным комплексом (как на схеме): две группы по три
+    for (const x0 of [26, 30]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: -9, head: 'n' });
     // бассейн у выплыва: ряды по трём сторонам (как на фото — вдоль дальнего края)
     for (const z0 of [-42, -37, -32]) for (let k = 0; k < 3; k++) loungers.push({ x: 65.0, z: z0 + k, head: 'e' });
     for (const x0 of [46, 51, 56]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: -47.0, head: 'n' });
@@ -435,10 +474,11 @@ export class Level {
 
     // синий шатёр на газоне: стойки, подзор, пирамидальная крыша
     const tent = gazebo(3.2, 2.3, this.surf.steel());
-    tent.position.set(24, 0, 14);
+    const [tx, tz] = [40, 24];
+    tent.position.set(tx, 0, tz);
     this.group.add(tent);
     for (const [dx, dz] of [[-1.6, -1.6], [1.6, -1.6], [-1.6, 1.6], [1.6, 1.6]]) {
-      this.colliders.push({ minX: 24 + dx - 0.06, maxX: 24 + dx + 0.06, minY: 0, maxY: 2.3, minZ: 14 + dz - 0.06, maxZ: 14 + dz + 0.06 });
+      this.colliders.push({ minX: tx + dx - 0.06, maxX: tx + dx + 0.06, minY: 0, maxY: 2.3, minZ: tz + dz - 0.06, maxZ: tz + dz + 0.06 });
     }
 
     // оранжевый зонт на южном настиле
@@ -475,14 +515,14 @@ export class Level {
     // ели по периметру внутри забора (как раньше — с коллизией ствола)
     const inside: Array<[number, number]> = [
       [-29, 5], [-29, -8], [-28.5, 28], [-18, 29], [-5, 29.5], [8, 29],
-      [20, 29.5], [29, 24], [29.5, 8], [29, -6], [-27, -25],
+      [20, 29.5], [29, 24], [29, -6], [-27, -25],
       [-29, 18], [16, 28.5],
-      // газон на месте прежних бассейнов: ели — и укрытия
-      [-15.5, 4.5], [11.5, 4], [-1, 19.5], [14, 16],
+      // у банного комплекса и во дворе за ним
+      [-19.5, 3.5], [-1, 19.5], [14, 16.2], [34, 24], [44, 20.5], [52, 27], [60, 20], [64.5, 12], [30, 28.5],
       // задворки за корпусом
       [-28.5, -37], [-17, -36.5],
       // северо-восток: у забора вокруг бассейна выплыва и перед кафе
-      [66, -13], [66, -52], [45, -55.5], [58, -55.8], [36, -10.8], [52, -10.6], [41.5, -54],
+      [66, -13], [66, -52], [45, -55.5], [58, -55.8], [36, -10.8], [49.5, -13.5], [41.5, -54],
     ];
     const spots: TreeSpot[] = inside.map(([x, z], i) => ({ x, z, kind: 'spruce', scale: 0.62 + ((i * 37) % 10) / 36 }));
     for (const [x, z] of inside) {
@@ -565,7 +605,7 @@ export class Level {
     this.followShadow(new THREE.Vector3(-10, 0, -16)); // старт игрока у лестницы
 
     // тёплые фонари на площади и настиле
-    const lampSpots: Array<[number, number]> = [[-16, -12], [16, -13], [-14, 16], [18, 4], [64.5, -24]];
+    const lampSpots: Array<[number, number]> = [[-16, -12], [16, -13], [-14, 16], [22, -8], [64.5, -24]];
     for (const [x, z] of lampSpots) {
       this.box(x, z, 0.16, 4.6, 0.16, 0x26282c);
       const bulb = new THREE.Mesh(
@@ -717,7 +757,11 @@ export class Level {
   /** Точка в воде бассейна? (для замедления) */
   isInWater(x: number, z: number): boolean {
     for (const r of this.waterZones) {
-      if (Math.abs(x - r.x) < r.w / 2 && Math.abs(z - r.z) < r.d / 2) return true;
+      const c = Math.cos(r.rot ?? 0);
+      const s = Math.sin(r.rot ?? 0);
+      const dx = x - r.x;
+      const dz = z - r.z;
+      if (Math.abs(dx * c + dz * s) < r.w / 2 && Math.abs(-dx * s + dz * c) < r.d / 2) return true;
     }
     return false;
   }
