@@ -3,7 +3,7 @@ export interface GameEvents {
   playerDamaged: (dmg: number) => void;
   waveStarted: (wave: number, count: number) => void;
   waveCleared: (wave: number) => void;
-  zombieKilled: (x: number, z: number) => void;
+  zombieKilled: (x: number, y: number, z: number) => void; // y — пол под зомби (в здании 1,05)
   shotFired: () => void;
 }
 

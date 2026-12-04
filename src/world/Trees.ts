@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { MAIN_ONLY_LAYER } from './layers';
 
 // Уральский лес вокруг терм: ели и сосны, процедурные, без скачанных моделей.
 //
@@ -14,12 +15,8 @@ export type TreeKind = 'spruce' | 'pine';
 /** far — дальний лес (за теневой камерой): без теней. */
 export interface TreeSpot { x: number; z: number; kind: TreeKind; scale: number; far?: boolean; }
 
-/**
- * Слой деревьев: его видит только основная камера, отражение в воде — нет (лес у забора
- * в бассейне почти не виден, а в проходе отражения стоил ~15 % кадра). Тени ближние
- * деревья отбрасывают: карту теней three.js строит по слоям основной камеры.
- */
-export const TREE_LAYER = 1;
+// Лес на слое MAIN_ONLY_LAYER: в отражении воды его нет (проход отражения с лесом
+// стоил ~15 % кадра), тени ближние деревья отбрасывают.
 
 const SPRUCE_H = 10;   // высота прототипа ели (экземпляры масштабируются)
 const PINE_H = 16;
@@ -91,7 +88,7 @@ export class Forest {
     });
     mesh.castShadow = !far;
     mesh.receiveShadow = !far;
-    mesh.layers.set(TREE_LAYER);
+    mesh.layers.set(MAIN_ONLY_LAYER);
     mesh.computeBoundingSphere();
     this.group.add(mesh);
   }

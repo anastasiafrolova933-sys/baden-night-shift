@@ -27,7 +27,9 @@ export class ThirdPersonCamera {
   private curShoulder = C.shoulder;
   private raycaster = new THREE.Raycaster();
 
-  constructor(readonly camera: THREE.PerspectiveCamera, private level: Level) {}
+  constructor(readonly camera: THREE.PerspectiveCamera, private level: Level) {
+    this.raycaster.layers.enableAll(); // стены интерьера — на слое «только основная камера»
+  }
 
   handleMouse(dx: number, dy: number): void {
     if (this.orbiting) this.orbit -= dx * C.sens * 1.6;

@@ -52,7 +52,8 @@ export class Zombie {
     this.buildMesh();
     if (Zombie.asset) this.attachModel(Zombie.asset);
     this.level.resolveCapsule(this.position, Z.radius, 1.7);
-    this.mesh.position.set(this.position.x, this.model ? 0 : -1.6, this.position.z);
+    this.position.y = this.level.groundHeightAt(this.position.x, this.position.z, this.position.y);
+    this.mesh.position.set(this.position.x, this.position.y + (this.model ? 0 : -1.6), this.position.z);
     this.health.onDeath(() => {
       this.state = 'dead';
       this.t = 0;
@@ -196,21 +197,22 @@ export class Zombie {
     const dx = playerPos.x - this.position.x;
     const dz = playerPos.z - this.position.z;
     const dist = Math.hypot(dx, dz);
-    const heightOk = Math.abs(playerPos.y) < Z.maxHitHeight;
+    // достаёт, если игрок примерно на его уровне (на улице, на террасе, в здании)
+    const heightOk = Math.abs(playerPos.y - this.position.y) < Z.maxHitHeight;
 
     if (this.state === 'spawn') {
       if (this.model && this.mixer) {
         // «stand up»: зомби поднимается с земли
         this.play('z_spawn', 0.05, true);
         this.mixer.update(dt);
-        this.mesh.position.set(this.position.x, 0, this.position.z);
+        this.mesh.position.set(this.position.x, this.position.y, this.position.z);
         if (this.t >= this.spawnDur - 0.15) {
           this.state = 'chase';
           this.t = 0;
         }
       } else {
         const k = Math.min(this.t / 0.9, 1);
-        this.mesh.position.set(this.position.x, -1.6 * (1 - k), this.position.z);
+        this.mesh.position.set(this.position.x, this.position.y - 1.6 * (1 - k), this.position.z);
         if (k >= 1) {
           this.state = 'chase';
           this.t = 0;
@@ -229,8 +231,8 @@ export class Zombie {
       } else {
         this.mesh.rotation.x = -Math.min(this.t / 0.5, 1) * 1.5; // падает лицом вниз
       }
-      let y = 0;
-      if (this.t > sinkStart) y = -(this.t - sinkStart) * 0.8; // уходит под землю
+      let y = this.position.y;
+      if (this.t > sinkStart) y -= (this.t - sinkStart) * 0.8; // уходит под пол
       this.mesh.position.set(this.position.x, y, this.position.z);
       if (this.t > sinkStart + 1.4) this.expired = true;
       return;
@@ -241,12 +243,17 @@ export class Zombie {
       if (playerAlive) {
         const inv = dist > 1e-3 ? 1 / dist : 0;
         _dir.set(dx * inv, 0, dz * inv);
-        // вдали идём по полю направлений (огибает здание и препятствия),
-        // с примесью прямого вектора для сглаживания сеточных углов
-        if (dist > 6) {
+        // идём по полю направлений (огибает здание, заходит в двери, поднимается по
+        // лестнице) с примесью прямого вектора для сглаживания сеточных углов; напрямую —
+        // только вплотную и на одном уровне (иначе липнут к стене между ним и игроком)
+        const otherLevel = Math.abs(playerPos.y - this.position.y) > 0.5;
+        if (dist > 2.2 || otherLevel) {
           const fd = this.flow.direction(this.position.x, this.position.z, _flowDir);
           if (fd) {
-            _dir.multiplyScalar(0.3).addScaledVector(fd, 0.7).normalize();
+            // игрок на другом уровне (терраса, здание) — только по полю: прямая тяга
+            // вдавливала зомби в угол лестничного марша
+            if (otherLevel) _dir.copy(fd);
+            else _dir.multiplyScalar(0.3).addScaledVector(fd, 0.7).normalize();
           }
         }
         // расталкивание соседей
@@ -276,18 +283,21 @@ export class Zombie {
           this.position.z = playerPos.z - (playerPos.z - this.position.z) * k;
         }
         this.level.resolveCapsule(this.position, Z.radius * this.scaleK, 1.7);
+        // высота: ступени до 0,3 м — шагом вверх, с уступа — падение (терраса, лестница, пол здания)
+        const gh = this.level.groundHeightAt(this.position.x, this.position.z, this.position.y);
+        this.position.y = gh >= this.position.y ? gh : Math.max(gh, this.position.y - 7 * dt);
 
         if (this.model && this.mixer) {
           this.play(this.speed > 2.4 ? 'z_run' : 'z_walk', 0.25);
           this.mixer.update(dt);
-          this.mesh.position.set(this.position.x, 0, this.position.z);
+          this.mesh.position.set(this.position.x, this.position.y, this.position.z);
         } else {
           // ковыляние: крен корпуса, шаркающий подскок, покачивание рук вразнобой
           this.wobble += dt * this.speed * 2.2;
           this.mesh.rotation.z = Math.sin(this.wobble) * 0.07;
           this.arms[0].rotation.x = Math.sin(this.wobble * 1.3) * 0.2 - 0.1;
           this.arms[1].rotation.x = Math.sin(this.wobble * 1.3 + 1.2) * 0.2 - 0.1;
-          this.mesh.position.set(this.position.x, Math.abs(Math.sin(this.wobble)) * 0.05, this.position.z);
+          this.mesh.position.set(this.position.x, this.position.y + Math.abs(Math.sin(this.wobble)) * 0.05, this.position.z);
         }
 
         if (dist < Z.attackRange && heightOk) {
@@ -307,7 +317,7 @@ export class Zombie {
         }
       }
       this.faceTowards(dx, dz);
-      this.mesh.position.set(this.position.x, 0, this.position.z);
+      this.mesh.position.set(this.position.x, this.position.y, this.position.z);
       return;
     }
 
@@ -334,7 +344,7 @@ export class Zombie {
         this.mesh.rotation.x = 0;
       }
     }
-    this.mesh.position.set(this.position.x, 0, this.position.z);
+    this.mesh.position.set(this.position.x, this.position.y, this.position.z);
   }
 
   private faceTowards(dx: number, dz: number): void {

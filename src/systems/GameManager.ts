@@ -86,7 +86,7 @@ export class GameManager {
     z.health.onDeath(() => {
       this.kills++;
       this.score += WV.killScore + this.wave * 2; // поздние волны ценнее
-      events.emit('zombieKilled', z.position.x, z.position.z);
+      events.emit('zombieKilled', z.position.x, z.position.y, z.position.z);
     });
     this.scene.add(z.mesh);
     this.zombies.push(z);

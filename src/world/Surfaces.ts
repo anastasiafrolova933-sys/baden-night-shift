@@ -46,6 +46,35 @@ export class Surfaces {
     return m;
   }
 
+  /** Прозрачное стекло витражей и дверей здания: почти прозрачное, блестит небом. */
+  clearGlass(): THREE.MeshStandardMaterial {
+    const cached = this.materials.get('clearGlass');
+    if (cached) return cached;
+    const m = new THREE.MeshStandardMaterial({
+      color: 0xa8c2d2,
+      transparent: true,
+      opacity: 0.2,
+      roughness: 0.04,
+      metalness: 0.1,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      envMapIntensity: 1.2,
+    });
+    this.materials.set('clearGlass', m);
+    this.addShiny(m);
+    return m;
+  }
+
+  /** Алюминиевый профиль рам и дверей — сине-серый, как на фото входа. */
+  frameMetal(): THREE.MeshStandardMaterial {
+    const cached = this.materials.get('frameMetal');
+    if (cached) return cached;
+    const m = new THREE.MeshStandardMaterial({ color: 0x3e4b5b, metalness: 0.65, roughness: 0.38 });
+    this.materials.set('frameMetal', m);
+    this.addShiny(m);
+    return m;
+  }
+
   /** Отражения неба для стали и стекла (вызывается, когда есть рендерер). */
   setEnvMap(tex: THREE.Texture): void {
     this.envMap = tex;

@@ -1,15 +1,26 @@
 import * as THREE from 'three';
-import { CONFIG } from '../core/config';
 import type { Level } from './Level';
 
-// Поиск пути «полем направлений»: сетка 0.5 м на всю арену, BFS от игрока
-// раз в ~0.3 с. Каждая клетка знает направление шага к игроку — все зомби
-// читают его за O(1) и огибают здание, руины и деревья, а не трутся о стены.
+// Поиск пути «полем направлений»: сетка 0,5 м на всю арену (вместе с задворками
+// за корпусом), BFS от игрока раз в ~0,3 с. Каждая клетка знает направление шага
+// к игроку — все зомби читают его за O(1).
+//
+// Сетка учитывает высоту: у клетки есть «пол» (верх самого высокого коллайдера под
+// ней — земля 0, ступени, терраса 1,05, пол здания 1,05). Переход между соседними
+// клетками разрешён, только если перепад ≤ шага (0,3 м) — так зомби поднимаются по
+// лестнице на террасу и заходят в здание, но не «влезают» на террасу сбоку.
+// Препятствие — коллайдер выше пола клетки больше чем на шаг и не выше головы.
 const CELL = 0.5;
-const HALF = CONFIG.arena.half;
-const N = Math.floor((HALF * 2) / CELL);
+const STEP = 0.31;   // ступень 0,21 — проходима, бортик бассейна 0,26 — тоже
+const CLEAR = 1.7;   // высота свободного пространства над полом
+const R = 0.45;      // радиус зомби с запасом
 
 export class FlowField {
+  private readonly nx: number;
+  private readonly nz: number;
+  private readonly x0: number;
+  private readonly z0: number;
+  private floor: Float32Array;
   private blocked: Uint8Array;
   private dirX: Int8Array;
   private dirZ: Int8Array;
@@ -19,26 +30,61 @@ export class FlowField {
   private lastTarget = new THREE.Vector3(1e9, 0, 1e9);
 
   constructor(level: Level) {
-    this.blocked = new Uint8Array(N * N);
-    this.dirX = new Int8Array(N * N);
-    this.dirZ = new Int8Array(N * N);
-    this.dist = new Int32Array(N * N);
-    this.queue = new Int32Array(N * N);
+    const b = level.bounds;
+    this.x0 = b.minX;
+    this.z0 = b.minZ;
+    this.nx = Math.ceil((b.maxX - b.minX) / CELL);
+    this.nz = Math.ceil((b.maxZ - b.minZ) / CELL);
+    const n = this.nx * this.nz;
+    this.floor = new Float32Array(n);
+    this.blocked = new Uint8Array(n);
+    this.dirX = new Int8Array(n);
+    this.dirZ = new Int8Array(n);
+    this.dist = new Int32Array(n);
+    this.queue = new Int32Array(n);
 
-    // растеризуем статические препятствия с запасом на радиус зомби
-    const colliders = level.walkColliders();
-    for (let iz = 0; iz < N; iz++) {
-      for (let ix = 0; ix < N; ix++) {
-        const x = -HALF + (ix + 0.5) * CELL;
-        const z = -HALF + (iz + 0.5) * CELL;
-        let b = 0;
-        for (const c of colliders) {
-          if (x > c.minX - 0.45 && x < c.maxX + 0.45 && z > c.minZ - 0.45 && z < c.maxZ + 0.45) {
-            b = 1;
+    const cols = level.allColliders();
+    // 1) пол клетки — «стопка» от земли: верх коллайдеров, на которые можно встать
+    //    (низ не выше текущего пола + шаг). Навесы — притолоки дверей, верх башни над
+    //    проёмом — не в счёт, иначе порог получал «пол» на высоте 9,5 м и путь рвался.
+    const under: Array<{ minY: number; maxY: number }> = [];
+    for (let iz = 0; iz < this.nz; iz++) {
+      const z = this.z0 + (iz + 0.5) * CELL;
+      for (let ix = 0; ix < this.nx; ix++) {
+        const x = this.x0 + (ix + 0.5) * CELL;
+        under.length = 0;
+        for (const c of cols) {
+          if (x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ) under.push(c);
+        }
+        let h = 0;
+        for (let changed = true; changed; ) {
+          changed = false;
+          for (const c of under) {
+            if (c.minY <= h + STEP && c.maxY > h) {
+              h = c.maxY;
+              changed = true;
+            }
+          }
+        }
+        this.floor[iz * this.nx + ix] = h;
+      }
+    }
+    // 2) занята, если рядом (с запасом на радиус) препятствие относительно этого пола
+    for (let iz = 0; iz < this.nz; iz++) {
+      const z = this.z0 + (iz + 0.5) * CELL;
+      for (let ix = 0; ix < this.nx; ix++) {
+        const x = this.x0 + (ix + 0.5) * CELL;
+        const i = iz * this.nx + ix;
+        const h = this.floor[i];
+        let blocked = 0;
+        for (const c of cols) {
+          if (c.maxY <= h + STEP || c.minY >= h + CLEAR) continue;
+          if (x > c.minX - R && x < c.maxX + R && z > c.minZ - R && z < c.maxZ + R) {
+            blocked = 1;
             break;
           }
         }
-        this.blocked[iz * N + ix] = b;
+        this.blocked[i] = blocked;
       }
     }
   }
@@ -51,36 +97,68 @@ export class FlowField {
     if (this.cooldown > 0 && moved && this.cooldown > 0.1) return; // не чаще 10 Гц даже при беге
     this.cooldown = 0.3;
     this.lastTarget.copy(target);
-    this.compute(target.x, target.z);
+    this.compute(target.x, target.y, target.z);
   }
 
   /** Направление шага к игроку из точки мира; null — решаем локально. */
   direction(x: number, z: number, out: THREE.Vector3): THREE.Vector3 | null {
-    const i = this.cellOf(z) * N + this.cellOf(x);
-    if (this.blocked[i] || this.dist[i] === -1) return null;
-    const dx = this.dirX[i];
-    const dz = this.dirZ[i];
-    if (dx === 0 && dz === 0) return null; // клетка игрока
-    return out.set(dx, 0, dz).normalize();
+    const cx = this.cellX(x);
+    const cz = this.cellZ(z);
+    const i = cz * this.nx + cx;
+    if (!this.blocked[i] && this.dist[i] > 0) return out.set(this.dirX[i], 0, this.dirZ[i]).normalize();
+    if (this.dist[i] === 0) return null; // клетка игрока
+    // зомби прижало к стене (клетка «занята» по радиусу) или занесло в непройденную —
+    // тянем к ближайшей соседней клетке с маршрутом, иначе он упрётся в стену насовсем
+    let best = -1;
+    let bestDist = Infinity;
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (nx < 0 || nz < 0 || nx >= this.nx || nz >= this.nz) continue;
+        const j = nz * this.nx + nx;
+        if (this.blocked[j] || this.dist[j] < 0) continue;
+        const d = this.dist[j] + Math.hypot(dx, dz) * 0.5;
+        if (d < bestDist) {
+          bestDist = d;
+          best = j;
+        }
+      }
+    }
+    if (best < 0) return null;
+    const tx = this.x0 + ((best % this.nx) + 0.5) * CELL;
+    const tz = this.z0 + (((best / this.nx) | 0) + 0.5) * CELL;
+    out.set(tx - x, 0, tz - z);
+    return out.lengthSq() > 1e-6 ? out.normalize() : null;
   }
 
-  private cellOf(v: number): number {
-    return Math.min(N - 1, Math.max(0, Math.floor((v + HALF) / CELL)));
+  private cellX(v: number): number {
+    return Math.min(this.nx - 1, Math.max(0, Math.floor((v - this.x0) / CELL)));
   }
 
-  private compute(tx: number, tz: number): void {
+  private cellZ(v: number): number {
+    return Math.min(this.nz - 1, Math.max(0, Math.floor((v - this.z0) / CELL)));
+  }
+
+  /** Клетку можно занять с высоты y: свободна и её пол примерно на этом уровне. */
+  private usable(i: number, y: number): boolean {
+    return !this.blocked[i] && Math.abs(this.floor[i] - y) <= 0.6;
+  }
+
+  private compute(tx: number, ty: number, tz: number): void {
+    const N = this.nx;
     this.dist.fill(-1);
-    let sx = this.cellOf(tx);
-    let sz = this.cellOf(tz);
-    // игрок на препятствии (ящик, лестница) — берём ближайшую свободную клетку
-    if (this.blocked[sz * N + sx]) {
+    let sx = this.cellX(tx);
+    let sz = this.cellZ(tz);
+    // игрок у стены или на препятствии — ближайшая свободная клетка его уровня
+    if (!this.usable(sz * N + sx, ty)) {
       outer: for (let r = 1; r < 10; r++) {
         for (let dz = -r; dz <= r; dz++) {
           for (let dx = -r; dx <= r; dx++) {
             const nx = sx + dx;
             const nz = sz + dz;
-            if (nx < 0 || nz < 0 || nx >= N || nz >= N) continue;
-            if (!this.blocked[nz * N + nx]) {
+            if (nx < 0 || nz < 0 || nx >= N || nz >= this.nz) continue;
+            if (this.usable(nz * N + nx, ty)) {
               sx = nx;
               sz = nz;
               break outer;
@@ -102,16 +180,23 @@ export class FlowField {
       const cur = this.queue[head++];
       const cx = cur % N;
       const cz = (cur / N) | 0;
+      const h = this.floor[cur];
       for (let dz = -1; dz <= 1; dz++) {
         for (let dx = -1; dx <= 1; dx++) {
           if (dx === 0 && dz === 0) continue;
           const nx = cx + dx;
           const nz = cz + dz;
-          if (nx < 0 || nz < 0 || nx >= N || nz >= N) continue;
+          if (nx < 0 || nz < 0 || nx >= N || nz >= this.nz) continue;
           const ni = nz * N + nx;
           if (this.dist[ni] !== -1 || this.blocked[ni]) continue;
-          // диагональ не срезает угол препятствия
-          if (dx !== 0 && dz !== 0 && (this.blocked[cz * N + nx] || this.blocked[nz * N + cx])) continue;
+          if (Math.abs(this.floor[ni] - h) > STEP) continue; // уступ — не шагнуть
+          // диагональ не срезает угол препятствия или уступа
+          if (dx !== 0 && dz !== 0) {
+            const a = cz * N + nx;
+            const b = nz * N + cx;
+            if (this.blocked[a] || this.blocked[b]) continue;
+            if (Math.abs(this.floor[a] - h) > STEP || Math.abs(this.floor[b] - h) > STEP) continue;
+          }
           this.dist[ni] = this.dist[cur] + 1;
           this.dirX[ni] = -dx; // шаг обратно — к игроку
           this.dirZ[ni] = -dz;

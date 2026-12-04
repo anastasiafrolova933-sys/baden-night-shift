@@ -10,6 +10,7 @@ import {
 } from './Props';
 import { Forest, type TreeSpot } from './Trees';
 import { createSkyMaterial, makeEnvironmentMap } from './Environment';
+import { FLOOR_Y, buildInterior } from './Interior';
 
 // Уровень «Термы Баден-Баден, Уктус» — светлый декабрьский вечер (до 03.12.2026 была тёмная ночь).
 // Геометрия по референсам: главный корпус с вывеской на севере, лестница на террасу,
@@ -72,6 +73,11 @@ interface BoxOpts {
 export class Level {
   readonly group = new THREE.Group();
   readonly raycastTargets: THREE.Object3D[] = [];
+  /** Границы арены по забору: на севере — задворки за удлинённым корпусом. */
+  readonly bounds = {
+    minX: -CONFIG.arena.half, maxX: CONFIG.arena.half,
+    minZ: -CONFIG.arena.north, maxZ: CONFIG.arena.half,
+  };
   private colliders: AABB[] = [];
   private waterZones: Rect[] = [];
   private poolSpecs: PoolSpec[] = [];
@@ -149,32 +155,56 @@ export class Level {
   }
 
   private buildPerimeter(): void {
-    const half = CONFIG.arena.half;
-    // деревянный забор: доски вертикально
+    const { minX, maxX, minZ, maxZ } = this.bounds;
+    // деревянный забор: доски вертикально; северный — за задворками корпуса
     const fence: BoxOpts = { surface: 'planks' };
-    this.box(0, -half, half * 2 + 2, 2.6, 1, 0, fence);
-    this.box(0, half, half * 2 + 2, 2.6, 1, 0, fence);
-    this.box(-half, 0, 1, 2.6, half * 2 + 2, 0, fence);
-    this.box(half, 0, 1, 2.6, half * 2 + 2, 0, fence);
+    const w = maxX - minX + 2;
+    const d = maxZ - minZ + 2;
+    const cz = (minZ + maxZ) / 2;
+    this.box(0, minZ, w, 2.6, 1, 0, fence);
+    this.box(0, maxZ, w, 2.6, 1, 0, fence);
+    this.box(minX, cz, 1, 2.6, d, 0, fence);
+    this.box(maxX, cz, 1, 2.6, d, 0, fence);
   }
 
   private buildBuilding(): void {
-    // главный корпус вдоль северной стороны: обшивка тёплой доской горизонтально
-    this.box(0, -27.5, 42, 6, 8, 0, { surface: 'cladding', rotateTex: true });
-    // тёмная кровля с выносом, на ней снег
-    this.box(0, -27.5, 44, 0.5, 10, 0x1a1c1f, { yBase: 6, collide: false });
-    this.box(0, -27.5, 43.6, 0.12, 9.6, 0, { yBase: 6.5, collide: false, shadow: false, surface: 'snow' });
-    // тёплое остекление первого этажа
-    this.box(6, -23.3, 26, 3.2, 0.25, 0, { yBase: 0.9, collide: false, glass: 'facade' });
+    // Корпус: сплошные блоки по краям (обшивка тёплой доской горизонтально) и входная
+    // группа внутри (Interior.ts) — тамбур за башней, холл, зал, коридор, гардероб.
+    // Корпус удлинён на север до z −41,8: интерьер по плану глубже прежних 8 м.
+    const clad: BoxOpts = { surface: 'cladding', rotateTex: true };
+    this.box(-16.875, -27.5, 8.25, 6, 8, 0, clad);    // западный блок: x −21…−12,75
+    this.box(-5.225, -25.25, 4.55, 6, 3.5, 0, clad);  // блок туалетов: x −7,5…−2,95 (по плану)
+    this.box(12.875, -27.5, 16.25, 6, 8, 0, clad);    // восточный блок: x 4,75…21
+    // кровля над блоками (над входной группой — в Interior), на ней снег
+    const roof = (x0: number, x1: number, z0: number, z1: number) => {
+      const cx = (x0 + x1) / 2;
+      const cz = (z0 + z1) / 2;
+      this.box(cx, cz, x1 - x0, 0.5, z1 - z0, 0x1a1c1f, { yBase: 6, collide: false });
+      this.box(cx, cz, x1 - x0 - 0.4, 0.12, z1 - z0 - 0.4, 0, { yBase: 6.5, collide: false, shadow: false, surface: 'snow' });
+    };
+    roof(-21.5, -2.95, -31.7, -23.0);
+    roof(4.75, 21.5, -31.7, -23.0);
+    // тёплое остекление первого этажа восточного блока
+    this.box(12.125, -23.3, 13.75, 3.2, 0.25, 0, { yBase: 0.9, collide: false, glass: 'facade' });
 
-    // башня входа с вывеской: светло-серые композитные панели
-    this.box(-10, -23.6, 6.5, 9.5, 1.8, 0, { surface: 'panels' });
-    this.box(-10, -23.6, 6.3, 0.12, 1.6, 0, { yBase: 9.5, collide: false, shadow: false, surface: 'snow' });
+    // башня входа с вывеской: пилоны и верх над дверным проёмом — через неё входят в тамбур
+    const panels: BoxOpts = { surface: 'panels' };
+    const doorTop = FLOOR_Y + 2.6;
+    this.box(-12.275, -23.1, 1.95, 9.5, 0.8, 0, panels);  // левый пилон
+    this.box(-7.725, -23.1, 1.95, 9.5, 0.8, 0, panels);   // правый пилон
+    this.box(-10, -23.1, 2.6, 9.5 - doorTop, 0.8, 0, { ...panels, yBase: doorTop });
+    this.box(-10, -23.1, 6.3, 0.12, 0.7, 0, { yBase: 9.5, collide: false, shadow: false, surface: 'snow' });
     this.buildSign();
 
-    // терраса перед входом + светящиеся двери
-    this.box(-10, -21.5, 10, 1.05, 2.6, 0, { surface: 'tiles', tint: 0xa9adb2 });
-    this.box(-10, -22.6, 2.6, 2.2, 0.15, 0, { yBase: 1.05, collide: false, glass: 'door' });
+    // терраса перед входом (уровень пола здания) и плитка в нише перед стеклянной стеной зала
+    this.box(-10, -21.5, 10, FLOOR_Y, 2.6, 0, { surface: 'tiles', tint: 0xa9adb2 });
+    this.box(0.9, -25.25, 7.7, 0.04, 3.5, 0, { yBase: -0.02, collide: false, shadow: false, surface: 'tiles' });
+
+    // входная группа по плану и фото: оболочка, полы, стены, мебель
+    const interior = buildInterior(this.surf);
+    this.group.add(interior.shell, interior.inside);
+    this.colliders.push(...interior.colliders);
+    this.raycastTargets.push(...interior.raycastTargets);
 
     // лестница на террасу (ступени по 0.21 — берутся шагом, без прыжка)
     const stepTops = [0.84, 0.63, 0.42, 0.21];
@@ -225,7 +255,7 @@ export class Level {
       new THREE.PlaneGeometry(5.2, 5.2),
       new THREE.MeshBasicMaterial({ map: tex })
     );
-    sign.position.set(-10, 5.6, -22.68);
+    sign.position.set(-10, 6.4, -22.68); // выше дверного проёма
     this.group.add(sign);
   }
 
@@ -363,6 +393,8 @@ export class Level {
       [-29, 5], [-29, -8], [-28.5, 28], [-18, 29], [-5, 29.5], [8, 29],
       [20, 29.5], [29, 24], [29.5, 8], [29, -6], [26, -25], [-27, -25],
       [-29, 18], [16, 28.5],
+      // задворки за удлинённым корпусом
+      [-28.5, -37], [-17, -36.5], [28.5, -38], [14, -38.5],
     ];
     const spots: TreeSpot[] = inside.map(([x, z], i) => ({ x, z, kind: 'spruce', scale: 0.62 + ((i * 37) % 10) / 36 }));
     for (const [x, z] of inside) {
@@ -377,19 +409,22 @@ export class Level {
     };
     const want = this.lowSpec ? 55 : 150;
     const pts: Array<[number, number]> = [];
+    const b = this.bounds;
+    const gap = 3.5; // от забора до первых деревьев
     for (let guard = 0; pts.length < want && guard < 8000; guard++) {
-      const out = 35.5 + 42 * Math.pow(rnd(), 1.7);   // отступ от центра по «квадрату»
-      const along = (rnd() * 2 - 1) * 78;
+      const off = 42 * Math.pow(rnd(), 1.7);          // насколько дальше забора
       const side = Math.floor(rnd() * 4);
-      const x = side === 0 ? out : side === 1 ? -out : along;
-      const z = side === 2 ? out : side === 3 ? -out : along;
-      if (Math.max(Math.abs(x), Math.abs(z)) < 35.5) continue;
+      const alongX = (rnd() * 2 - 1) * 80;
+      const alongZ = b.minZ - 48 + rnd() * (b.maxZ - b.minZ + 96);
+      const x = side === 0 ? b.maxX + gap + off : side === 1 ? b.minX - gap - off : alongX;
+      const z = side === 2 ? b.maxZ + gap + off : side === 3 ? b.minZ - gap - off : alongZ;
+      if (x > b.minX - gap && x < b.maxX + gap && z > b.minZ - gap && z < b.maxZ + gap) continue;
       if (pts.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 14)) continue;
       pts.push([x, z]);
     }
     for (const [x, z] of pts) {
       const pine = rnd() < 0.55;
-      const far = Math.max(Math.abs(x), Math.abs(z)) > 44; // дальше теневой камеры (±42) — без теней
+      const far = Math.max(Math.abs(x), Math.abs(z)) > 46; // дальше теневой камеры (±48) — без теней
       spots.push({ x, z, kind: pine ? 'pine' : 'spruce', scale: pine ? 0.8 + rnd() * 0.4 : 0.85 + rnd() * 0.55, far });
     }
     this.group.add(new Forest(spots, this.lowSpec).group);
@@ -420,10 +455,11 @@ export class Level {
     // на телефонах тени вдвое легче
     const shadowRes = this.lowSpec ? 1024 : 2048;
     sun.shadow.mapSize.set(shadowRes, shadowRes);
-    sun.shadow.camera.left = -42;
-    sun.shadow.camera.right = 42;
-    sun.shadow.camera.top = 42;
-    sun.shadow.camera.bottom = -42;
+    // ±48: вместе с удлинённым корпусом и задворками (северный забор на z −44)
+    sun.shadow.camera.left = -48;
+    sun.shadow.camera.right = 48;
+    sun.shadow.camera.top = 48;
+    sun.shadow.camera.bottom = -48;
     sun.shadow.camera.near = 5;
     sun.shadow.camera.far = 110;
     this.group.add(sun);
@@ -445,6 +481,12 @@ export class Level {
 
     // свечение воды теперь рисует сам шейдер воды (подводные фонари) — отдельные
     // точечные источники над бассейнами убраны: каждый стоил ~4 % кадра на всех поверхностях
+
+    // тёплый свет в зале входной группы — один источник (каждый стоит ~4 % кадра),
+    // остальное освещение интерьера — светящиеся светильники и полки
+    const hall = new THREE.PointLight(0xffd9b0, 30, 16, 2);
+    hall.position.set(-4.5, FLOOR_Y + 3.0, -31.0); // между залом и гардеробной стойкой
+    this.group.add(hall);
   }
 
   private buildGarlands(): void {
@@ -457,7 +499,10 @@ export class Level {
         this.bulbPositions.push(p);
       }
     };
-    addString(new THREE.Vector3(-20, 5.9, -23.4), new THREE.Vector3(20, 5.9, -23.4), 34, 0.25);
+    // холодная по фасаду — двумя кусками, над нишей со стеклянной стеной зала разрыв
+    addString(new THREE.Vector3(-20, 5.9, -23.4), new THREE.Vector3(-3.3, 5.9, -23.4), 15, 0.2);
+    addString(new THREE.Vector3(5.1, 5.9, -23.4), new THREE.Vector3(20, 5.9, -23.4), 13, 0.2);
+    const coldCount = this.bulbPositions.length;
     addString(new THREE.Vector3(-21, 5.2, -23.5), new THREE.Vector3(-16, 4.45, -12.2), 14, 0.7);
     addString(new THREE.Vector3(21, 5.2, -23.5), new THREE.Vector3(16, 4.45, -13.2), 14, 0.7);
     addString(new THREE.Vector3(-16, 4.45, -12), new THREE.Vector3(16, 4.45, -13), 30, 1.1);
@@ -466,13 +511,13 @@ export class Level {
     const warm = new THREE.MeshBasicMaterial({ color: 0xffb066 });
     const cold = new THREE.MeshBasicMaterial({ color: 0xcfe4ff });
     const inst = new THREE.InstancedMesh(geo, warm, this.bulbPositions.length);
-    const coldInst = new THREE.InstancedMesh(geo, cold, 34);
+    const coldInst = new THREE.InstancedMesh(geo, cold, coldCount);
     const m = new THREE.Matrix4();
     let warmI = 0;
     let coldI = 0;
     this.bulbPositions.forEach((p, idx) => {
       m.setPosition(p);
-      if (idx < 34) coldInst.setMatrixAt(coldI++, m);
+      if (idx < coldCount) coldInst.setMatrixAt(coldI++, m);
       else inst.setMatrixAt(warmI++, m);
     });
     inst.count = warmI;
@@ -540,14 +585,14 @@ export class Level {
         else pos.z = c.maxZ + radius;
       }
     }
-    const lim = CONFIG.arena.half - 1;
-    pos.x = Math.min(Math.max(pos.x, -lim), lim);
-    pos.z = Math.min(Math.max(pos.z, -lim), lim);
+    const b = this.bounds;
+    pos.x = Math.min(Math.max(pos.x, b.minX + 1), b.maxX - 1);
+    pos.z = Math.min(Math.max(pos.z, b.minZ + 1), b.maxZ - 1);
   }
 
-  /** Препятствия, непроходимые для наземного ходока (для поиска пути). */
-  walkColliders(): ReadonlyArray<AABB> {
-    return this.colliders.filter((c) => c.maxY > 0.35 && c.minY < 1.7);
+  /** Все коллайдеры (поиск пути сам решает, где пол, а где препятствие, по высотам). */
+  allColliders(): ReadonlyArray<AABB> {
+    return this.colliders;
   }
 
   /** Точка в воде бассейна? (для замедления) */
@@ -558,11 +603,11 @@ export class Level {
     return false;
   }
 
-  /** Точка спавна зомби: лес по периметру + проходы по бокам корпуса. */
+  /** Точка спавна зомби: лес по периметру + проходы по бокам корпуса и задворки за ним. */
   randomSpawnPoint(): THREE.Vector3 {
-    if (Math.random() < 0.14) {
+    if (Math.random() < 0.2) {
       const x = Math.random() < 0.5 ? -26 : 26;
-      return new THREE.Vector3(x, 0, -27);
+      return new THREE.Vector3(x, 0, Math.random() < 0.6 ? -27 : -41);
     }
     const r = CONFIG.waves.spawnRadius + Math.random() * 3;
     const side = Math.floor(Math.random() * 3); // юг, восток, запад

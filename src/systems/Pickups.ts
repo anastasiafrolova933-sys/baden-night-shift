@@ -9,6 +9,7 @@ interface Pickup {
   mesh: THREE.Group;
   ttl: number;
   t: number;
+  baseY: number; // пол под аптечкой (на улице 0, в здании 1,05)
 }
 
 // Аптечки: с шансом выпадают из зомби, крутятся и покачиваются,
@@ -18,12 +19,12 @@ export class Pickups {
 
   constructor(private scene: THREE.Scene, private sound: Sound) {}
 
-  maybeDrop(x: number, z: number): void {
+  maybeDrop(x: number, y: number, z: number): void {
     if (Math.random() > P.dropChance) return;
-    this.drop(x, z);
+    this.drop(x, y, z);
   }
 
-  drop(x: number, z: number): void {
+  drop(x: number, y: number, z: number): void {
     const g = new THREE.Group();
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(0.32, 0.32, 0.32),
@@ -39,9 +40,9 @@ export class Pickups {
     const c1 = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.07, 0.34), crossMat);
     const c2 = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.2, 0.34), crossMat);
     g.add(c1, c2);
-    g.position.set(x, 0.45, z);
+    g.position.set(x, y + 0.45, z);
     this.scene.add(g);
-    this.list.push({ mesh: g, ttl: P.lifetime, t: Math.random() * Math.PI * 2 });
+    this.list.push({ mesh: g, ttl: P.lifetime, t: Math.random() * Math.PI * 2, baseY: y });
   }
 
   update(dt: number, playerPos: THREE.Vector3, health: Health): void {
@@ -50,13 +51,13 @@ export class Pickups {
       p.ttl -= dt;
       p.t += dt;
       p.mesh.rotation.y += dt * 2;
-      p.mesh.position.y = 0.45 + Math.sin(p.t * 3) * 0.08;
+      p.mesh.position.y = p.baseY + 0.45 + Math.sin(p.t * 3) * 0.08;
       // мигание перед исчезновением
       if (p.ttl < 3) p.mesh.visible = Math.sin(p.ttl * 12) > -0.4;
 
       const near =
         Math.hypot(playerPos.x - p.mesh.position.x, playerPos.z - p.mesh.position.z) < 1.15 &&
-        playerPos.y < 1;
+        Math.abs(playerPos.y - p.baseY) < 1;
       if (near && health.current < health.max && !health.isDead) {
         health.heal(P.healAmount);
         this.sound.pickup();

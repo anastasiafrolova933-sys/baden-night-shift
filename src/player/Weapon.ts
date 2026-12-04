@@ -25,6 +25,7 @@ export class Weapon {
   private flash: THREE.PointLight;
 
   constructor(private effects: Effects, private level: Level, scene: THREE.Scene, private sound: Sound) {
+    this.raycaster.layers.enableAll(); // попадания и в интерьер (слой «только основная камера»)
     this.flash = new THREE.PointLight(0xffb066, 0, 9, 2);
     scene.add(this.flash);
   }

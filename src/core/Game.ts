@@ -8,7 +8,7 @@ import { Zombie } from '../enemies/Zombie';
 import { CharacterSelect } from '../ui/CharacterSelect';
 import { events } from './EventBus';
 import { ATMOSPHERE, Level } from '../world/Level';
-import { TREE_LAYER } from '../world/Trees';
+import { MAIN_ONLY_LAYER } from '../world/layers';
 import { FlowField } from '../world/FlowField';
 import { ThirdPersonCamera } from '../player/ThirdPersonCamera';
 import { PlayerController } from '../player/PlayerController';
@@ -74,7 +74,7 @@ export class Game {
     this.scene.fog = new THREE.Fog(ATMOSPHERE.fog, ATMOSPHERE.fogNear, ATMOSPHERE.fogFar);
 
     const cam = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 200);
-    cam.layers.enable(TREE_LAYER); // лес видит основная камера, отражение в воде — нет
+    cam.layers.enable(MAIN_ONLY_LAYER); // лес и интерьер видит основная камера, отражение в воде — нет
 
     this.input = new Input(this.renderer.domElement);
     this.level = new Level(this.touchMode);
@@ -97,9 +97,9 @@ export class Game {
     });
     events.on('waveStarted', () => this.sound.sting());
     // добыча и эффекты со смерти зомби; лечение за зачистку волны
-    events.on('zombieKilled', (x, z) => {
-      this.effects.poof(new THREE.Vector3(x, 1, z));
-      this.pickups.maybeDrop(x, z);
+    events.on('zombieKilled', (x, y, z) => {
+      this.effects.poof(new THREE.Vector3(x, y + 1, z));
+      this.pickups.maybeDrop(x, y, z);
     });
     events.on('waveCleared', () => this.player.health.heal(CONFIG.waves.clearHeal));
     this.player.health.onDeath(() => this.onGameOver());

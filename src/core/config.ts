@@ -65,5 +65,6 @@ export const CONFIG = {
     healAmount: 25,
     lifetime: 20,
   },
-  arena: { half: 32 },
+  // арена: x от −half до half, z от −north (задворки за корпусом) до half
+  arena: { half: 32, north: 44 },
 };
