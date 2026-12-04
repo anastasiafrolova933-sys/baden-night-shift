@@ -14,6 +14,47 @@ export interface PoolSpec {
   x: number; z: number;   // центр зеркала воды
   w: number; d: number;   // размер зеркала воды по X и Z
   depth: number;          // глубина чаши, м
+  radius: number;         // скругление углов чаши, м (как на фото — чаша без острых углов)
+}
+
+/** Прямоугольник со скруглёнными углами в плоскости XY (для Shape/Path). */
+export function roundedRectPath<T extends THREE.Path>(p: T, cx: number, cy: number, w: number, h: number, r: number): T {
+  const x0 = cx - w / 2;
+  const x1 = cx + w / 2;
+  const y0 = cy - h / 2;
+  const y1 = cy + h / 2;
+  p.moveTo(x0 + r, y0);
+  p.lineTo(x1 - r, y0);
+  p.absarc(x1 - r, y0 + r, r, -Math.PI / 2, 0, false);
+  p.lineTo(x1, y1 - r);
+  p.absarc(x1 - r, y1 - r, r, 0, Math.PI / 2, false);
+  p.lineTo(x0 + r, y1);
+  p.absarc(x0 + r, y1 - r, r, Math.PI / 2, Math.PI, false);
+  p.lineTo(x0, y0 + r);
+  p.absarc(x0 + r, y0 + r, r, Math.PI, Math.PI * 1.5, false);
+  return p;
+}
+
+/**
+ * Бортик-кольцо вокруг скруглённой чаши: камень шириной width и высотой height,
+ * со скруглённой фаской. Мировые координаты (центр чаши cx, cz).
+ */
+export function roundedRimGeometry(cx: number, cz: number, w: number, d: number, r: number, width: number, height: number): THREE.BufferGeometry {
+  // в плоскости фигуры y = −z мира: после поворота на −90° по X фигура ляжет на землю
+  const outer = roundedRectPath(new THREE.Shape(), cx, -cz, w + 2 * width, d + 2 * width, r + width);
+  outer.holes.push(roundedRectPath(new THREE.Path(), cx, -cz, w, d, r));
+  const bevel = 0.03;
+  const g = new THREE.ExtrudeGeometry(outer, {
+    depth: height - 2 * bevel,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel * 0.8,
+    bevelSegments: 2,
+    curveSegments: 14,
+  });
+  g.rotateX(-Math.PI / 2);
+  g.translate(0, bevel, 0);
+  return g;
 }
 
 export interface WaterOptions {
@@ -34,19 +75,21 @@ const MIRROR_SCALE = 0.5;
 
 const vertexShader = /* glsl */ `
   uniform mat4 textureMatrix;
-  attribute vec4 pool;
-  attribute float poolDepth;
+  attribute vec4 pool;       // центр (x, z) и половины размеров чаши
+  attribute vec2 poolShape;  // глубина, радиус скругления углов
   varying vec4 vMirrorCoord;
   varying vec3 vWorldPos;
   varying vec4 vPool;
   varying float vDepth;
+  varying float vRadius;
   #include <common>
   #include <fog_pars_vertex>
   void main() {
     vec4 worldPos = modelMatrix * vec4(position, 1.0);
     vWorldPos = worldPos.xyz;
     vPool = pool;
-    vDepth = poolDepth;
+    vDepth = poolShape.x;
+    vRadius = poolShape.y;
     vMirrorCoord = textureMatrix * vec4(position, 1.0);
     vec4 mvPosition = viewMatrix * worldPos;
     gl_Position = projectionMatrix * mvPosition;
@@ -79,6 +122,7 @@ const fragmentShader = /* glsl */ `
   varying vec3 vWorldPos;
   varying vec4 vPool;
   varying float vDepth;
+  varying float vRadius;
   #include <common>
   #include <fog_pars_fragment>
 
@@ -185,10 +229,27 @@ const fragmentShader = /* glsl */ `
     float tFloor = -vDepth / T.y;
     float tx = T.x > 0.0 ? (hi.x - o.x) / T.x : (lo.x - o.x) / min(T.x, -1e-4);
     float tz = T.z > 0.0 ? (hi.y - o.z) / T.z : (lo.y - o.z) / min(T.z, -1e-4);
-    float t = max(min(tFloor, min(tx, tz)), 0.0);
+    float tWall = min(tx, tz);
+    // скруглённые углы: если стенку «коробки» луч встретил в угловом квадрате,
+    // на самом деле он вышел через дугу — берём выход из окружности угла
+    vec2 rel = o.xz + T.xz * tWall - vPool.xy;
+    vec2 q = abs(rel) - (vPool.zw - vRadius);
+    bool onArc = false;
+    if (vRadius > 0.0 && q.x > 0.0 && q.y > 0.0) {
+      vec2 oc = o.xz - (vPool.xy + sign(rel) * (vPool.zw - vRadius));
+      vec2 dd = T.xz;
+      float a2 = dot(dd, dd);
+      float bq = dot(oc, dd);
+      float disc = bq * bq - a2 * (dot(oc, oc) - vRadius * vRadius);
+      if (a2 > 1e-6 && disc > 0.0) {
+        tWall = min(tWall, max((-bq + sqrt(disc)) / a2, 0.0));
+        onArc = true;
+      }
+    }
+    float t = max(min(tFloor, tWall), 0.0);
     vec3 hit = o + T * t;
-    bool onFloor = tFloor <= min(tx, tz);
-    vec2 tuv = onFloor ? hit.xz : (tx < tz ? hit.zy : hit.xy);
+    bool onFloor = tFloor <= tWall;
+    vec2 tuv = onFloor ? hit.xz : (onArc ? vec2(hit.x + hit.z, hit.y) : (tx < tz ? hit.zy : hit.xy));
     vec3 surf = tiles(tuv, 0.25);
 
     float blur = clamp(length(fwidth(hit.xz)) * 1.5, 0.0, 1.0);
@@ -307,16 +368,16 @@ export class PoolWater {
     this.mat.uniforms.time.value = time;
   }
 
-  /** После изменения размера окна — отражение в половину нового размера. */
-  setSize(): void {
+  /** После изменения размера окна или разрешения — отражение в половину нового размера. */
+  setSize(pixelRatio: number): void {
     if (!this.mirror) return;
-    const [w, h] = mirrorSize();
+    const [w, h] = mirrorSize(pixelRatio);
     this.mirror.getRenderTarget().setSize(w, h);
   }
 }
 
-function mirrorSize(): [number, number] {
-  const dpr = Math.min(window.devicePixelRatio, 2);
+function mirrorSize(pixelRatio = Math.min(window.devicePixelRatio, 2)): [number, number] {
+  const dpr = pixelRatio;
   return [
     Math.max(256, Math.round(window.innerWidth * dpr * MIRROR_SCALE)),
     Math.max(256, Math.round(window.innerHeight * dpr * MIRROR_SCALE)),
@@ -329,13 +390,17 @@ function mirrorSize(): [number, number] {
  */
 function buildGeometry(pools: PoolSpec[]): THREE.BufferGeometry {
   const parts = pools.map((pl) => {
-    const g = new THREE.PlaneGeometry(pl.w, pl.d, 1, 1);
-    g.translate(pl.x, -pl.z, 0);
+    // зеркало со скруглёнными углами; фигура сразу в координатах (x, −z)
+    const g = new THREE.ShapeGeometry(roundedRectPath(new THREE.Shape(), pl.x, -pl.z, pl.w, pl.d, pl.radius), 12);
     const n = g.attributes.position.count;
     const pool = new Float32Array(n * 4);
-    for (let i = 0; i < n; i++) pool.set([pl.x, pl.z, pl.w / 2, pl.d / 2], i * 4);
+    const shape = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      pool.set([pl.x, pl.z, pl.w / 2, pl.d / 2], i * 4);
+      shape.set([pl.depth, pl.radius], i * 2);
+    }
     g.setAttribute('pool', new THREE.BufferAttribute(pool, 4));
-    g.setAttribute('poolDepth', new THREE.BufferAttribute(new Float32Array(n).fill(pl.depth), 1));
+    g.setAttribute('poolShape', new THREE.BufferAttribute(shape, 2));
     return g;
   });
   const merged = mergeGeometries(parts);

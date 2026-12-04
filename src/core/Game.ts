@@ -8,6 +8,7 @@ import { Zombie } from '../enemies/Zombie';
 import { CharacterSelect } from '../ui/CharacterSelect';
 import { events } from './EventBus';
 import { ATMOSPHERE, Level } from '../world/Level';
+import { TREE_LAYER } from '../world/Trees';
 import { FlowField } from '../world/FlowField';
 import { ThirdPersonCamera } from '../player/ThirdPersonCamera';
 import { PlayerController } from '../player/PlayerController';
@@ -49,13 +50,21 @@ export class Game {
   private groanTimer = 2;
   /** Пауза по Esc, когда мышь не захвачена (input.freeMouse): выходить из захвата нечем. */
   private freePause = false;
+  /**
+   * Адаптивное разрешение: если кадров стабильно < 48/с, внутреннее разрешение
+   * снижается ступенью 0,15 (не ниже 0,6), при запасе (> 57/с три замера подряд) —
+   * возвращается. Окно 2 с; пропуски кадров (свёрнутая вкладка) замер сбрасывают.
+   */
+  private res = { max: 1, cur: 1, frames: 0, time: 0, good: 0 };
 
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.touchMode ? 1.5 : 2));
+    this.res.max = this.res.cur = Math.min(window.devicePixelRatio, this.touchMode ? 1.5 : 2);
+    this.renderer.setPixelRatio(this.res.cur);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // обычный PCF: края теней чуть жёстче мягкого, но кадр на ~8 % дешевле
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = ATMOSPHERE.exposure;
     container.appendChild(this.renderer.domElement);
@@ -65,9 +74,11 @@ export class Game {
     this.scene.fog = new THREE.Fog(ATMOSPHERE.fog, ATMOSPHERE.fogNear, ATMOSPHERE.fogFar);
 
     const cam = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 200);
+    cam.layers.enable(TREE_LAYER); // лес видит основная камера, отражение в воде — нет
 
     this.input = new Input(this.renderer.domElement);
     this.level = new Level(this.touchMode);
+    this.level.applyEnvironment(this.renderer); // блеск стали и стекла — отражение неба
     this.scene.add(this.level.group);
     this.camera = new ThirdPersonCamera(cam, this.level);
     this.player = new PlayerController(this.input, this.camera, this.level);
@@ -97,7 +108,7 @@ export class Game {
       cam.aspect = window.innerWidth / window.innerHeight;
       cam.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
-      this.level.onResize();
+      this.level.onResize(this.renderer.getPixelRatio());
     });
 
     document.getElementById('overlay')!.addEventListener('click', () => this.onOverlayClick());
@@ -219,8 +230,39 @@ export class Game {
     if (dist < 45) this.sound.groan(Math.max(0.15, 1 - dist / 45));
   }
 
+  private adaptResolution(rawDt: number): void {
+    const a = this.res;
+    if (this.debug || rawDt > 0.25) { a.frames = 0; a.time = 0; return; } // автотесты — фиксированное разрешение
+    a.frames++;
+    a.time += rawDt;
+    if (a.time < 2) return;
+    const fps = a.frames / a.time;
+    a.frames = 0;
+    a.time = 0;
+    let next = a.cur;
+    if (fps < 48 && a.cur > 0.6) {
+      next = Math.max(0.6, a.cur - 0.15);
+      a.good = 0;
+    } else if (fps > 57 && a.cur < a.max) {
+      if (++a.good >= 3) {
+        next = Math.min(a.max, a.cur + 0.15);
+        a.good = 0;
+      }
+    } else {
+      a.good = 0;
+    }
+    if (next !== a.cur) {
+      a.cur = +next.toFixed(2);
+      this.renderer.setPixelRatio(a.cur);
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.level.onResize(a.cur);
+    }
+  }
+
   private tick(): void {
-    const dt = Math.min(this.clock.getDelta(), 0.05);
+    const rawDt = this.clock.getDelta();
+    const dt = Math.min(rawDt, 0.05);
+    this.adaptResolution(rawDt);
     const playing = this.state === 'playing';
     if (playing && this.input.freeMouse && this.input.wasPressed('Escape')) this.freePause = true;
     // без захвата мыши (запрещён браузером) пауза только по Esc, иначе — пока мышь не захвачена

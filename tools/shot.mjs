@@ -47,6 +47,9 @@ function connect(wsUrl) {
     if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text);
     if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push(`${m.params.entry.text} ${m.params.entry.url ?? ''}`);
+    if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') {
+      errors.push(m.params.args.map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 300));
+    }
   };
   const ready = new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   const send = (method, params = {}) => new Promise((res) => {

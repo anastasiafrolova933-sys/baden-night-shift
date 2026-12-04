@@ -1,0 +1,413 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+// Уральский лес вокруг терм: ели и сосны, процедурные, без скачанных моделей.
+//
+// Ель — ствол и ярусы ветвей сверху вниз: каждая ветка — две скрещённые «карточки»
+// с нарисованной хвоей (вид сверху и сбоку), нижние ветки длиннее и сильнее свисают.
+// Сосна — высокий голый ствол (снизу серо-бурая кора, сверху рыжая, как у сосны
+// обыкновенной) и крона наверху: сучья с пучками длинной хвои.
+// Хвоя, кора — рисунки на canvas. Снег шейдер кладёт на верхнюю сторону веток.
+// Каждый вид — InstancedMesh: весь лес рисуется за 4 вызова.
+
+export type TreeKind = 'spruce' | 'pine';
+/** far — дальний лес (за теневой камерой): без теней. */
+export interface TreeSpot { x: number; z: number; kind: TreeKind; scale: number; far?: boolean; }
+
+/**
+ * Слой деревьев: его видит только основная камера, отражение в воде — нет (лес у забора
+ * в бассейне почти не виден, а в проходе отражения стоил ~15 % кадра). Тени ближние
+ * деревья отбрасывают: карту теней three.js строит по слоям основной камеры.
+ */
+export const TREE_LAYER = 1;
+
+const SPRUCE_H = 10;   // высота прототипа ели (экземпляры масштабируются)
+const PINE_H = 16;
+const SPRUCE_VARIANTS = 2;
+const PINE_VARIANTS = 3;
+
+function rng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+export class Forest {
+  readonly group = new THREE.Group();
+
+  constructor(spots: TreeSpot[], lowSpec: boolean) {
+    const spruces = spots.filter((s) => s.kind === 'spruce');
+    const pines = spots.filter((s) => s.kind === 'pine');
+    const needleMat = foliageMaterial(spruceNeedleTexture());
+    const clumpMat = foliageMaterial(pineClumpTexture(), 0xa9b8b0); // сосна — темнее и сизее ели
+    // кора и хвоя матовые — Ламберт вместо PBR: тот же вид, заметно дешевле на пиксель
+    const spruceBark = new THREE.MeshLambertMaterial({ map: barkTexture('spruce') });
+    const pineBark = new THREE.MeshLambertMaterial({ map: barkTexture('pine') });
+
+    // несколько вариантов каждого вида (разные ярусы/кроны), чтобы лес не повторялся;
+    // ближние и дальние — разными мешами (у дальних нет теней и отражения)
+    const trunk = spruceTrunk();
+    for (let v = 0; v < SPRUCE_VARIANTS; v++) {
+      const group = spruces.filter((_, i) => i % SPRUCE_VARIANTS === v);
+      if (!group.length) continue;
+      const cards = spruceCards(rng(5 + v * 101), lowSpec);
+      for (const far of [false, true]) {
+        const part = group.filter((s) => !!s.far === far);
+        if (!part.length) continue;
+        this.addInstances(trunk, spruceBark, part, far);
+        this.addInstances(cards, needleMat, part, far);
+      }
+    }
+    for (let v = 0; v < PINE_VARIANTS; v++) {
+      const group = pines.filter((_, i) => i % PINE_VARIANTS === v);
+      if (!group.length) continue;
+      const parts = pineParts(rng(9 + v * 131), lowSpec);
+      for (const far of [false, true]) {
+        const part = group.filter((s) => !!s.far === far);
+        if (!part.length) continue;
+        this.addInstances(parts.trunk, pineBark, part, far);
+        this.addInstances(parts.cards, clumpMat, part, far);
+      }
+    }
+  }
+
+  /** Один вид деталей для всех деревьев своего типа; поворот и наклон — от позиции (одинаковы у ствола и хвои). */
+  private addInstances(geo: THREE.BufferGeometry, mat: THREE.Material, spots: TreeSpot[], far: boolean): void {
+    const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    spots.forEach((s, i) => {
+      // поворот и лёгкий наклон — детерминированно от координат: ствол и хвоя совпадают
+      const h = Math.sin(s.x * 12.9898 + s.z * 78.233) * 43758.5453;
+      const f = h - Math.floor(h);
+      e.set((f - 0.5) * 0.06, f * Math.PI * 2, (0.5 - ((f * 7.31) % 1)) * 0.06);
+      q.setFromEuler(e);
+      const sy = s.scale * (0.92 + ((f * 3.7) % 1) * 0.16);
+      m.compose(new THREE.Vector3(s.x, 0, s.z), q, new THREE.Vector3(s.scale, sy, s.scale));
+      mesh.setMatrixAt(i, m);
+    });
+    mesh.castShadow = !far;
+    mesh.receiveShadow = !far;
+    mesh.layers.set(TREE_LAYER);
+    mesh.computeBoundingSphere();
+    this.group.add(mesh);
+  }
+}
+
+// ---------- геометрия ----------
+
+/** Карточки хвои одной геометрией. Нормали для света — «объёмные» (наружу от ствола). */
+class CardBuilder {
+  private pos: number[] = [];
+  private nor: number[] = [];
+  private uv: number[] = [];
+  private up: number[] = [];
+  private idx: number[] = [];
+
+  /**
+   * Прямоугольник: от origin вдоль axis на len, поперёк side на ±width/2.
+   * u — вдоль оси (0 у ствола), v — поперёк. center — точка ствола на этой высоте.
+   */
+  add(origin: THREE.Vector3, axis: THREE.Vector3, side: THREE.Vector3, len: number, width: number, center: THREE.Vector3): void {
+    const base = this.pos.length / 3;
+    const corners = [
+      origin.clone().addScaledVector(side, -width / 2),
+      origin.clone().addScaledVector(axis, len).addScaledVector(side, -width / 2),
+      origin.clone().addScaledVector(axis, len).addScaledVector(side, width / 2),
+      origin.clone().addScaledVector(side, width / 2),
+    ];
+    const uvs = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    const face = new THREE.Vector3().crossVectors(axis, side).normalize();
+    for (let k = 0; k < 4; k++) {
+      const p = corners[k];
+      this.pos.push(p.x, p.y, p.z);
+      const radial = new THREE.Vector3(p.x - center.x, 0, p.z - center.z);
+      if (radial.lengthSq() < 1e-6) radial.set(axis.x, 0, axis.z);
+      radial.normalize();
+      const n = radial.multiplyScalar(0.75).addScaledVector(face, 0.2 * Math.sign(face.y || 1)).add(new THREE.Vector3(0, 0.45, 0)).normalize();
+      this.nor.push(n.x, n.y, n.z);
+      this.uv.push(uvs[k][0], uvs[k][1]);
+      this.up.push(face.y);
+    }
+    this.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+
+  build(): THREE.BufferGeometry {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
+    g.setAttribute('snowUp', new THREE.Float32BufferAttribute(this.up, 1));
+    g.setIndex(this.idx);
+    g.computeBoundingSphere();
+    return g;
+  }
+}
+
+function spruceTrunk(): THREE.BufferGeometry {
+  const g = new THREE.CylinderGeometry(0.05, 0.24, SPRUCE_H, 8, 1, true);
+  g.translate(0, SPRUCE_H / 2, 0);
+  return g;
+}
+
+/** Ярусы ветвей ели: от 0,7 м до макушки, нижние длиннее и свисают сильнее. */
+function spruceCards(r: () => number, lowSpec: boolean): THREE.BufferGeometry {
+  const b = new CardBuilder();
+  const y0 = 0.7;
+  const step = lowSpec ? 0.46 : 0.36;
+  const up = new THREE.Vector3(0, 1, 0);
+  for (let y = y0; y < SPRUCE_H - 0.35; y += step * (0.85 + r() * 0.3)) {
+    const t = (y - y0) / (SPRUCE_H - y0);
+    const baseLen = 0.32 + 2.5 * Math.pow(1 - t, 1.05);
+    const n = 5 + Math.floor(r() * 3);
+    const off = r() * Math.PI * 2;
+    const center = new THREE.Vector3(0, y, 0);
+    for (let j = 0; j < n; j++) {
+      const az = off + (j * Math.PI * 2) / n + (r() - 0.5) * 0.5;
+      const droop = -(0.12 + 0.5 * (1 - t)) + (r() - 0.5) * 0.16;
+      const len = baseLen * (0.85 + r() * 0.3);
+      const axis = new THREE.Vector3(Math.cos(droop) * Math.cos(az), Math.sin(droop), Math.cos(droop) * Math.sin(az));
+      const flat = new THREE.Vector3(-Math.sin(az), 0, Math.cos(az));        // поперёк, горизонтально
+      const vert = new THREE.Vector3().crossVectors(flat, axis).normalize();  // поперёк, «вверх»
+      const origin = center.clone().addScaledVector(axis, 0.06);
+      b.add(origin, axis, flat, len, Math.max(0.28, len * 0.55), center);     // вид сверху
+      b.add(origin, axis, vert, len * 0.92, Math.max(0.22, len * 0.38), center); // вид сбоку
+    }
+  }
+  // макушка: две скрещённые карточки вверх
+  const top = new THREE.Vector3(0, SPRUCE_H - 0.9, 0);
+  b.add(top, up, new THREE.Vector3(1, 0, 0), 1.05, 0.5, top);
+  b.add(top, up, new THREE.Vector3(0, 0, 1), 1.05, 0.5, top);
+  return b.build();
+}
+
+/** Сосна: ствол с сучьями (одна геометрия коры) и пучки хвои по сучьям — плотная неровная крона. */
+function pineParts(r: () => number, lowSpec: boolean): { trunk: THREE.BufferGeometry; cards: THREE.BufferGeometry } {
+  const barkParts: THREE.BufferGeometry[] = [];
+  const trunk = new THREE.CylinderGeometry(0.12, 0.34, PINE_H - 0.4, 9, 1, true);
+  trunk.translate(0, (PINE_H - 0.4) / 2, 0);
+  barkParts.push(trunk);
+
+  const b = new CardBuilder();
+  const clump = (c: THREE.Vector3, size: number) => {
+    const turn = r() * Math.PI;
+    for (let k = 0; k < 3; k++) {
+      const a = turn + (k * Math.PI) / 3;
+      const side = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
+      const origin = c.clone().addScaledVector(new THREE.Vector3(0, 1, 0), -size / 2);
+      b.add(origin, new THREE.Vector3(0, 1, 0), side, size, size, new THREE.Vector3(0, c.y, 0));
+    }
+    const flatOrigin = c.clone().add(new THREE.Vector3(-size * 0.55, 0.05, 0));
+    b.add(flatOrigin, new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1), size * 1.1, size * 1.1, new THREE.Vector3(0, c.y, 0));
+  };
+
+  const branches = lowSpec ? 8 : 10 + Math.floor(r() * 4);
+  const stops = lowSpec ? [0.55, 0.95] : [0.4, 0.7, 0.95];
+  for (let i = 0; i < branches; i++) {
+    const hy = 9.6 + (i / branches) * 5.4 + (r() - 0.5) * 0.4;
+    const az = i * 2.39996 + (r() - 0.5) * 0.6; // «золотой угол» — сучья равномерно по кругу
+    const el = 0.3 + r() * 0.55;
+    const len = (2.5 - (hy - 9.6) * 0.3) * (0.75 + r() * 0.4);
+    const dir = new THREE.Vector3(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az));
+    const start = new THREE.Vector3(0, hy, 0);
+    const end = start.clone().addScaledVector(dir, len);
+    // сук: конус от ствола к пучку; кора — рыжая (верх текстуры)
+    const limb = new THREE.CylinderGeometry(0.03, 0.07, len, 5, 1, true);
+    limb.translate(0, len / 2, 0);
+    limb.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir));
+    limb.translate(start.x, start.y, start.z);
+    const uv = limb.attributes.uv;
+    for (let k = 0; k < uv.count; k++) uv.setY(k, 0.88 + uv.getY(k) * 0.1);
+    barkParts.push(limb);
+    for (const f of stops) clump(start.clone().addScaledVector(dir, len * f), 1.35 + r() * 0.6);
+  }
+  // шапка кроны: пучки вокруг верхушки
+  for (let k = 0; k < 4; k++) {
+    const a = (k * Math.PI) / 2 + r();
+    clump(new THREE.Vector3(Math.cos(a) * 0.7, PINE_H - 0.9 + r() * 0.6, Math.sin(a) * 0.7), 1.7);
+  }
+  clump(new THREE.Vector3(0, PINE_H - 0.1, 0), 1.5);
+  return { trunk: mergeGeometries(barkParts)!, cards: b.build() };
+}
+
+// ---------- материалы ----------
+
+/**
+ * Хвоя: вырез по альфе, двусторонняя. alphaToCoverage НЕ включаем: с ним прозрачные
+ * края карточек не отбрасываются и считают полный свет — кадр дорожал вдвое.
+ * В шейдер добавлено: (1) свет не «переворачивается» на обратной стороне карточки —
+ * крона освещена объёмно; (2) снег на верхней стороне веток, пятнами.
+ */
+function foliageMaterial(map: THREE.Texture, tint = 0xffffff): THREE.MeshLambertMaterial {
+  const m = new THREE.MeshLambertMaterial({
+    map,
+    color: tint,
+    alphaTest: 0.4,
+    side: THREE.DoubleSide,
+  });
+  m.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float snowUp;\nvarying float vSnowUp;\nvarying vec3 vTreePos;')
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        vSnowUp = snowUp;
+        #ifdef USE_INSTANCING
+          vTreePos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+        #else
+          vTreePos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        #endif`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying float vSnowUp;
+        varying vec3 vTreePos;
+        float tH(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+        float tN(vec2 p) {
+          vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(mix(tH(i), tH(i + vec2(1.0, 0.0)), u.x), mix(tH(i + vec2(0.0, 1.0)), tH(i + vec2(1.0, 1.0)), u.x), u.y);
+        }`)
+      .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+        #ifdef DOUBLE_SIDED
+          normal *= faceDirection; // обе стороны карточки светятся одинаково
+        #endif
+        float snowSide = faceDirection * vSnowUp;
+        float patchy = tN(vTreePos.xz * 2.1 + vTreePos.y * 0.8) * 0.55 + tN(vMapUv * vec2(9.0, 5.0)) * 0.45;
+        float snow = smoothstep(0.3, 0.75, snowSide) * smoothstep(0.38, 0.62, patchy);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.9, 0.96), snow);`);
+  };
+  return m;
+}
+
+function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  return [c, c.getContext('2d')!];
+}
+
+function toTexture(c: HTMLCanvasElement, srgb = true): THREE.CanvasTexture {
+  const t = new THREE.CanvasTexture(c);
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+/** Еловая лапа сверху: стебель слева направо, боковые веточки вперёд, густая короткая хвоя. */
+function spruceNeedleTexture(): THREE.CanvasTexture {
+  const W = 256;
+  const H = 128;
+  const [c, g] = canvas(W, H);
+  const r = rng(11);
+  const greens = ['#1a3022', '#1f3828', '#24412d', '#2a4933', '#30523a'];
+  const tips = ['#3e6847', '#47744f'];
+  g.lineCap = 'round';
+  const needle = (x: number, y: number, a: number, len: number, col: string) => {
+    g.strokeStyle = col;
+    g.lineWidth = 1.7;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len);
+    g.stroke();
+  };
+  const twig = (x0: number, y0: number, ang: number, len: number, density: number) => {
+    g.strokeStyle = '#4a3828';
+    g.lineWidth = 1.6;
+    g.beginPath();
+    g.moveTo(x0, y0);
+    g.lineTo(x0 + Math.cos(ang) * len, y0 + Math.sin(ang) * len);
+    g.stroke();
+    const steps = Math.max(2, Math.floor(len / 2.1));
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const x = x0 + Math.cos(ang) * len * t;
+      const y = y0 + Math.sin(ang) * len * t;
+      for (let k = 0; k < density; k++) {
+        const s = k % 2 ? 1 : -1;
+        const a = ang + s * (0.75 + r() * 0.7);
+        const col = t > 0.82 && r() < 0.6 ? tips[Math.floor(r() * tips.length)] : greens[Math.floor(r() * greens.length)];
+        needle(x, y, a, 4.5 + r() * 4, col);
+      }
+    }
+  };
+  const cy = H / 2;
+  for (let x = 12; x < W - 18; x += 10 + r() * 6) {
+    const u = x / W;
+    const maxHalf = (H / 2 - 7) * Math.pow(Math.sin(Math.PI * Math.min(1, 0.12 + u * 0.95)), 0.7);
+    for (const side of [-1, 1]) {
+      const ang = side * (0.65 + r() * 0.25);
+      const len = (maxHalf / Math.sin(Math.abs(ang))) * (0.6 + r() * 0.4);
+      twig(x, cy + (r() - 0.5) * 2, ang, len, 2);
+    }
+  }
+  twig(2, cy, -0.01, W - 10, 3);
+  return toTexture(c);
+}
+
+/** Пучок сосновой хвои: длинные изогнутые иглы веером от центра, сизо-зелёные. */
+function pineClumpTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const [c, g] = canvas(S, S);
+  const r = rng(23);
+  const greens = ['#26412f', '#2c4a37', '#34553f', '#3b5e47', '#21392a'];
+  g.lineCap = 'round';
+  for (let i = 0; i < 470; i++) {
+    const a = r() * Math.PI * 2;
+    const len = 18 + r() * 40;
+    const bend = (r() - 0.5) * 0.5;
+    const ox = S / 2 + Math.cos(a) * 3;
+    const oy = S / 2 + Math.sin(a) * 3;
+    g.strokeStyle = greens[Math.floor(r() * greens.length)];
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(ox, oy);
+    g.quadraticCurveTo(
+      S / 2 + Math.cos(a + bend) * len * 0.6, S / 2 + Math.sin(a + bend) * len * 0.6,
+      S / 2 + Math.cos(a + bend * 1.6) * len, S / 2 + Math.sin(a + bend * 1.6) * len,
+    );
+    g.stroke();
+  }
+  g.fillStyle = '#5a3d27';
+  g.beginPath();
+  g.arc(S / 2, S / 2, 3, 0, Math.PI * 2);
+  g.fill();
+  return toTexture(c);
+}
+
+/** Кора: ель — серо-бурая с продольными трещинами; сосна — снизу толстые пластины, выше рыжая. */
+function barkTexture(kind: TreeKind): THREE.CanvasTexture {
+  const W = 64;
+  const H = kind === 'pine' ? 512 : 256;
+  const [c, g] = canvas(W, H);
+  const r = rng(kind === 'pine' ? 31 : 37);
+  if (kind === 'spruce') {
+    g.fillStyle = '#3b322b';
+    g.fillRect(0, 0, W, H);
+    for (let i = 0; i < 420; i++) {
+      g.fillStyle = r() < 0.5 ? '#29221d' : '#4b4138';
+      g.fillRect(r() * W, r() * H, 1 + r() * 2, 6 + r() * 30);
+    }
+  } else {
+    // верх канваса = верх ствола (flipY): рыжая кора, ниже переход в серо-бурую
+    const grad = g.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#c27542');
+    grad.addColorStop(0.4, '#b4683b');
+    grad.addColorStop(0.55, '#6e4a35');
+    grad.addColorStop(0.7, '#4c3c31');
+    grad.addColorStop(1, '#3f332b');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, W, H);
+    for (let i = 0; i < 500; i++) {
+      const y = r() * H;
+      const upper = y < H * 0.5;
+      g.fillStyle = upper ? (r() < 0.5 ? '#d9935e' : '#8f4f2b') : (r() < 0.6 ? '#251c17' : '#5b4a3d');
+      if (upper) g.fillRect(r() * W, y, 3 + r() * 7, 2 + r() * 4);  // чешуйки
+      else g.fillRect(r() * W, y, 1 + r() * 2, 8 + r() * 26);      // глубокие трещины
+    }
+  }
+  const t = toTexture(c);
+  t.wrapS = THREE.RepeatWrapping;
+  t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(2, kind === 'spruce' ? 4 : 1);
+  return t;
+}

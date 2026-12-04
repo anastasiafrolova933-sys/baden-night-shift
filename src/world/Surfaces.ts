@@ -32,6 +32,36 @@ export class Surfaces {
   private readonly loader = new THREE.TextureLoader();
   private readonly textures = new Map<string, THREE.Texture>();
   private readonly materials = new Map<string, THREE.MeshStandardMaterial>();
+  /** Блестящие материалы (сталь, стекло): им нужна карта окружения, иначе металл чёрный. */
+  private readonly shiny: THREE.MeshStandardMaterial[] = [];
+  private envMap: THREE.Texture | null = null;
+
+  /** Нержавейка массажных труб и поручней. */
+  steel(): THREE.MeshStandardMaterial {
+    const cached = this.materials.get('steel');
+    if (cached) return cached;
+    const m = new THREE.MeshStandardMaterial({ color: 0xd9dee3, metalness: 1, roughness: 0.22 });
+    this.materials.set('steel', m);
+    this.addShiny(m);
+    return m;
+  }
+
+  /** Отражения неба для стали и стекла (вызывается, когда есть рендерер). */
+  setEnvMap(tex: THREE.Texture): void {
+    this.envMap = tex;
+    for (const m of this.shiny) {
+      m.envMap = tex;
+      m.needsUpdate = true;
+    }
+  }
+
+  private addShiny(m: THREE.MeshStandardMaterial): void {
+    this.shiny.push(m);
+    if (this.envMap) {
+      m.envMap = this.envMap;
+      m.needsUpdate = true;
+    }
+  }
 
   scale(kind: SurfaceKind): number {
     return DEFS[kind].scale;
@@ -89,8 +119,10 @@ export class Surfaces {
       emissiveIntensity: kind === 'door' ? 1.15 : 0.95,
       roughness: 0.12,
       metalness: 0,
+      envMapIntensity: 0.6,
     });
     this.materials.set(key, m);
+    this.addShiny(m);
     return m;
   }
 

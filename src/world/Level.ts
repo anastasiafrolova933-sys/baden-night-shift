@@ -1,8 +1,15 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CONFIG } from '../core/config';
-import { PoolWater, type PoolSpec } from './Water';
+import { PoolWater, roundedRimGeometry, type PoolSpec } from './Water';
 import { Steam } from './Steam';
 import { Surfaces, applyWorldUV, type GlassKind, type SurfaceKind } from './Surfaces';
+import {
+  buildJets, buildLoungers, gazebo, geodesicDome, handrail,
+  type JetStationSpec, type JetsResult, type LoungerSpot,
+} from './Props';
+import { Forest, type TreeSpot } from './Trees';
+import { createSkyMaterial, makeEnvironmentMap } from './Environment';
 
 // Уровень «Термы Баден-Баден, Уктус» — светлый декабрьский вечер (до 03.12.2026 была тёмная ночь).
 // Геометрия по референсам: главный корпус с вывеской на севере, лестница на террасу,
@@ -70,6 +77,7 @@ export class Level {
   private poolSpecs: PoolSpec[] = [];
   private water: PoolWater | null = null;
   private steam: Steam | null = null;
+  private jets: JetsResult | null = null;
   private bulbPositions: THREE.Vector3[] = [];
   private readonly surf = new Surfaces();
 
@@ -126,8 +134,8 @@ export class Level {
   // ---------- зоны ----------
 
   private buildGround(): void {
-    // декабрь: по всей территории снег, поверх — мощение и настилы
-    const groundGeo = new THREE.PlaneGeometry(70, 70).rotateX(-Math.PI / 2);
+    // декабрь: снег по территории и в лесу за забором (край тонет в дымке), поверх — мощение и настилы
+    const groundGeo = new THREE.PlaneGeometry(320, 320).rotateX(-Math.PI / 2);
     applyWorldUV(groundGeo, new THREE.Vector3(), this.surf.scale('snow'));
     const ground = new THREE.Mesh(groundGeo, this.surf.material('snow'));
     ground.receiveShadow = true;
@@ -173,6 +181,23 @@ export class Level {
     for (let i = 0; i < stepTops.length; i++) {
       this.box(-10, -19.9 + i * 0.55, 7, stepTops[i], 0.55, 0, { surface: 'tiles', tint: 0x8c9096 });
     }
+
+    // поручни из нержавейки по краям лестницы (как на фото входа)
+    const rails: THREE.BufferGeometry[] = [];
+    for (const xr of [-13.3, -6.7]) {
+      const p = [
+        new THREE.Vector3(xr, 1.95, -21.6),
+        new THREE.Vector3(xr, 1.95, -20.2),
+        new THREE.Vector3(xr, 1.11, -18.25),
+        new THREE.Vector3(xr, 0.9, -17.6),
+      ];
+      const mid = new THREE.Vector3(xr, 1.58, -19.35);
+      rails.push(handrail(p, [[p[0], 1.05], [p[1], 1.05], [mid, 0.63], [p[3], 0]]));
+    }
+    const railMesh = new THREE.Mesh(mergeGeometries(rails)!, this.surf.steel());
+    railMesh.castShadow = true;
+    this.group.add(railMesh);
+    this.raycastTargets.push(railMesh);
   }
 
   private buildSign(): void {
@@ -205,11 +230,23 @@ export class Level {
   }
 
   private buildPools(): void {
-    this.pool(-2, 6, 19, 13, 1.4);      // большой бассейн
-    this.pool(11.5, 14.5, 7, 5, 0.6);   // детский
-    // «массажные пушки» из нержавейки в большом бассейне
-    this.box(1.5, 6, 2.6, 0.9, 0.7, 0x9aa2a8, { metal: 0.8, rough: 0.35 });
-    this.box(-6, 3, 0.7, 0.9, 2.6, 0x9aa2a8, { metal: 0.8, rough: 0.35 });
+    this.pool(-2, 6, 19, 13, 1.4, 2.6);      // большой бассейн
+    this.pool(11.5, 14.5, 7, 5, 0.6, 1.2);   // детский
+
+    // массажные «гусаки» из нержавейки на каменных площадках (как на фото):
+    // вода падает из загнутых труб, у места падения — пена и бурление
+    const stations: JetStationSpec[] = [
+      { x: 1.5, z: 6, along: 'x', out: 1, count: 4, spacing: 0.8, topY: 0.42 },
+      { x: -6, z: 3, along: 'z', out: 1, count: 4, spacing: 0.8, topY: 0.42 },
+    ];
+    for (const s of stations) {
+      const len = (s.count - 1) * s.spacing + 0.9;
+      const [w, d] = s.along === 'x' ? [len, 0.7] : [0.7, len];
+      this.box(s.x, s.z, w, 0.62, d, 0, { yBase: -0.2, surface: 'stone' });
+    }
+    this.jets = buildJets(stations, this.surf.steel(), WATER_Y);
+    this.group.add(this.jets.pipes, this.jets.streams, this.jets.splashes);
+    this.raycastTargets.push(this.jets.pipes);
 
     // вода — один меш на оба бассейна (отражение считается одним проходом)
     const A = ATMOSPHERE;
@@ -220,7 +257,7 @@ export class Level {
       sunDir: SUN_POS,
       sunColor: A.sun,
       sky: { top: A.skyTop, mid: A.skyMid, horizon: A.skyHorizon },
-      jets: [{ x: 1.5, z: 6, r: 2 }, { x: -6, z: 3, r: 2 }],
+      jets: this.jets.foam,
     });
     this.group.add(this.water.mesh);
     this.raycastTargets.push(this.water.mesh);
@@ -230,17 +267,33 @@ export class Level {
     this.group.add(this.steam.mesh);
   }
 
-  private pool(x: number, z: number, w: number, d: number, depth: number): void {
-    // зеркало воды — по внутренний край бортиков
-    this.poolSpecs.push({ x, z, w: w - 0.5, d: d - 0.5, depth });
+  private pool(x: number, z: number, w: number, d: number, depth: number, radius: number): void {
+    // зеркало воды — по внутренний край бортиков, углы скруглены
+    const W = w - 0.5;
+    const D = d - 0.5;
+    this.poolSpecs.push({ x, z, w: W, d: D, depth, radius });
 
-    // бортики из светлого камня (0.26 — перешагиваются)
+    // бортик-кольцо из светлого камня с фаской (0.26 — перешагивается)
     const t = 0.5;
-    const rim: BoxOpts = { surface: 'stone' };
-    this.box(x, z - d / 2, w + t, 0.26, t, 0, rim);
-    this.box(x, z + d / 2, w + t, 0.26, t, 0, rim);
-    this.box(x - w / 2, z, t, 0.26, d + t, 0, rim);
-    this.box(x + w / 2, z, t, 0.26, d + t, 0, rim);
+    const h = 0.26;
+    const rimGeo = roundedRimGeometry(x, z, W, D, radius, t, h);
+    applyWorldUV(rimGeo, new THREE.Vector3(), this.surf.scale('stone'));
+    const rim = new THREE.Mesh(rimGeo, this.surf.material('stone'));
+    rim.castShadow = true;
+    rim.receiveShadow = true;
+    this.group.add(rim);
+    this.raycastTargets.push(rim);
+    // коллизии — прямые участки бортика; на скруглённых углах просто проходят
+    const x0 = x - W / 2 + radius;
+    const x1 = x + W / 2 - radius;
+    const z0 = z - D / 2 + radius;
+    const z1 = z + D / 2 - radius;
+    this.colliders.push(
+      { minX: x0, maxX: x1, minY: 0, maxY: h, minZ: z - D / 2 - t, maxZ: z - D / 2 },
+      { minX: x0, maxX: x1, minY: 0, maxY: h, minZ: z + D / 2, maxZ: z + D / 2 + t },
+      { minX: x - W / 2 - t, maxX: x - W / 2, minY: 0, maxY: h, minZ: z0, maxZ: z1 },
+      { minX: x + W / 2, maxX: x + W / 2 + t, minY: 0, maxY: h, minZ: z0, maxZ: z1 },
+    );
     // обход вокруг чаши — серые плиты по 2 м (на фото — камень у воды, дальше настил)
     this.box(x, z, w + 4, 0.03, d + 4, 0, { collide: false, shadow: false, surface: 'tiles' });
 
@@ -248,29 +301,31 @@ export class Level {
   }
 
   private buildFurniture(): void {
-    // ряды белых шезлонгов вдоль восточного края (как на аэрофото)
-    for (let i = 0; i < 7; i++) {
-      this.box(19.5 + (i % 2) * 2.2, -3 + i * 2.3, 1.7, 0.45, 0.62, 0xe8e6e0, { rough: 0.7 });
-    }
-    for (let i = 0; i < 3; i++) {
-      this.box(-16.5, 2 + i * 2.4, 1.7, 0.45, 0.62, 0xe8e6e0, { rough: 0.7 });
-    }
+    // белые шезлонги группами по три вдоль краёв настила, ногами к воде (как на аэрофото);
+    // между группами проходы — зомби и игрок не упираются в сплошную стену
+    const loungers: LoungerSpot[] = [];
+    for (const z0 of [-4, 0.5, 5, 9.5]) for (let k = 0; k < 3; k++) loungers.push({ x: 18.9, z: z0 + k, head: 'e' });
+    for (const z0 of [0, 5]) for (let k = 0; k < 3; k++) loungers.push({ x: -14.9, z: z0 + k, head: 'w' });
+    for (const x0 of [-9, -3]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: 19.4, head: 's' });
+    const lo = buildLoungers(loungers);
+    this.group.add(lo.mesh);
+    this.raycastTargets.push(lo.mesh);
+    this.colliders.push(...lo.colliders);
 
-    // белый купол-глэмпинг
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(3, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2),
-      new THREE.MeshStandardMaterial({ color: 0xd8d5cf, roughness: 0.9 })
-    );
+    // геодезический купол-глэмпинг (треугольные панели, снег на пологих)
+    const dome = geodesicDome(3);
     dome.position.set(-23, 0, -14);
-    dome.castShadow = true;
-    dome.receiveShadow = true;
     this.group.add(dome);
     this.raycastTargets.push(dome);
     this.colliders.push({ minX: -25.6, maxX: -20.4, minY: 0, maxY: 3, minZ: -16.6, maxZ: -11.4 });
 
-    // синий шатёр у детского бассейна
-    this.box(24, 14, 3.2, 0.18, 3.2, 0x2456a8, { yBase: 2.2, collide: false });
-    this.box(24, 14, 0.16, 2.2, 0.16, 0x3a3f45);
+    // синий шатёр у детского бассейна: стойки, подзор, пирамидальная крыша
+    const tent = gazebo(3.2, 2.3, this.surf.steel());
+    tent.position.set(24, 0, 14);
+    this.group.add(tent);
+    for (const [dx, dz] of [[-1.6, -1.6], [1.6, -1.6], [-1.6, 1.6], [1.6, 1.6]]) {
+      this.colliders.push({ minX: 24 + dx - 0.06, maxX: 24 + dx + 0.06, minY: 0, maxY: 2.3, minZ: 14 + dz - 0.06, maxZ: 14 + dz + 0.06 });
+    }
 
     // оранжевый зонт на южном настиле
     const umbrella = new THREE.Mesh(
@@ -303,43 +358,41 @@ export class Level {
   }
 
   private buildTrees(): void {
-    // уральские сосны по периметру
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3a2d22, roughness: 0.95 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x14251c, roughness: 0.95 });
-    const trunkGeo = new THREE.CylinderGeometry(0.22, 0.3, 2.4, 7);
-    const leafGeos = [
-      new THREE.ConeGeometry(1.9, 2.6, 8),
-      new THREE.ConeGeometry(1.5, 2.4, 8),
-      new THREE.ConeGeometry(1.0, 2.0, 8),
-    ];
-    const spots: Array<[number, number]> = [
+    // ели по периметру внутри забора (как раньше — с коллизией ствола)
+    const inside: Array<[number, number]> = [
       [-29, 5], [-29, -8], [-28.5, 28], [-18, 29], [-5, 29.5], [8, 29],
       [20, 29.5], [29, 24], [29.5, 8], [29, -6], [26, -25], [-27, -25],
       [-29, 18], [16, 28.5],
     ];
-    for (const [x, z] of spots) {
-      const tree = new THREE.Group();
-      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-      trunk.position.y = 1.2;
-      trunk.castShadow = true;
-      tree.add(trunk);
-      let y = 2.6;
-      for (const g of leafGeos) {
-        const cone = new THREE.Mesh(g, leafMat);
-        cone.position.y = y + (g.parameters as { height: number }).height / 2 - 0.5;
-        cone.castShadow = true;
-        tree.add(cone);
-        y += (g.parameters as { height: number }).height * 0.55;
-      }
-      tree.position.set(x, 0, z);
-      const s = 0.85 + Math.random() * 0.5;
-      tree.scale.setScalar(s);
-      this.group.add(tree);
-      this.colliders.push({
-        minX: x - 0.35, maxX: x + 0.35, minY: 0, maxY: 2.4,
-        minZ: z - 0.35, maxZ: z + 0.35,
-      });
+    const spots: TreeSpot[] = inside.map(([x, z], i) => ({ x, z, kind: 'spruce', scale: 0.62 + ((i * 37) % 10) / 36 }));
+    for (const [x, z] of inside) {
+      this.colliders.push({ minX: x - 0.35, maxX: x + 0.35, minY: 0, maxY: 2.4, minZ: z - 0.35, maxZ: z + 0.35 });
     }
+
+    // лес за забором: гуще у забора, реже вдали; сосны выше елей. Дальние тонут в дымке
+    let s = 0x5eed1234;
+    const rnd = () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    const want = this.lowSpec ? 55 : 150;
+    const pts: Array<[number, number]> = [];
+    for (let guard = 0; pts.length < want && guard < 8000; guard++) {
+      const out = 35.5 + 42 * Math.pow(rnd(), 1.7);   // отступ от центра по «квадрату»
+      const along = (rnd() * 2 - 1) * 78;
+      const side = Math.floor(rnd() * 4);
+      const x = side === 0 ? out : side === 1 ? -out : along;
+      const z = side === 2 ? out : side === 3 ? -out : along;
+      if (Math.max(Math.abs(x), Math.abs(z)) < 35.5) continue;
+      if (pts.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 14)) continue;
+      pts.push([x, z]);
+    }
+    for (const [x, z] of pts) {
+      const pine = rnd() < 0.55;
+      const far = Math.max(Math.abs(x), Math.abs(z)) > 44; // дальше теневой камеры (±42) — без теней
+      spots.push({ x, z, kind: pine ? 'pine' : 'spruce', scale: pine ? 0.8 + rnd() * 0.4 : 0.85 + rnd() * 0.55, far });
+    }
+    this.group.add(new Forest(spots, this.lowSpec).group);
   }
 
   /**
@@ -350,35 +403,7 @@ export class Level {
   private buildSky(): void {
     const sky = new THREE.Mesh(
       new THREE.SphereGeometry(120, 32, 16),
-      new THREE.ShaderMaterial({
-        side: THREE.BackSide,
-        depthWrite: false,
-        fog: false,
-        uniforms: {
-          top: { value: new THREE.Color(ATMOSPHERE.skyTop) },
-          mid: { value: new THREE.Color(ATMOSPHERE.skyMid) },
-          horizon: { value: new THREE.Color(ATMOSPHERE.skyHorizon) },
-        },
-        vertexShader: /* glsl */ `
-          varying vec3 vDir;
-          void main() {
-            vec4 wp = modelMatrix * vec4(position, 1.0);
-            vDir = wp.xyz - cameraPosition;
-            gl_Position = projectionMatrix * viewMatrix * wp;
-          }`,
-        fragmentShader: /* glsl */ `
-          uniform vec3 top;
-          uniform vec3 mid;
-          uniform vec3 horizon;
-          varying vec3 vDir;
-          void main() {
-            float h = normalize(vDir).y;
-            vec3 c = mix(horizon, mid, smoothstep(-0.02, 0.25, h));
-            c = mix(c, top, smoothstep(0.25, 0.8, h));
-            gl_FragColor = vec4(c, 1.0);
-            #include <colorspace_fragment>
-          }`,
-      })
+      createSkyMaterial({ top: ATMOSPHERE.skyTop, mid: ATMOSPHERE.skyMid, horizon: ATMOSPHERE.skyHorizon })
     );
     sky.renderOrder = -1;
     sky.frustumCulled = false;
@@ -418,13 +443,8 @@ export class Level {
       this.group.add(light);
     }
 
-    // холодное свечение воды
-    const poolGlow1 = new THREE.PointLight(0x2fc4d6, 26, 18, 2);
-    poolGlow1.position.set(-2, 0.6, 6);
-    this.group.add(poolGlow1);
-    const poolGlow2 = new THREE.PointLight(0x2fc4d6, 14, 12, 2);
-    poolGlow2.position.set(11.5, 0.5, 14.5);
-    this.group.add(poolGlow2);
+    // свечение воды теперь рисует сам шейдер воды (подводные фонари) — отдельные
+    // точечные источники над бассейнами убраны: каждый стоил ~4 % кадра на всех поверхностях
   }
 
   private buildGarlands(): void {
@@ -465,11 +485,18 @@ export class Level {
   update(time: number): void {
     this.water?.update(time);
     this.steam?.update(time);
+    this.jets?.update(time);
   }
 
-  /** Окно изменило размер — отражение в воде пересчитать под новый размер. */
-  onResize(): void {
-    this.water?.setSize();
+  /** Отражения неба для стали и стекла — нужен рендерер, поэтому после создания уровня. */
+  applyEnvironment(renderer: THREE.WebGLRenderer): void {
+    const A = ATMOSPHERE;
+    this.surf.setEnvMap(makeEnvironmentMap(renderer, { top: A.skyTop, mid: A.skyMid, horizon: A.skyHorizon }));
+  }
+
+  /** Окно или разрешение изменились — отражение в воде пересчитать под новый размер. */
+  onResize(pixelRatio: number): void {
+    this.water?.setSize(pixelRatio);
   }
 
   // ---------- запросы от геймплея ----------

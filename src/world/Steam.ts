@@ -9,7 +9,15 @@ import * as THREE from 'three';
 // плоскости не дают жёсткого среза на зеркале и бортиках; у камеры — тоже, чтобы
 // пар не залеплял обзор, когда герой заходит в бассейн.
 
-export interface SteamArea { x: number; z: number; w: number; d: number; }
+export interface SteamArea { x: number; z: number; w: number; d: number; radius?: number; }
+
+/** Точка над водой (отступ 0,5 м от края, углы скруглены как у чаши)? */
+function overWater(ar: SteamArea, px: number, pz: number): boolean {
+  const r = ar.radius ?? 0;
+  const qx = Math.abs(px - ar.x) - (ar.w / 2 - 0.5 - r);
+  const qz = Math.abs(pz - ar.z) - (ar.d / 2 - 0.5 - r);
+  return qx <= 0 || qz <= 0 || Math.hypot(qx, qz) <= r;
+}
 
 const vertexShader = /* glsl */ `
   uniform float time;
@@ -97,12 +105,14 @@ export class Steam {
     for (const ar of areas) {
       const n = Math.max(6, Math.round(ar.w * ar.d * density));
       for (let i = 0; i < n; i++) {
-        spawn.push(
-          ar.x + (rnd() - 0.5) * (ar.w - 1),
-          ar.z + (rnd() - 0.5) * (ar.d - 1),
-          rnd(),
-          1.3 + rnd() * 1.5,
-        );
+        let px = ar.x;
+        let pz = ar.z;
+        for (let tries = 0; tries < 12; tries++) {
+          px = ar.x + (rnd() - 0.5) * (ar.w - 1);
+          pz = ar.z + (rnd() - 0.5) * (ar.d - 1);
+          if (overWater(ar, px, pz)) break;
+        }
+        spawn.push(px, pz, rnd(), 1.3 + rnd() * 1.5);
         seed.push(7 + rnd() * 6, 0.1 + rnd() * 0.14, 0.25 + rnd() * 0.5, rnd());
       }
     }
