@@ -6,11 +6,67 @@ import { events } from '../core/EventBus';
 import type { CharacterAsset } from '../core/ModelLoader';
 import type { Level } from '../world/Level';
 import type { FlowField } from '../world/FlowField';
+import { MAIN_ONLY_LAYER } from '../world/layers';
 
 const Z = CONFIG.zombie;
 
+/** Тело лежит столько секунд от смерти, потом за DECAY_TIME уходит под землю и тает. */
+const BODY_TIME = 10;
+const DECAY_TIME = 2.4;
+/** Тело в бассейне: насколько ниже зеркала воды держится (лежит у поверхности). */
+const FLOAT_DEPTH = 0.22;
+
 const _dir = new THREE.Vector3();
 const _flowDir = new THREE.Vector3();
+const _flat = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
+const _v = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _m = new THREE.Matrix4();
+const _pq = new THREE.Quaternion();
+const _qa = new THREE.Quaternion();
+const _qb = new THREE.Quaternion();
+
+const wrapAngle = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
+
+/** Повернуть кость вокруг мировой оси поверх кадра анимации (микшер каждый кадр ставит позу заново). */
+function rotateBoneWorld(bone: THREE.Object3D, axis: THREE.Vector3, angle: number): void {
+  const parent = bone.parent;
+  if (!parent) return;
+  parent.getWorldQuaternion(_pq);
+  _qa.setFromAxisAngle(axis, angle);
+  _qb.copy(_pq).invert().multiply(_qa).multiply(_pq);
+  bone.quaternion.premultiply(_qb);
+}
+
+/** Лужа крови: неровное пятно из нескольких кругов, «мокрый» блеск. */
+function makePoolMaterial(): THREE.MeshStandardMaterial {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const x = c.getContext('2d')!;
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 10; i++) {
+    const cx = 64 + (rnd() - 0.5) * 48;
+    const cy = 64 + (rnd() - 0.5) * 48;
+    const r = 12 + rnd() * 24;
+    const g = x.createRadialGradient(cx, cy, 0, cx, cy, r);
+    g.addColorStop(0, 'rgba(255,255,255,0.95)');
+    g.addColorStop(0.75, 'rgba(255,255,255,0.8)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g;
+    x.beginPath();
+    x.arc(cx, cy, r, 0, Math.PI * 2);
+    x.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({
+    map: tex, color: 0x5a0a08, roughness: 0.2, metalness: 0,
+    transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  });
+}
 
 type State = 'spawn' | 'chase' | 'attack' | 'dead';
 
@@ -22,6 +78,17 @@ type State = 'spawn' | 'chase' | 'attack' | 'dead';
 export class Zombie {
   /** Общая Mixamo-модель зомби (грузится один раз, экземпляры клонируются). */
   static asset: CharacterAsset | null = null;
+  /**
+   * Куда падает тело в клипе смерти (смещение таза, оси группы зомби; −z — вперёд).
+   * Считается один раз по ассету; null — падает на месте.
+   */
+  private static fallDir: THREE.Vector3 | null | undefined;
+  /** Общие невидимые фигуры хитбоксов (масштабируются под кость) и лужа крови. */
+  private static readonly hitCyl = new THREE.CylinderGeometry(1, 1, 1, 6);
+  private static readonly hitBall = new THREE.SphereGeometry(1, 8, 6);
+  private static readonly hitMat = new THREE.MeshBasicMaterial();
+  private static readonly poolGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  private static poolMat: THREE.MeshStandardMaterial | null = null;
 
   readonly health: Health;
   readonly mesh = new THREE.Group();
@@ -44,6 +111,32 @@ export class Zombie {
   private spawnDur = 0.9;
   private deathDur = 2.2;
 
+  // реакция на попадания (с 05.12.2026)
+  /** Толчок пулей, м/с (затухает); и после смерти тащит тело по ходу выстрела. */
+  private readonly knockVel = new THREE.Vector3();
+  /** Наклон корпуса от попадания 0…1 и мировая ось наклона (корпус уходит по ходу пули). */
+  private flinch = 0;
+  private readonly flinchAxis = new THREE.Vector3(1, 0, 0);
+  /** Голову откидывает при попадании в голову. */
+  private headSnap = 0;
+  private readonly headAxis = new THREE.Vector3(1, 0, 0);
+  private spineBone: THREE.Bone | null = null;
+  private headBone: THREE.Bone | null = null;
+  private hipsBone: THREE.Bone | null = null;
+  /** Последняя пуля: направление (горизонталь) и сила — по ним падает тело. */
+  private readonly lastHitDir = new THREE.Vector3(0, 0, 1);
+  private lastKnock = 0;
+  private deathYaw0 = 0;
+  private deathTurn = 0;
+  /** Тело: высота в воде, дрейф по бассейну, распад (−1 — ещё лежит), лужа крови. */
+  private floatY = 0;
+  private readonly drift = new THREE.Vector3();
+  private decayT = -1;
+  private fadeReady = false;
+  private pool: THREE.Mesh | null = null;
+  private poolT = 0;
+  private poolR = 1;
+
   constructor(spawnAt: THREE.Vector3, wave: number, private level: Level, private flow: FlowField) {
     this.position = spawnAt.clone();
     this.speed = Z.baseSpeedMin + Math.random() * (Z.baseSpeedMax - Z.baseSpeedMin) + wave * Z.speedPerWave;
@@ -54,10 +147,36 @@ export class Zombie {
     this.level.resolveCapsule(this.position, Z.radius, 1.7);
     this.position.y = this.level.groundHeightAt(this.position.x, this.position.z, this.position.y);
     this.mesh.position.set(this.position.x, this.position.y + (this.model ? 0 : -1.6), this.position.z);
-    this.health.onDeath(() => {
-      this.state = 'dead';
-      this.t = 0;
-    });
+    this.health.onDeath(() => this.onDeath());
+  }
+
+  /** Смерть: тело развернётся, чтобы упасть по ходу пули, и проедет по инерции. */
+  private onDeath(): void {
+    this.state = 'dead';
+    this.t = 0;
+    this.deathYaw0 = this.mesh.rotation.y;
+    // клип смерти падает в fallDir (у low-poly — вперёд): довернуть падение к пуле, не больше ±75°
+    const f = this.model ? Zombie.fallDir : _v.set(0, 0, -1);
+    this.deathTurn = 0;
+    if (f) {
+      const want = Math.atan2(this.lastHitDir.x, this.lastHitDir.z);
+      const has = this.deathYaw0 + Math.atan2(f.x, f.z);
+      this.deathTurn = THREE.MathUtils.clamp(wrapAngle(want - has), -1.3, 1.3);
+    }
+    this.knockVel.addScaledVector(this.lastHitDir, 0.6 + this.lastKnock * 0.5);
+    this.floatY = this.position.y;
+    const a = Math.random() * Math.PI * 2;
+    const sp = 0.06 + Math.random() * 0.08;
+    this.drift.set(Math.cos(a) * sp, 0, Math.sin(a) * sp);
+  }
+
+  /** Время с момента смерти (0 — жив). */
+  get deadTime(): number { return this.state === 'dead' ? this.t : 0; }
+  /** Тело уже уходит (распад начался). */
+  get decaying(): boolean { return this.decayT >= 0; }
+  /** Начать распад раньше срока (тел больше лимита). */
+  startDecay(): void {
+    if (this.state === 'dead' && this.decayT < 0) this.decayT = 0;
   }
 
   /** Mixamo-модель поверх low-poly; невидимые примитивы остаются хитбоксами. */
@@ -74,6 +193,9 @@ export class Zombie {
     for (const [name, clip] of asset.clips) this.actions.set(name, this.mixer.clipAction(clip));
     this.spawnDur = asset.clips.get('z_spawn')?.duration ?? 0.9;
     this.deathDur = asset.clips.get('z_death')?.duration ?? 2.2;
+    model.userData.sharedGeometry = true; // геометрия общая с ассетом — не освобождать
+    if (Zombie.fallDir === undefined) Zombie.fallDir = this.measureFall(model, asset.clips.get('z_death'));
+    this.buildBoneHitboxes(model);
 
     // вариативность: каждому экземпляру — свой оттенок (клонируем материалы,
     // иначе перекрасим всех разом через общий ассет)
@@ -110,6 +232,172 @@ export class Zombie {
   }
 
   get isDead(): boolean { return this.state === 'dead'; }
+
+  /** Бежит или бьёт — дышит чаще (пар изо рта). */
+  get panting(): boolean { return this.state === 'attack' || this.speed > 2.4; }
+
+  /** Скорость шага, м/с: идёт к игроку — своя, стоит или бьёт — 0 (клубы пара её подхватывают). */
+  get pace(): number { return this.state === 'chase' ? this.speed * (1 - 0.75 * this.flinch) : 0; }
+
+  /**
+   * Рот в мире и куда смотрит лицо (горизонтально) — для пара изо рта. false — не дышит:
+   * ещё поднимается с земли или мёртв.
+   */
+  mouthWorld(out: THREE.Vector3, fwd: THREE.Vector3): boolean {
+    if (this.state === 'spawn' || this.state === 'dead') return false;
+    const yaw = this.mesh.rotation.y;
+    fwd.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+    if (this.headBone) this.headBone.getWorldPosition(out);
+    else out.set(this.position.x, this.position.y + 1.6 * this.scaleK - 0.05, this.position.z);
+    out.addScaledVector(fwd, 0.1 * this.scaleK);
+    return true;
+  }
+
+  /**
+   * Попадание пули: dmg — уже с множителем головы и падением по дистанции, dir — куда
+   * летела пуля, at — точка, head — в голову, knock — толчок, м/с. Зомби отбрасывает
+   * по ходу пули, корпус вздрагивает и прогибается, голову откидывает; сильный удар
+   * (дробовик, снайперская) сбивает замах.
+   */
+  takeHit(dmg: number, dir: THREE.Vector3, _at: THREE.Vector3, head: boolean, knock: number): void {
+    if (this.isDead) return;
+    _flat.set(dir.x, 0, dir.z);
+    if (_flat.lengthSq() < 1e-6) _flat.set(0, 0, 1);
+    _flat.normalize();
+    this.lastHitDir.copy(_flat);
+    this.lastKnock = knock;
+    this.knockVel.addScaledVector(_flat, knock);
+    const kv = this.knockVel.length();
+    if (kv > 5) this.knockVel.multiplyScalar(5 / kv);
+    // ось наклона ⟂ пуле: при положительном угле верх корпуса уходит по ходу пули
+    this.flinchAxis.set(_flat.z, 0, -_flat.x);
+    this.flinch = Math.min(1, this.flinch + 0.25 + Math.min(0.6, dmg / this.health.max));
+    if (head) {
+      this.headAxis.copy(this.flinchAxis);
+      this.headSnap = Math.min(1, this.headSnap + 0.9);
+    }
+    if (this.state === 'attack' && knock >= 2) {
+      this.state = 'chase';
+      this.t = 0;
+      this.attackDidHit = false;
+    }
+    this.health.damage(dmg);
+  }
+
+  /** Наклон корпуса и откинутая голова — поверх кадра анимации; затухают. */
+  private applyPoseOffsets(dt: number): void {
+    this.flinch *= Math.exp(-6 * dt);
+    this.headSnap *= Math.exp(-4.5 * dt);
+    if (this.flinch > 0.01 && this.spineBone) rotateBoneWorld(this.spineBone, this.flinchAxis, this.flinch * 0.42);
+    if (this.headSnap > 0.01 && this.headBone) rotateBoneWorld(this.headBone, this.headAxis, this.headSnap * 0.75);
+  }
+
+  /** Толчок пулей у живого: сдвиг с затуханием, не сквозь стены, по земле. */
+  private applyKnock(dt: number): void {
+    if (this.knockVel.lengthSq() < 1e-4) return;
+    this.position.addScaledVector(this.knockVel, dt);
+    this.knockVel.multiplyScalar(Math.exp(-7 * dt));
+    this.level.resolveCapsule(this.position, Z.radius * this.scaleK, 1.7);
+    const gh = this.level.groundHeightAt(this.position.x, this.position.z, this.position.y);
+    this.position.y = gh >= this.position.y ? gh : Math.max(gh, this.position.y - 7 * dt);
+  }
+
+  /**
+   * Куда падает тело в клипе смерти: смещение таза от первого кадра к последнему,
+   * в осях группы зомби. Меньше 12 см — «на месте» (null).
+   */
+  private measureFall(model: THREE.Group, clip: THREE.AnimationClip | undefined): THREE.Vector3 | null {
+    const track = clip?.tracks.find((t) => t.name.endsWith('Hips.position'));
+    if (!track || track.values.length < 6) return null;
+    // настоящий таз — кость с наибольшей высотой (в FBX Mixamo бывают дубли)
+    const cands: THREE.Object3D[] = [];
+    model.traverse((o) => { if (o.name === 'mixamorigHips') cands.push(o); });
+    cands.sort((a, b) => Math.abs(b.position.y) - Math.abs(a.position.y));
+    const hips = cands[0];
+    if (!hips?.parent) return null;
+    this.mesh.updateMatrixWorld(true);
+    _m.copy(this.mesh.matrixWorld).invert().multiply(hips.parent.matrixWorld);
+    const v = track.values;
+    const n = v.length;
+    const a = new THREE.Vector3(v[0], v[1], v[2]).applyMatrix4(_m);
+    const b = new THREE.Vector3(v[n - 3], v[n - 2], v[n - 1]).applyMatrix4(_m);
+    const d = b.sub(a).setY(0);
+    const len = d.length();
+    console.info(`[zombie] клип смерти: таз смещается на ${len.toFixed(2)} м, курс ${(Math.atan2(d.x, d.z) * 180 / Math.PI).toFixed(0)}°`);
+    return len < 0.12 ? null : d.normalize();
+  }
+
+  /**
+   * Хитбоксы по костям модели (с 05.12.2026): голова — шар (userData.head), туловище,
+   * шея, руки и ноги — цилиндры от кости к следующей; двигаются вместе с анимацией.
+   * Прежние low-poly примитивы пули больше не ловят: толстая капсула «съедала» выстрелы
+   * в голову. Не нашлись кости — остаются примитивы (голова у них тоже помечена).
+   */
+  private buildBoneHitboxes(model: THREE.Group): void {
+    const byName = new Map<string, THREE.Bone>();
+    model.traverse((o) => {
+      const sm = o as THREE.SkinnedMesh;
+      if (!sm.isSkinnedMesh || !sm.skeleton) return;
+      for (const b of sm.skeleton.bones) if (!byName.has(b.name)) byName.set(b.name, b);
+    });
+    const B = (n: string): THREE.Bone | null => byName.get(`mixamorig${n}`) ?? null;
+    const head = B('Head');
+    const neck = B('Neck');
+    const hips = B('Hips');
+    const spine1 = B('Spine1') ?? B('Spine');
+    if (!head || !neck || !hips || !spine1) return;
+    this.headBone = head;
+    this.hipsBone = hips;
+    this.spineBone = B('Spine') ?? spine1;
+    this.mesh.updateMatrixWorld(true);
+    const k = this.scaleK;
+    const made: THREE.Mesh[] = [];
+    const mk = (geo: THREE.BufferGeometry, bone: THREE.Bone): THREE.Mesh => {
+      const m = new THREE.Mesh(geo, Zombie.hitMat);
+      m.visible = false;
+      m.userData.zombie = this;
+      m.userData.shared = true;
+      bone.add(m);
+      made.push(m);
+      return m;
+    };
+    // цилиндр от кости a к кости b (потомку), радиус r метров
+    const seg = (a: THREE.Bone | null, b: THREE.Bone | null, r: number): void => {
+      if (!a || !b) return;
+      const ws = a.getWorldScale(_v).x || 1;
+      const end = a.worldToLocal(b.getWorldPosition(_v2));
+      const len = end.length();
+      if (len < 1e-5) return;
+      const m = mk(Zombie.hitCyl, a);
+      m.scale.set((r * k) / ws, len, (r * k) / ws);
+      m.position.copy(end).multiplyScalar(0.5);
+      m.quaternion.setFromUnitVectors(_up, end.normalize());
+    };
+    seg(hips, spine1, 0.17);
+    seg(spine1, neck, 0.19);
+    seg(neck, head, 0.065);
+    for (const side of ['Left', 'Right']) {
+      seg(B(`${side}UpLeg`), B(`${side}Leg`), 0.09);
+      seg(B(`${side}Leg`), B(`${side}Foot`), 0.065);
+      seg(B(`${side}Arm`), B(`${side}ForeArm`), 0.06);
+      seg(B(`${side}ForeArm`), B(`${side}Hand`), 0.05);
+    }
+    // голова: шар между костью головы и макушкой (или на 10 см выше шеи по оси шея→голова)
+    const top = B('HeadTop_End');
+    const hp = head.getWorldPosition(new THREE.Vector3());
+    const center = top
+      ? top.getWorldPosition(new THREE.Vector3()).add(hp).multiplyScalar(0.5)
+      : hp.clone().add(hp.clone().sub(neck.getWorldPosition(new THREE.Vector3())).setLength(0.1));
+    const hws = head.getWorldScale(_v).x || 1;
+    const ball = mk(Zombie.hitBall, head);
+    ball.position.copy(head.worldToLocal(center));
+    ball.scale.setScalar((0.12 * k) / hws);
+    ball.userData.head = true;
+    // примитивы больше не мишень
+    for (const m of this.hitMeshes) delete m.userData.zombie;
+    this.hitMeshes.length = 0;
+    this.hitMeshes.push(...made);
+  }
 
   private buildMesh(): void {
     const s = this.scaleK;
@@ -165,7 +453,7 @@ export class Zombie {
 
     // голова + аксессуар
     const headY = h + r * 0.18;
-    add(new THREE.SphereGeometry(r * 0.55, 10, 8), skin, 0, headY, 0, true);
+    add(new THREE.SphereGeometry(r * 0.55, 10, 8), skin, 0, headY, 0, true).userData.head = true;
     if (variant === 1) {
       const capColors = [0xd84a6a, 0x3a7ec2, 0xd8a02a];
       add(
@@ -207,6 +495,7 @@ export class Zombie {
         // «stand up»: зомби поднимается с земли
         this.play('z_spawn', 0.05, true);
         this.mixer.update(dt);
+        this.applyPoseOffsets(dt);
         this.mesh.position.set(this.position.x, this.position.y, this.position.z);
         if (this.t >= this.spawnDur - 0.15) {
           this.state = 'chase';
@@ -225,20 +514,10 @@ export class Zombie {
     }
 
     if (this.state === 'dead') {
-      let sinkStart = 2.2;
-      if (this.model && this.mixer) {
-        this.play('z_death', 0.15, true);
-        this.mixer.update(dt);
-        sinkStart = this.deathDur + 0.6;
-      } else {
-        this.mesh.rotation.x = -Math.min(this.t / 0.5, 1) * 1.5; // падает лицом вниз
-      }
-      let y = this.position.y;
-      if (this.t > sinkStart) y -= (this.t - sinkStart) * 0.8; // уходит под пол
-      this.mesh.position.set(this.position.x, y, this.position.z);
-      if (this.t > sinkStart + 1.4) this.expired = true;
+      this.updateDead(dt);
       return;
     }
+    this.applyKnock(dt);
 
     if (this.state === 'chase') {
       this.mesh.rotation.x = 0;
@@ -258,6 +537,9 @@ export class Zombie {
             else _dir.multiplyScalar(0.3).addScaledVector(fd, 0.7).normalize();
           }
         }
+        // узкая дверь (сауна) рядом, и путь к игроку — сквозь неё: на ось проёма,
+        // иначе толпа застревает на косяках
+        if (this.flow.steerThrough(this.position.x, this.position.z, this.position.y, _flowDir)) _dir.copy(_flowDir);
         // расталкивание соседей
         for (const n of neighbors) {
           if (n === this || n.isDead) continue;
@@ -272,7 +554,8 @@ export class Zombie {
           }
         }
         _dir.normalize();
-        let speed = this.speed;
+        // попадание сбивает шаг: пока корпус откинут — почти стоит
+        let speed = this.speed * (1 - 0.75 * this.flinch);
         if (this.level.isInWater(this.position.x, this.position.z)) speed *= CONFIG.player.waterSlow;
         this.position.x += _dir.x * speed * dt;
         this.position.z += _dir.z * speed * dt;
@@ -292,6 +575,7 @@ export class Zombie {
         if (this.model && this.mixer) {
           this.play(this.speed > 2.4 ? 'z_run' : 'z_walk', 0.25);
           this.mixer.update(dt);
+          this.applyPoseOffsets(dt);
           this.mesh.position.set(this.position.x, this.position.y, this.position.z);
         } else {
           // ковыляние: крен корпуса, шаркающий подскок, покачивание рук вразнобой
@@ -313,6 +597,7 @@ export class Zombie {
         if (this.model && this.mixer) {
           this.play('z_idle', 0.3);
           this.mixer.update(dt);
+          this.applyPoseOffsets(dt);
         } else {
           this.wobble += dt * 1.5;
           this.mesh.rotation.z = Math.sin(this.wobble) * 0.05;
@@ -328,6 +613,7 @@ export class Zombie {
     if (this.model && this.mixer) {
       this.play('z_attack', 0.15);
       this.mixer.update(dt);
+      this.applyPoseOffsets(dt);
     } else {
       const phase = Math.min(this.t / Z.attackInterval, 1);
       this.mesh.rotation.x = -Math.sin(phase * Math.PI) * 0.45;
@@ -349,6 +635,97 @@ export class Zombie {
     this.mesh.position.set(this.position.x, this.position.y, this.position.z);
   }
 
+  /**
+   * Тело: разворот, чтобы упасть по ходу пули (первые 0,3 с), инерция выстрела, лужа
+   * крови. В бассейне тело всплывает к поверхности, покачивается и медленно дрейфует.
+   * Через BODY_TIME (или раньше — если тел больше лимита) уходит под землю и тает.
+   */
+  private updateDead(dt: number): void {
+    const t = this.t;
+    if (t < 0.35) {
+      const k = Math.min(t / 0.3, 1);
+      this.mesh.rotation.y = this.deathYaw0 + this.deathTurn * k * k * (3 - 2 * k);
+    }
+    if (this.model && this.mixer) {
+      this.play('z_death', 0.12, true);
+      this.mixer.update(dt);
+      this.applyPoseOffsets(dt);
+    } else {
+      this.mesh.rotation.x = -Math.min(t / 0.5, 1) * 1.5; // падает лицом вниз
+    }
+    if (this.knockVel.lengthSq() > 1e-4) {
+      this.position.addScaledVector(this.knockVel, dt);
+      this.knockVel.multiplyScalar(Math.exp(-5 * dt));
+      this.level.resolveCapsule(this.position, Z.radius * this.scaleK * 0.6, 1);
+    }
+    let y = this.position.y;
+    if (this.level.swimFloorAt(this.position.x, this.position.z) !== null) {
+      if (t > this.deathDur * 0.45) {
+        this.floatY += (this.level.waterY - FLOAT_DEPTH - this.floatY) * (1 - Math.exp(-1.6 * dt));
+        const nx = this.position.x + this.drift.x * dt;
+        const nz = this.position.z + this.drift.z * dt;
+        if (this.level.swimFloorAt(nx, nz, -0.4) !== null) this.position.set(nx, this.position.y, nz);
+        else this.drift.negate();
+      }
+      y = this.floatY + Math.sin(t * 1.5 + this.wobble) * 0.03;
+      this.mesh.rotation.z = Math.sin(t * 0.8 + this.wobble) * 0.05;
+    } else {
+      this.floatY = y;
+      if (!this.pool && t > this.deathDur * 0.55) this.spawnBloodPool();
+    }
+    if (this.decayT < 0 && t > BODY_TIME) this.decayT = 0;
+    let fade = 1;
+    if (this.decayT >= 0) {
+      this.decayT += dt;
+      const k = Math.min(this.decayT / DECAY_TIME, 1);
+      fade = 1 - k;
+      y -= k * 0.7;
+      this.setOpacity(fade);
+      if (k >= 1) this.expired = true;
+    }
+    if (this.pool) {
+      this.poolT += dt;
+      this.pool.scale.setScalar(Math.max(0.001, this.poolR * (1 - Math.exp(-this.poolT / 1.6)) * fade));
+    }
+    this.mesh.position.set(this.position.x, y, this.position.z);
+  }
+
+  /** Лужа крови под тазом упавшего тела (растёт ~3 с, гаснет вместе с телом). */
+  private spawnBloodPool(): void {
+    const parent = this.mesh.parent;
+    if (!parent) return;
+    Zombie.poolMat ??= makePoolMaterial();
+    if (this.hipsBone) this.hipsBone.getWorldPosition(_v);
+    else _v.set(0, 0, -0.8).applyQuaternion(this.mesh.quaternion).add(this.position);
+    const m = new THREE.Mesh(Zombie.poolGeo, Zombie.poolMat);
+    const gy = this.level.groundHeightAt(_v.x, _v.z, this.position.y + 0.3);
+    m.position.set(_v.x, (Math.abs(gy - this.position.y) < 0.35 ? gy : this.position.y) + 0.012, _v.z);
+    m.rotation.y = Math.random() * Math.PI * 2;
+    m.scale.setScalar(0.001);
+    m.layers.set(MAIN_ONLY_LAYER);
+    m.renderOrder = 1;
+    parent.add(m);
+    this.pool = m;
+    this.poolR = (0.95 + Math.random() * 0.55) * this.scaleK;
+  }
+
+  /** Тело тает: материалы (у каждого зомби свои) становятся прозрачными. */
+  private setOpacity(o: number): void {
+    if (!this.fadeReady) {
+      this.fadeReady = true;
+      this.mesh.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || mesh.userData.shared) return;
+        for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) m.transparent = true;
+      });
+    }
+    this.mesh.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || mesh.userData.shared) return;
+      for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) m.opacity = o;
+    });
+  }
+
   private faceTowards(dx: number, dz: number): void {
     if (dx * dx + dz * dz < 1e-6) return;
     this.mesh.rotation.y = Math.atan2(-dx, -dz);
@@ -356,9 +733,20 @@ export class Zombie {
 
   dispose(scene: THREE.Scene): void {
     scene.remove(this.mesh);
+    if (this.pool) {
+      this.pool.removeFromParent();
+      this.pool = null;
+    }
+    // геометрия модели общая с ассетом, хитбоксы — общие фигуры: их не освобождаем
+    // (иначе следующий кадр заново грузит модель в видеопамять); материалы — свои
+    const shared = (o: THREE.Object3D): boolean => {
+      for (let p: THREE.Object3D | null = o; p; p = p.parent) if (p.userData.sharedGeometry) return true;
+      return false;
+    };
     this.mesh.traverse((o) => {
       const m = o as THREE.Mesh;
-      if (m.geometry) m.geometry.dispose();
+      if (!m.isMesh || m.userData.shared) return;
+      if (m.geometry && !shared(m)) m.geometry.dispose();
       if (m.material) {
         (Array.isArray(m.material) ? m.material : [m.material]).forEach((mm) => mm.dispose());
       }

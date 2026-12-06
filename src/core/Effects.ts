@@ -21,6 +21,8 @@ interface Fx {
   /** Облачко растёт: масштаб × (1 + grow · доля прожитого). */
   grow: number;
   baseScale: number;
+  /** Дрейф (дым, пар), м/с. */
+  vel?: THREE.Vector3;
 }
 
 interface Particle {
@@ -82,6 +84,8 @@ export class Effects {
 
   /** Опора под точкой (уровень задаёт после создания): пол, ступени, рельеф. */
   groundAt: (x: number, z: number, y: number) => number = () => 0;
+  /** Всплеск на воде (пуля, прыжок в бассейн, выход) — Game рисует по нему круги. */
+  onSplash: ((at: THREE.Vector3, big: boolean) => void) | null = null;
 
   constructor(private scene: THREE.Scene, decalCap = 64) {
     const sizes: Record<HitKind, THREE.CanvasTexture> = {
@@ -210,7 +214,7 @@ export class Effects {
    * Попадание в поверхность: частицы по материалу + след. normal — наружу, к стрелку;
    * parent — движущийся объект (створка двери), след крепится к нему.
    */
-  surfaceHit(at: THREE.Vector3, normal: THREE.Vector3, kind: HitKind, color: number, parent: THREE.Object3D | null = null): void {
+  surfaceHit(at: THREE.Vector3, normal: THREE.Vector3, kind: HitKind, color: number, parent: THREE.Object3D | null = null, mark = true): void {
     const p = _tmp.copy(at).addScaledVector(normal, 0.03);
     switch (kind) {
       case 'metal':
@@ -236,7 +240,7 @@ export class Effects {
         this.puff(p, color, 0.1, 0.55, 0.6, 3.0);
         this.burst(p, color, { count: 7, speed: 2.6, size: 0.03, up: 1.3, dir: normal, ttl: 0.6 });
     }
-    this.decal(at, normal, kind, parent);
+    if (mark) this.decal(at, normal, kind, parent); // подвижный предмет (шезлонг) — без следа
   }
 
   /** След от пули: выбоина / трещина / вмятина на поверхности. */
@@ -279,14 +283,31 @@ export class Effects {
     this.doorDecals.splice(i, 1);
   }
 
-  blood(at: THREE.Vector3): void {
-    this.puff(at, 0x8a1a12, 0.14, 0.13, 0.9);
-    this.burst(at, 0x8a1a12, { count: 9, speed: 3.2, size: 0.06, up: 1.8, ttl: 0.6 });
+  /** Кровь при попадании; k — сила (дробина 0,5, в голову 1,5). */
+  blood(at: THREE.Vector3, k = 1): void {
+    this.puff(at, 0x8a1a12, 0.14 * Math.sqrt(k), 0.13, 0.9);
+    this.burst(at, 0x8a1a12, { count: Math.max(3, Math.round(9 * k)), speed: 3.2, size: 0.06, up: 1.8, ttl: 0.6 });
+  }
+
+  /**
+   * Вспышка у дула: яркое ядро и «лепесток» вперёд по стволу; у мощного оружия
+   * (power ≥ 1,5 — дробовик, снайперская) — ещё и дымок, который медленно поднимается.
+   */
+  muzzle(at: THREE.Vector3, dir: THREE.Vector3, power = 1): void {
+    const k = 0.7 + 0.3 * power;
+    this.puff(at, 0xffd08a, 0.06 * k, 0.05, 1, 0, true);
+    this.puff(_tmp.copy(at).addScaledVector(dir, 0.12 * k), 0xffb25a, 0.045 * k, 0.04, 0.9, 0, true);
+    if (power >= 1.5) {
+      this.puff(_tmp.copy(at).addScaledVector(dir, 0.2), 0xb4b4b0, 0.09, 1.1, 0.28, 3.5);
+      const fx = this.list[this.list.length - 1];
+      fx.vel = new THREE.Vector3(dir.x * 0.4, 0.35, dir.z * 0.4);
+    }
   }
 
   splash(at: THREE.Vector3, big = false): void {
     this.puff(at, 0x9fe8f2, big ? 0.3 : 0.12, big ? 0.35 : 0.13, 0.9, big ? 2.5 : 0);
     this.burst(at, 0x9fe8f2, { count: big ? 16 : 7, speed: big ? 2.4 : 1.6, size: big ? 0.06 : 0.045, up: big ? 4 : 3, ttl: 0.7 });
+    this.onSplash?.(at, big);
   }
 
   /** Облачко при исчезновении трупа. */
@@ -313,6 +334,7 @@ export class Effects {
       const mat = fx.obj.material as THREE.Material;
       mat.opacity = k * fx.baseOpacity;
       if (fx.grow > 0) fx.obj.scale.setScalar(fx.baseScale * (1 + fx.grow * (1 - k)));
+      if (fx.vel) fx.obj.position.addScaledVector(fx.vel, dt);
     }
 
     for (let i = this.particles.length - 1; i >= 0; i--) {

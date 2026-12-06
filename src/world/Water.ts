@@ -26,6 +26,11 @@ export interface PoolSpec {
    * направление (cos rot, sin rot) по (x, z). Нужен для косых залов банного комплекса.
    */
   rot?: number;
+  /**
+   * Свой оттенок воды: 'sea' — морской бассейн БК (на фото оливково-зелёный: другая плитка,
+   * поглощение и рассеяние в толще, зеленоватый свет подводных фонарей). Без tint — бирюза.
+   */
+  tint?: 'sea';
 }
 
 /** Прямоугольник со скруглёнными углами в плоскости XY (для Shape/Path). */
@@ -166,6 +171,7 @@ const vertexShader = /* glsl */ `
   attribute vec4 pool;       // центр (x, z) и половины размеров чаши
   attribute vec3 poolShape;  // глубина, радиус скругления углов, поворот чаши
   attribute vec4 poolOpen;   // сторона без стенки (0 — нет, 1..4 = w e n s) и участок на ней
+  attribute float poolTint;  // 0 — бирюза, 1 — морской бассейн (зеленоватая вода)
   varying vec4 vMirrorCoord;
   varying vec3 vWorldPos;
   varying vec4 vPool;
@@ -173,6 +179,7 @@ const vertexShader = /* glsl */ `
   varying float vRadius;
   varying float vRot;
   varying vec4 vOpen;
+  varying float vTint;
   #include <common>
   #include <fog_pars_vertex>
   void main() {
@@ -183,6 +190,7 @@ const vertexShader = /* glsl */ `
     vRadius = poolShape.y;
     vRot = poolShape.z;
     vOpen = poolOpen;
+    vTint = poolTint;
     vMirrorCoord = textureMatrix * vec4(position, 1.0);
     vec4 mvPosition = viewMatrix * worldPos;
     gl_Position = projectionMatrix * mvPosition;
@@ -208,6 +216,10 @@ const fragmentShader = /* glsl */ `
   uniform vec3 absorb;
   uniform vec3 scatterColor;
   uniform vec3 glowColor;
+  uniform vec3 tileSea;         // то же для морского бассейна (vTint = 1)
+  uniform vec3 absorbSea;
+  uniform vec3 scatterSea;
+  uniform vec3 glowSea;
   uniform vec3 ambient;
   uniform vec4 jets[${MAX_JETS}];
   uniform vec4 lamps[${MAX_LAMPS}];
@@ -218,6 +230,7 @@ const fragmentShader = /* glsl */ `
   varying float vRadius;
   varying float vRot;
   varying vec4 vOpen;
+  varying float vTint;
   #include <common>
   #include <fog_pars_fragment>
 
@@ -261,7 +274,7 @@ const fragmentShader = /* glsl */ `
     return c / (1.0 + blur * 6.0); // вдали линии сливаются — гасим, чтобы не рябило
   }
 
-  vec3 tiles(vec2 p, float size) {
+  vec3 tiles(vec2 p, float size, vec3 base) {
     vec2 q = p / size;
     vec2 f = fract(q) - 0.5;
     vec2 w = fwidth(q);
@@ -269,7 +282,7 @@ const fragmentShader = /* glsl */ `
     float edge = max(abs(f.x), abs(f.y));
     float grout = smoothstep(0.44 - aa, 0.44 + aa, edge);
     grout *= 1.0 - smoothstep(0.25, 0.6, aa); // мелкую сетку вдали не рисуем — муар
-    vec3 c = tileColor * (0.9 + 0.1 * hash12(floor(q)));
+    vec3 c = base * (0.9 + 0.1 * hash12(floor(q)));
     return mix(c, groutColor, grout * 0.85);
   }
 
@@ -362,7 +375,12 @@ const fragmentShader = /* glsl */ `
     vec3 hit = vec3(vPool.x + hitL.x * cs.x - hitL.z * cs.y, hitL.y, vPool.y + hitL.x * cs.y + hitL.z * cs.x);
     bool onFloor = tFloor <= tWall;
     vec2 tuv = onFloor ? hitL.xz : (onArc ? vec2(hitL.x + hitL.z, hitL.y) : (tx < tz ? hitL.zy : hitL.xy));
-    vec3 surf = tiles(tuv, 0.25);
+    // оттенок чаши: бирюза или морской (зеленоватый) — плитка, толща воды, свет фонарей
+    vec3 tileC = mix(tileColor, tileSea, vTint);
+    vec3 absorbC = mix(absorb, absorbSea, vTint);
+    vec3 scatterC = mix(scatterColor, scatterSea, vTint);
+    vec3 glowC = mix(glowColor, glowSea, vTint);
+    vec3 surf = tiles(tuv, 0.25, tileC);
 
     float blur = clamp(length(fwidth(hit.xz)) * 1.5, 0.0, 1.0);
     float caus = caustics(hit.xz, time * 0.9, blur) * (onFloor ? 1.0 : 0.45);
@@ -372,12 +390,12 @@ const fragmentShader = /* glsl */ `
       vec4 L = lamps[i];
       vec3 dl = hit - L.xyz;
       float d2 = dot(dl, dl);
-      light += glowColor * (L.w / (1.0 + 2.2 * d2));
+      light += glowC * (L.w / (1.0 + 2.2 * d2));
       light += vec3(0.75, 1.0, 1.0) * L.w * 2.2 * (1.0 - smoothstep(0.004, 0.03, d2)); // сам фонарь
     }
     float lightDepth = waterY - hit.y;
-    vec3 trans = exp(-absorb * (t + lightDepth));
-    vec3 body = surf * light * trans + (scatterColor + glowColor * 0.08) * (1.0 - trans);
+    vec3 trans = exp(-absorbC * (t + lightDepth));
+    vec3 body = surf * light * trans + (scatterC + glowC * 0.08) * (1.0 - trans);
 
     // --- блик солнца
     vec3 H = normalize(sunDir + V);
@@ -417,6 +435,11 @@ const WATER_SHADER = {
       absorb: { value: new THREE.Vector3(0.55, 0.09, 0.07) },
       scatterColor: { value: new THREE.Color(0.012, 0.1, 0.13) },
       glowColor: { value: new THREE.Color(0x2fc4d6) },
+      // морской бассейн БК: оливково-зелёная вода (фото) — синее гасится в толще сильнее всего
+      tileSea: { value: new THREE.Color(0xb4bc9c) },
+      absorbSea: { value: new THREE.Vector3(0.5, 0.26, 1.0) },
+      scatterSea: { value: new THREE.Color(0.075, 0.1, 0.035) },
+      glowSea: { value: new THREE.Color(0x76a85c) },
       ambient: { value: new THREE.Color(0.32, 0.36, 0.42) },
       jets: { value: [] as THREE.Vector4[] },
       lamps: { value: [] as THREE.Vector4[] },
@@ -512,6 +535,7 @@ function buildGeometry(pools: PoolSpec[]): THREE.BufferGeometry {
     const pool = new Float32Array(n * 4);
     const shape = new Float32Array(n * 3);
     const open = new Float32Array(n * 4);
+    const tint = new Float32Array(n).fill(pl.tint === 'sea' ? 1 : 0);
     const code = pl.open ? { w: 1, e: 2, n: 3, s: 4 }[pl.open.side] : 0;
     // участок проёма — в осях чаши (от её центра)
     const along = pl.open && (pl.open.side === 'w' || pl.open.side === 'e') ? pl.z : pl.x;
@@ -523,6 +547,7 @@ function buildGeometry(pools: PoolSpec[]): THREE.BufferGeometry {
     g.setAttribute('pool', new THREE.BufferAttribute(pool, 4));
     g.setAttribute('poolShape', new THREE.BufferAttribute(shape, 3));
     g.setAttribute('poolOpen', new THREE.BufferAttribute(open, 4));
+    g.setAttribute('poolTint', new THREE.BufferAttribute(tint, 1));
     return g;
   });
   const merged = mergeGeometries(parts);

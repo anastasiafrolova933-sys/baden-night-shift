@@ -13,16 +13,33 @@ import { FlowField } from '../world/FlowField';
 import { ThirdPersonCamera } from '../player/ThirdPersonCamera';
 import { PlayerController } from '../player/PlayerController';
 import { Weapon } from '../player/Weapon';
+import type { ShotContext } from '../player/Weapon';
 import { GameManager } from '../systems/GameManager';
 import { Pickups } from '../systems/Pickups';
-import { CONFIG } from './config';
+import { Shells } from '../systems/Shells';
+import { Footsteps, type HeroStep } from '../systems/Footsteps';
+import { Vapor } from '../systems/Vapor';
+import { Ripples } from '../systems/Ripples';
+import { SurfaceMap } from '../world/SurfaceMap';
+import { updateWind } from '../world/Wind';
+import type { LoungerSet, Pusher } from '../world/Loungers';
+import { CONFIG, WEAPONS } from './config';
+import type { WeaponId } from './config';
 import { Hud } from '../ui/Hud';
 import { TouchControls } from '../ui/TouchControls';
+import { WeaponMenu } from '../ui/WeaponMenu';
 
 type GameState = 'menu' | 'playing' | 'gameover';
 
 /** Доворот у края окна без захвата мыши: «мышь едет» со скоростью, пикс/с (≈2 рад/с). */
 const EDGE_TURN_PX = 900;
+/** Выбранное оружие запоминается между играми. */
+const WEAPON_PREF_KEY = 'ns_weapon';
+/** Сколько секунд парит тело после горячего бассейна. */
+const WET_STEAM = 20;
+/** Пар изо рта зомби виден (и считается) ближе этого к камере, м: ПК / телефон. */
+const BREATH_R = 26;
+const BREATH_R_LOW = 16;
 
 /**
  * Заставка в духе CS2: герой с оружием стоит лицом в камеру, меню — слева на затемнении.
@@ -52,8 +69,33 @@ export class Game {
   readonly manager: GameManager;
   readonly effects: Effects;
   readonly pickups: Pickups;
+  /** Покрытие под точкой (снег / плитка / дерево / металл / вода) — гильзы, шаги, следы. */
+  readonly surface: SurfaceMap;
+  readonly shells: Shells;
+  /** Подвижные шезлонги (если уровень их построил) и кто их толкает в этом кадре. */
+  private loungers: LoungerSet | null = null;
+  /** Шаги по покрытиям и следы на снегу (герой и зомби). */
+  private steps: Footsteps;
+  private heroStep: HeroStep = { pos: new THREE.Vector3(), grounded: true, run: false };
+  /** Пар изо рта у героя и зомби, пар от тела после бассейна. */
+  private vapor: Vapor;
+  /** Круги на воде: шаги вброд, плывущий герой, всплески, гильзы. */
+  private ripples: Ripples;
+  /** Сколько ещё парит тело после горячей воды, с (WET_STEAM — только что вылез). */
+  private wetTime = 0;
+  /** Плывущий герой: путь и время с последнего круга на воде. */
+  private swimTrail = 0;
+  private swimIdle = 0;
+  /** Сколько герой уже задерживает дыхание в оптике, с (пара изо рта нет); потом — выдох. */
+  private breathHeld = 0;
+  private exhaleBoost = false;
+  private readonly mouth = new THREE.Vector3();
+  private readonly mouthFwd = new THREE.Vector3();
+  private readonly carry = new THREE.Vector3();
+  private pushers: Pusher[] = [];
   readonly sound = new Sound();
   readonly hud = new Hud();
+  readonly weaponMenu: WeaponMenu;
   state: GameState = 'menu';
   readonly debug = new URLSearchParams(location.search).has('debug');
   /** Сенсорный режим: без pointer lock, с виртуальным управлением. */
@@ -62,6 +104,12 @@ export class Game {
 
   private clock = new THREE.Clock();
   private muzzleTmp = new THREE.Vector3();
+  /** Выброс гильзы: окно затвора, направление, ось ствола; скорость героя (гильза её наследует). */
+  private ejPos = new THREE.Vector3();
+  private ejDir = new THREE.Vector3();
+  private ejFwd = new THREE.Vector3();
+  private heroVel = new THREE.Vector3();
+  private heroPrev = new THREE.Vector3();
   private groanTimer = 2;
   /** Пауза по Esc, когда мышь не захвачена (input.freeMouse): выходить из захвата нечем. */
   private freePause = false;
@@ -79,6 +127,16 @@ export class Game {
   private wasSwimming = false;
   /** Позиции живых зомби для дверей (массив переиспользуется каждый кадр). */
   private readonly zpos: THREE.Vector3[] = [];
+  /** Пауза в прошлом кадре — меню оружия на паузе не открывается. */
+  private lastPaused = false;
+  /** После меню оружия ждём захвата мыши (с), не показывая «ПАУЗУ». */
+  private relockWait = 0;
+  /** Какая модель оружия сейчас в руках у героя. */
+  private shownWeapon: WeaponId | '' = '';
+  /** Для разброса: скорость и прыжок (объект переиспользуется). */
+  private readonly shotCtx: ShotContext = { moveK: 0, airborne: false };
+  /** Запас дыхания для оптики (1 — полный): Shift в прицеле задерживает дыхание. */
+  private breath = 1;
 
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -96,6 +154,9 @@ export class Game {
     container.appendChild(this.renderer.domElement);
 
     // небо рисует купол уровня (Level.buildSky); фон — на случай щелей
+    // матрицы сцены пересчитываются один раз за кадр (перед рендером, см. tick): иначе их
+    // заново пересчитывал бы и вложенный рендер отражения воды (Reflector) — ~0,7 мс на кадр
+    this.scene.matrixWorldAutoUpdate = false;
     this.scene.background = new THREE.Color(ATMOSPHERE.fog);
     this.scene.fog = new THREE.Fog(ATMOSPHERE.fog, ATMOSPHERE.fogNear, ATMOSPHERE.fogFar);
 
@@ -113,6 +174,25 @@ export class Game {
     this.effects.groundAt = (x, z, y) => this.level.groundHeightAt(x, z, y);
     this.pickups = new Pickups(this.scene, this.sound);
     this.weapon = new Weapon(this.effects, this.level, this.scene, this.sound);
+    this.surface = new SurfaceMap(this.level);
+    this.shells = new Shells(this.scene, this.level, this.surface, this.sound, this.effects);
+    // гильза: автоматы — сразу при выстреле, помпа и затвор — при передёргивании
+    this.weapon.onEject = (kind) => {
+      this.player.ejectWorld(this.ejPos, this.ejDir);
+      this.camera.camera.getWorldDirection(this.ejFwd);
+      this.shells.spawn(this.ejPos, this.ejDir, this.ejFwd, kind, this.heroVel);
+    };
+    this.steps = new Footsteps(this.scene, this.level, this.surface, this.sound, this.effects);
+    this.heroStep.pos = this.player.position;
+    this.vapor = new Vapor(this.scene, this.touchMode);
+    this.ripples = new Ripples(this.scene, this.level.pools, this.level.waterY, this.touchMode);
+    this.steps.onWaterStep = (x, z, k) => this.ripples.add(x, z, k);
+    this.shells.onPlop = (x, z) => this.ripples.add(x, z, 0.35);
+    this.effects.onSplash = (at, big) => this.ripples.add(at.x, at.z, big ? 1.5 : 0.8);
+    // шезлонги: толкаются героем и зомби, дёргаются от пуль (Loungers.ts)
+    this.loungers = (this.level.raycastTargets.find((o) => o.userData.loungers)?.userData.loungers as LoungerSet | undefined) ?? null;
+    this.loungers?.attach(this.level, this.sound, this.player.position);
+    try { this.weapon.setInitial(Number(localStorage.getItem(WEAPON_PREF_KEY) ?? 0)); } catch { /* некритично */ }
     this.manager = new GameManager(this.scene, this.level, new FlowField(this.level));
     // двери: звуки открывания/закрывания, ударов зомби и выбитой створки (громкость — по дистанции)
     const doors = this.level.doors;
@@ -132,11 +212,8 @@ export class Game {
       }
     });
     events.on('waveStarted', () => this.sound.sting());
-    // добыча и эффекты со смерти зомби; лечение за зачистку волны
-    events.on('zombieKilled', (x, y, z) => {
-      this.effects.poof(new THREE.Vector3(x, y + 1, z));
-      this.pickups.maybeDrop(x, y, z);
-    });
+    // добыча со смерти зомби (тело остаётся лежать — см. Zombie); лечение за зачистку волны
+    events.on('zombieKilled', (x, y, z) => this.pickups.maybeDrop(x, y, z));
     events.on('waveCleared', () => this.player.health.heal(CONFIG.waves.clearHeal));
     this.player.health.onDeath(() => this.onGameOver());
 
@@ -151,8 +228,26 @@ export class Game {
 
     new CharacterSelect();
     this.setupMouseButton();
+    // меню оружия (B / И, на телефоне — кнопка ОРУЖИЕ): пока открыто — игра стоит, мышь свободна
+    this.weaponMenu = new WeaponMenu({
+      canOpen: () => this.state === 'playing' && !this.lastPaused && !this.player.health.isDead,
+      current: () => this.weapon.targetIndex,
+      mags: () => this.weapon.mags,
+      onOpen: () => {
+        this.input.fireHeld = false;
+        if (document.pointerLockElement) document.exitPointerLock();
+      },
+      onPick: (i) => this.pickWeapon(i),
+      onClose: (relock) => {
+        // закрыли кликом или клавишей — это жест пользователя, мышь можно захватить снова
+        if (relock && !this.touchMode && !this.debug && !this.input.freeMouse && !this.input.preferFree) {
+          this.relockWait = 0.8;
+          void this.input.requestLock();
+        }
+      },
+    });
     this.hud.touchMode = this.touchMode;
-    if (this.touchMode) this.touch = new TouchControls(this.input);
+    if (this.touchMode) this.touch = new TouchControls(this.input, () => this.weaponMenu.toggle());
     // ПК с тач-экраном стартует на мыши; коснулись экрана — включаем сенсорное управление
     else window.addEventListener('touchstart', () => this.switchToTouch(), { once: true, passive: true });
     this.hud.showOverlay('start');
@@ -177,7 +272,7 @@ export class Game {
     this.touchMode = true;
     this.hud.touchMode = true;
     if (document.pointerLockElement) document.exitPointerLock();
-    this.touch = new TouchControls(this.input);
+    this.touch = new TouchControls(this.input, () => this.weaponMenu.toggle());
     if (this.hud.overlayMode === 'start') {
       this.hud.hideOverlay(); // перерисовать «Кликните» → «Коснитесь»
       this.hud.showOverlay('start');
@@ -237,14 +332,76 @@ export class Game {
     }
   }
 
+  /** Взять оружие i (меню, клавиши 1–5, колесо) и запомнить выбор. */
+  private pickWeapon(i: number): void {
+    this.weapon.select(i);
+    try { localStorage.setItem(WEAPON_PREF_KEY, String(this.weapon.targetIndex)); } catch { /* некритично */ }
+  }
+
+  /**
+   * Оружие → герой и камера: модель в руках, опускание при смене, магазин и затвор,
+   * вес (скорость ходьбы), прицел (угол обзора, оптика).
+   */
+  private syncWeapon(): void {
+    const w = this.weapon;
+    const d = w.def;
+    const ap = this.camera.aimProfile;
+    ap.fov = d.aimFov;
+    ap.dist = d.aimDist;
+    ap.shoulder = d.aimShoulder;
+    ap.scope = d.scope === true;
+    this.player.moveMul = d.move;
+    if (this.shownWeapon !== d.id) {
+      this.shownWeapon = d.id;
+      this.player.setWeapon(d.id);
+    }
+    this.player.weaponLower = w.switchLower;
+    this.player.weaponReload = w.reloadProgress;
+    this.player.weaponCycle = w.cycleProgress;
+  }
+
+  /** Оптика: качание от дыхания (на ходу сильнее), Shift — задержать дыхание на ~4 с. */
+  private updateScopeSway(dt: number): void {
+    let target = 0;
+    let hold = false;
+    if (this.camera.isScoped) {
+      hold = this.input.isDown('ShiftLeft') && this.breath > 0.02;
+      this.breath = hold ? Math.max(0, this.breath - dt / 4) : Math.min(1, this.breath + dt / 3);
+      target = (hold ? 0.00025 : 0.0022) * (this.player.speedNow > 0.3 ? 2.5 : 1);
+    } else {
+      this.breath = Math.min(1, this.breath + dt / 3);
+    }
+    // задержал дыхание — пара изо рта нет; отпустил после 0,5+ с — сразу шумный выдох
+    if (hold) this.breathHeld += dt;
+    else if (this.breathHeld > 0) {
+      if (this.breathHeld > 0.5) {
+        this.vapor.hurry(this.player);
+        this.exhaleBoost = true;
+      }
+      this.breathHeld = 0;
+    }
+    this.camera.swayAmp += (target - this.camera.swayAmp) * (1 - Math.exp(-5 * dt));
+  }
+
   startGame(): void {
     this.state = 'playing';
     document.body.classList.remove('menu');
+    this.weaponMenu.close(false);
+    this.relockWait = 0;
     this.freePause = false;
     this.player.reset();
     this.weapon.reset();
     this.level.doors.reset();
     this.effects.clear();
+    this.shells.clear();
+    this.loungers?.reset();
+    this.steps.clear();
+    this.vapor.clear();
+    this.ripples.clear();
+    this.wetTime = 0;
+    this.breathHeld = 0;
+    this.exhaleBoost = false;
+    this.heroPrev.copy(this.player.position);
     this.wasSwimming = false;
     this.manager.startGame();
     this.touch?.resetToggles();
@@ -294,8 +451,11 @@ export class Game {
     cam.lookAt(this.menuLook);
   }
 
-  /** Плавание: всплеск и звук, когда игрок входит в воду и выбирается из неё. */
-  private updateSwim(): void {
+  /**
+   * Плавание: всплеск и звук, когда игрок входит в воду и выбирается из неё; круги от
+   * плывущего; после выхода тело ещё WET_STEAM секунд парит на морозе.
+   */
+  private updateSwim(dt: number): void {
     const p = this.player.position;
     const swimming = this.level.isSwimming(p);
     if (swimming !== this.wasSwimming) {
@@ -304,6 +464,55 @@ export class Game {
       this.sound.splash(swimming);
     }
     this.wasSwimming = swimming;
+    if (swimming) {
+      this.wetTime = WET_STEAM;
+      // круги от плеч: каждые ~0,5 м пути, на месте («держится на воде») — раз в ~1,2 с
+      this.swimTrail += Math.hypot(this.heroVel.x, this.heroVel.z) * dt;
+      this.swimIdle += dt;
+      if (this.swimTrail > 0.5 || this.swimIdle > 1.2) {
+        this.ripples.add(p.x, p.z, this.swimTrail > 0.5 ? 0.7 : 0.4);
+        this.swimTrail = 0;
+        this.swimIdle = 0;
+      }
+    } else {
+      this.wetTime = Math.max(0, this.wetTime - dt);
+    }
+  }
+
+  /**
+   * Пар изо рта у героя (и на заставке) и у зомби ближе BREATH_R к камере, пар от тела после
+   * бассейна. В помещениях тепло — там пара нет (крыша или перекрытие над головой).
+   */
+  private updateVapor(dt: number, playing: boolean): void {
+    const v = this.vapor;
+    const p = this.player.position;
+    const heroAlive = playing && !this.player.health.isDead;
+    const menu = this.state === 'menu';
+    if ((menu || heroAlive) && this.breathHeld === 0) {
+      const run = heroAlive && this.heroStep.run && this.player.speedNow > 2;
+      if (v.due(this.player, dt, run) && !this.surface.roofed(p.x, p.z, p.y)) {
+        this.player.mouthWorld(this.mouth, this.mouthFwd);
+        this.carry.copy(menu ? _still : this.heroVel);
+        v.exhale(this.mouth, this.mouthFwd, this.carry, this.exhaleBoost ? 1.6 : run ? 1.3 : 1);
+        this.exhaleBoost = false;
+      }
+    }
+    if (playing || this.state === 'gameover') {
+      const cam = this.camera.camera.position;
+      const r = this.touchMode ? BREATH_R_LOW : BREATH_R;
+      for (const z of this.manager.zombies) {
+        if (z.isDead || z.position.distanceToSquared(cam) > r * r) continue;
+        if (!v.due(z, dt, z.panting) || !z.mouthWorld(this.mouth, this.mouthFwd)) continue;
+        if (this.surface.roofed(z.position.x, z.position.z, z.position.y)) continue;
+        // после гибели героя зомби стоят — клубы не подхватывают их шаг
+        this.carry.copy(this.mouthFwd).multiplyScalar(heroAlive ? z.pace : 0);
+        v.exhale(this.mouth, this.mouthFwd, this.carry, z.panting ? 1.3 : 1);
+      }
+    }
+    if (heroAlive && this.wetTime > 0 && !this.wasSwimming && !this.surface.roofed(p.x, p.z, p.y)) {
+      v.bodySteam(dt, p, this.heroVel, this.wetTime / WET_STEAM);
+    }
+    v.update(dt);
   }
 
   /** Случайные стоны ближайших зомби, громкость по дистанции. */
@@ -352,13 +561,18 @@ export class Game {
     const dt = Math.min(rawDt, 0.05);
     this.adaptResolution(rawDt);
     const playing = this.state === 'playing';
-    if (playing && this.input.freeMouse && this.input.wasPressed('Escape')) this.freePause = true;
+    // меню оружия: игра стоит; после выбора — ещё до 0,8 с ждём захвата мыши без «ПАУЗЫ»
+    if (this.relockWait > 0) this.relockWait = this.input.locked ? 0 : this.relockWait - rawDt;
+    const inMenu = playing && (this.weaponMenu.isOpen || this.relockWait > 0);
+    if (playing && !inMenu && this.input.freeMouse && this.input.wasPressed('Escape')) this.freePause = true;
     // без захвата мыши (запрещён браузером) пауза только по Esc, иначе — пока мышь не захвачена
-    const paused = playing && !this.debug && !this.touchMode
+    const paused = playing && !inMenu && !this.debug && !this.touchMode
       && (this.input.freeMouse ? this.freePause : !this.input.locked);
-    if (!playing || paused) this.camera.setOrbiting(false);
+    this.lastPaused = paused;
+    if (!playing || paused || inMenu) this.camera.setOrbiting(false);
+    this.syncWeapon();
 
-    if (playing && !paused) {
+    if (playing && !paused && !inMenu) {
       // страховка от гонки: захват мыши пришёл асинхронно, а «ПАУЗА» уже
       // успела перерисоваться — при захваченной мыши по ней не кликнуть
       if (this.hud.overlayMode === 'pause') this.hud.hideOverlay();
@@ -369,19 +583,34 @@ export class Game {
         this.input.mouseDX + this.input.edgeTurn() * EDGE_TURN_PX * dt,
         this.input.mouseDY
       );
+      // 1–5 — взять оружие сразу, колесо мыши — следующее/предыдущее
+      for (let i = 0; i < WEAPONS.length; i++) {
+        if (this.input.wasPressed(`Digit${i + 1}`) || this.input.wasPressed(`Numpad${i + 1}`)) this.pickWeapon(i);
+      }
+      if (this.input.wheel !== 0) {
+        this.weapon.cycle(Math.sign(this.input.wheel));
+        this.pickWeapon(this.weapon.targetIndex);
+      }
       // пока камера не за спиной, прицел смотрит не туда — не целимся и не стреляем
       const orbiting = this.camera.isOrbiting;
       this.camera.setAiming(this.input.aimHeld && !orbiting);
       this.player.update(dt, this.weapon.reloading);
-      this.updateSwim();
+      this.heroVel.subVectors(this.player.position, this.heroPrev).divideScalar(Math.max(dt, 1e-3));
+      if (this.heroVel.lengthSq() > 64) this.heroVel.set(0, 0, 0); // телепорт / рестарт — не скорость
+      this.heroPrev.copy(this.player.position);
+      this.updateSwim(dt);
+      this.updateScopeSway(dt);
       this.weapon.listener.copy(this.player.position);
+      this.shotCtx.moveK = this.player.speedNow / CONFIG.player.speed;
+      this.shotCtx.airborne = !this.player.grounded;
       this.weapon.update(
         dt,
         this.input.fireHeld && !orbiting,
         this.input.wasPressed('KeyR'),
         this.camera,
         this.player.muzzleWorld(this.muzzleTmp),
-        this.manager.zombies
+        this.manager.zombies,
+        this.shotCtx
       );
       this.manager.update(dt, this.player.position, !this.player.health.isDead);
       this.pickups.update(dt, this.player.position, this.player.health);
@@ -394,6 +623,8 @@ export class Game {
       // зомби добредают — камера смотрит на последствия
       this.player.updateDeath(dt);
       this.manager.update(dt, this.player.position, false);
+    } else if (inMenu) {
+      this.player.tickIdle(dt);
     } else if (paused) {
       this.player.tickIdle(dt);
       this.hud.showOverlay('pause', {
@@ -406,37 +637,80 @@ export class Game {
       this.player.tickIdle(dt); // в меню модель дышит, а не стоит в T-позе
     }
 
-    if (!playing || paused) this.hud.setDoorHint(null);
+    if (!playing || paused || inMenu) this.hud.setDoorHint(null);
     // створки движутся и под напором зомби поддаются (и после гибели игрока)
-    if (!paused) {
+    if (!paused && !inMenu) {
       this.zpos.length = 0;
       for (const z of this.manager.zombies) if (!z.isDead) this.zpos.push(z.position);
       this.level.doors.update(dt, this.zpos, this.clock.elapsedTime);
+      if (this.loungers && (playing || this.state === 'gameover')) {
+        this.fillPushers();
+        this.loungers.update(dt, this.pushers);
+      }
+      if (playing || this.state === 'gameover') {
+        const alive = playing && !this.player.health.isDead;
+        this.heroStep.grounded = this.player.grounded && !this.level.isSwimming(this.player.position);
+        this.heroStep.run = this.input.isDown('ShiftLeft') && !this.camera.isAiming;
+        this.steps.update(dt, alive ? this.heroStep : null, this.zpos, this.player.position);
+      }
+      this.updateVapor(dt, playing);
+      this.ripples.update(dt);
     }
     this.camera.update(dt, this.player.position);
     if (this.state === 'menu') this.applyMenuCamera();
-    this.effects.update(dt);
+    if (!inMenu) this.effects.update(dt);
+    if (!inMenu && !paused) this.shells.update(dt, this.player.position);
+    updateWind(this.clock.elapsedTime); // ветер: деревья, пар бассейнов, пар изо рта
     this.level.update(this.clock.elapsedTime, this.player.position); // вода и пар — и на паузе, и в меню; тени — у игрока
+    const w = this.weapon;
+    const ammo = w.switching
+      ? `${w.mags[w.targetIndex]} / ∞`
+      : w.reloading
+        ? (w.def.perShell ? `ЗАРЯЖАЮ ${w.mag} / ${w.def.magSize}` : 'ПЕРЕЗАРЯДКА…')
+        : `${w.mag} / ∞`;
+    // круг прицела — по настоящему разбросу: угол → пиксели при текущем угле обзора
+    const halfFov = THREE.MathUtils.degToRad(this.camera.camera.fov) / 2;
+    const spread = w.spreadNow(this.camera.isAiming, this.shotCtx);
+    const crossPx = THREE.MathUtils.clamp((2 * spread / Math.tan(halfFov)) * (window.innerHeight / 2) + 8, 12, 130);
     this.hud.update(dt, {
       hp: this.player.health.current,
       maxHp: this.player.health.max,
-      mag: this.weapon.mag,
-      reloading: this.weapon.reloading,
+      ammo,
+      reloading: w.reloading,
+      weaponName: w.targetDef.name,
+      crossPx,
+      scoped: this.camera.isScoped,
       wave: this.manager.wave,
       score: this.manager.score,
       threat: this.manager.remainingThreat,
       aiming: this.camera.isAiming,
-      inGame: playing && !paused,
+      inGame: playing && !paused && !inMenu,
     });
     this.input.endFrame();
     if ((this.shadowFrame++ & 1) === 0) this.renderer.shadowMap.needsUpdate = true;
+    this.scene.updateMatrixWorld();
     this.renderer.render(this.scene, this.camera.camera);
+  }
+
+  /** Кто толкает шезлонги: живой герой и живые зомби (объекты переиспользуются). */
+  private fillPushers(): void {
+    let n = 0;
+    const put = (pos: THREE.Vector3, r: number) => {
+      const p = this.pushers[n];
+      if (p) { p.pos = pos; p.r = r; } else this.pushers[n] = { pos, r };
+      n++;
+    };
+    if (!this.player.health.isDead) put(this.player.position, CONFIG.player.radius * 0.85);
+    for (const z of this.manager.zombies) if (!z.isDead) put(z.position, CONFIG.zombie.radius * 0.9);
+    this.pushers.length = n;
   }
 
   /** Отладочный выстрел (для автопроверок в ?debug=1). */
   debugShoot(): void {
-    this.weapon.shoot(this.camera, this.player.muzzleWorld(this.muzzleTmp), this.manager.zombies);
+    this.weapon.shoot(this.camera, this.player.muzzleWorld(this.muzzleTmp), this.manager.zombies, this.shotCtx);
   }
 }
 
 const _menuUp = new THREE.Vector3(0, 1, 0);
+/** Нулевая скорость: герой на заставке стоит на месте. */
+const _still = new THREE.Vector3();

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AABB } from './Level';
 import type { P2 } from './Kit';
+import { MAIN_ONLY_LAYER } from './layers';
 
 // Двери входов (с 04.12.2026): по умолчанию распахнуты, игрок закрывает и открывает их
 // клавишей E (на телефоне — кнопкой «ДВЕРЬ»). Створка — отдельный меш на петле, поворот
@@ -24,6 +25,15 @@ export interface DoorSpec {
   pair: string;
   /** Цвет профиля (рамы) створки. */
   frame?: number;
+  /** Своё стекло полотна (например, тонированное бронзой у саун) вместо общего прозрачного. */
+  glass?: THREE.Material;
+  /** Цельностеклянное полотно без рамы (двери саун): только ручка-штанга и петли. */
+  frameless?: boolean;
+  /**
+   * Дверь в глубине здания (сауны): в отражении воды не рисуется — сами сауны (интерьер)
+   * там тоже не рисуются — и тень от солнца не отбрасывает. Минус три вызова отрисовки на дверь.
+   */
+  interior?: boolean;
 }
 
 interface Door {
@@ -79,23 +89,33 @@ export class DoorSystem {
       const h = s.h;
       // местные оси створки: x — от петли вдоль полотна, y — вверх, z — толщина.
       // Профиль и ручки — один меш, полотно (стекло или глухое) — второй
-      const parts = [
-        new THREE.BoxGeometry(w, 0.09, 0.06).translate(w / 2, 0.045, 0),
-        new THREE.BoxGeometry(w, 0.09, 0.06).translate(w / 2, h - 0.045, 0),
-        new THREE.BoxGeometry(0.07, h, 0.06).translate(0.035, h / 2, 0),
-        new THREE.BoxGeometry(0.07, h, 0.06).translate(w - 0.035, h / 2, 0),
-      ];
-      // ручка-скоба с обеих сторон у свободного края
+      const parts = s.frameless
+        ? [0.25, h - 0.25].map((y) => new THREE.BoxGeometry(0.09, 0.12, 0.035).translate(0.05, y, 0)) // петли
+        : [
+            new THREE.BoxGeometry(w, 0.09, 0.06).translate(w / 2, 0.045, 0),
+            new THREE.BoxGeometry(w, 0.09, 0.06).translate(w / 2, h - 0.045, 0),
+            new THREE.BoxGeometry(0.07, h, 0.06).translate(0.035, h / 2, 0),
+            new THREE.BoxGeometry(0.07, h, 0.06).translate(w - 0.035, h / 2, 0),
+          ];
+      // ручка-скоба с обеих сторон у свободного края (у саун — длинная штанга, как на фото)
+      const [hy0, hy1] = s.frameless ? [0.55, 1.75] : [0.65, 1.45];
       for (const side of [-1, 1]) {
-        parts.push(new THREE.BoxGeometry(0.03, 0.9, 0.03).translate(w - 0.16, 1.05, side * 0.075));
-        for (const y of [0.65, 1.45]) parts.push(new THREE.BoxGeometry(0.025, 0.025, 0.05).translate(w - 0.16, y, side * 0.05));
+        parts.push(new THREE.BoxGeometry(0.03, hy1 - hy0 + 0.1, 0.03).translate(w - 0.16, (hy0 + hy1) / 2, side * 0.075));
+        for (const y of [hy0, hy1]) parts.push(new THREE.BoxGeometry(0.025, 0.025, 0.05).translate(w - 0.16, y, side * 0.05));
       }
       const frameMesh = new THREE.Mesh(mergeGeometries(parts)!, frame);
       frameMesh.castShadow = true;
+      // цельное стекло — почти во всё полотно (зазоры 1 см), в раме — меньше на профиль
+      const inset = s.frameless ? 0.02 : 0.12;
       const pane = s.kind === 'glass'
-        ? new THREE.Mesh(new THREE.BoxGeometry(w - 0.12, h - 0.16, 0.02).translate(w / 2, h / 2, 0), glass)
+        ? new THREE.Mesh(new THREE.BoxGeometry(w - inset, h - inset - 0.04, 0.02).translate(w / 2, h / 2, 0), s.glass ?? glass)
         : new THREE.Mesh(new THREE.BoxGeometry(w - 0.12, h - 0.16, 0.045).translate(w / 2, h / 2, 0), solid);
       pane.castShadow = s.kind !== 'glass';
+      if (s.interior) {
+        frameMesh.layers.set(MAIN_ONLY_LAYER); // пули и камера проверяют все слои — попадания остаются
+        pane.layers.set(MAIN_ONLY_LAYER);
+        frameMesh.castShadow = false;
+      }
       pivot.add(frameMesh, pane);
       this.raycastTargets.push(frameMesh, pane);
       // номер створки: пуля толкает створку (kick), след от пули едет вместе с ней

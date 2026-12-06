@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AABB } from './Level';
+import { LoungerSet } from './Loungers';
 
 // Предметы по фото терм: пластиковые шезлонги с поднятой спинкой, массажные
 // «гусаки» из нержавейки с падающей водой, геодезический купол-глэмпинг, шатёр,
@@ -35,6 +36,12 @@ export function buildLoungers(spots: LoungerSpot[]): { mesh: THREE.InstancedMesh
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   mesh.computeBoundingSphere();
+  // с 05.12.2026 шезлонги подвижные: толкаются и дёргаются от пуль (Loungers.ts);
+  // Game находит контроллер в userData.loungers, Weapon — в userData.dynamic
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const set = new LoungerSet(mesh, spots.map((s) => ({ x: s.x, z: s.z, yaw: HEAD_ROT[s.head] })), colliders);
+  mesh.userData.loungers = set;
+  mesh.userData.dynamic = set;
   return { mesh, colliders };
 }
 

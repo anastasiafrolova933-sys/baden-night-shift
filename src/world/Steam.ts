@@ -1,8 +1,12 @@
 import * as THREE from 'three';
+import { WIND, WIND_GLSL } from './Wind';
 
 // Пар над термальной водой: декабрьский вечер, вода тёплая — над зеркалом стелется
 // дымка и поднимается клочьями. Частицы считает видеокарта (вершинный шейдер по
 // времени), процессор каждый кадр трогает только один uniform.
+//
+// Ветер (с 05.12.2026, Wind.ts): клубы сносит в одну сторону с порывами. У воды воздух
+// почти стоит, выше дует сильнее — снос растёт с возрастом клуба (он поднимается).
 //
 // Каждый «клуб» — плоскость, повёрнутая к камере. Рождается у воды прозрачным,
 // растёт, поднимается, сносится ветром и тает. У самой воды альфа гаснет, поэтому
@@ -23,7 +27,7 @@ function overWater(ar: SteamArea, lx: number, lz: number): boolean {
 const vertexShader = /* glsl */ `
   uniform float time;
   uniform float waterY;
-  uniform vec2 wind;
+  ${WIND_GLSL}
   attribute vec4 aSpawn;   // x, z, фаза 0..1, размер
   attribute vec4 aSeed;    // жизнь (с), скорость подъёма, завихрение, случайное 0..1
   varying vec2 vUv;
@@ -36,7 +40,9 @@ const vertexShader = /* glsl */ `
     float age = fract(time / life + aSpawn.z);
     float rnd = aSeed.w;
     vec3 c = vec3(aSpawn.x, waterY + 0.35 + age * aSeed.y * life, aSpawn.y);
-    c.xz += wind * age * life;
+    float t = age * life;
+    c.xz += uWindDir * (uWindSpeed * 0.6 * (0.5 + 0.5 * age)
+          * (windTravelAt(aSpawn.xy, time) - windTravelAt(aSpawn.xy, time - t)));
     c.xz += vec2(sin(time * 0.31 + rnd * 6.28), cos(time * 0.27 + rnd * 5.1)) * aSeed.z * age;
     float size = aSpawn.w * (0.75 + age * 1.5);
 
@@ -125,25 +131,27 @@ export class Steam {
 
     this.mat = new THREE.ShaderMaterial({
       name: 'Steam',
-      uniforms: THREE.UniformsUtils.merge([
-        THREE.UniformsLib.fog,
-        {
-          tPuff: { value: null },
-          time: { value: 0 },
-          waterY: { value: waterY },
-          wind: { value: new THREE.Vector2(0.16, 0.06) },
-          steamColor: { value: new THREE.Color(0.74, 0.78, 0.86) },
-          glowTint: { value: new THREE.Color(0.45, 0.78, 0.84) },
-          opacity: { value: 0.2 },
-        },
-      ]),
+      uniforms: {
+        ...THREE.UniformsUtils.merge([
+          THREE.UniformsLib.fog,
+          {
+            tPuff: { value: null },
+            time: { value: 0 },
+            waterY: { value: waterY },
+            steamColor: { value: new THREE.Color(0.74, 0.78, 0.86) },
+            glowTint: { value: new THREE.Color(0.45, 0.78, 0.84) },
+            opacity: { value: 0.2 },
+          },
+        ]),
+        ...WIND.uniforms, // общий ветер (по ссылке — обновляет updateWind)
+      },
       vertexShader,
       fragmentShader,
       transparent: true,
       depthWrite: false,
       fog: true,
     });
-    this.mat.uniforms.tPuff.value = makePuffAtlas();
+    this.mat.uniforms.tPuff.value = puffAtlas();
 
     this.mesh = new THREE.Mesh(geo, this.mat);
     this.mesh.frustumCulled = false; // клубы двигает шейдер — рамка геометрии не годится
@@ -153,6 +161,14 @@ export class Steam {
   update(time: number): void {
     this.mat.uniforms.time.value = time;
   }
+}
+
+let sharedPuffs: THREE.CanvasTexture | null = null;
+
+/** Общий атлас клубов (пар бассейнов, пар изо рта и от тела) — рисуется один раз. */
+export function puffAtlas(): THREE.CanvasTexture {
+  sharedPuffs ??= makePuffAtlas();
+  return sharedPuffs;
 }
 
 /** Атлас 2×2 из четырёх рваных «клубов» (альфа), края ячеек строго прозрачные. */

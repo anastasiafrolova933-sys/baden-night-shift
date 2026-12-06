@@ -20,7 +20,29 @@ const R = 0.45;      // радиус зомби с запасом
 const LEVELS = 2;
 const NONE = -1e9;   // яруса нет
 
-interface AABBLike { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; }
+interface AABBLike { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; noFloor?: boolean; }
+
+/**
+ * Узкий проём (дверь сауны ~1 м): по общему правилу поле его не видит — клетки у косяков
+ * заняты по радиусу зомби, а свободный проход нужен от 2,4 м. Для таких дверей поле
+ * «прорезается» полосой по оси проёма, а зомби у двери подруливают на ось (steerThrough),
+ * чтобы толпа не застревала на косяках. В самом проёме радиус столкновения меньше
+ * (Level.resolveCapsule) — гости «протискиваются».
+ */
+export interface Passage {
+  /** Середина проёма на оси стены. */
+  x: number;
+  z: number;
+  /** Единичный вектор вдоль стены (поперёк прохода). */
+  ux: number;
+  uz: number;
+  /** Полуширина свободного проёма. */
+  half: number;
+  /** Насколько резать поле по обе стороны от оси стены (полтолщины стены + подход). */
+  depth: number;
+  /** Пол проёма. */
+  y: number;
+}
 
 export class FlowField {
   private readonly nx: number;
@@ -37,6 +59,9 @@ export class FlowField {
   private queue: Int32Array;
   private cooldown = 0;
   private lastTarget = new THREE.Vector3(1e9, 0, 1e9);
+  private readonly passages: ReadonlyArray<Passage>;
+  /** Полки и печи саун (noFloor): кто стоит на них, для поиска стоит на полу под ними. */
+  private readonly perches: ReadonlyArray<AABBLike>;
 
   constructor(level: Level) {
     const b = level.bounds;
@@ -53,6 +78,7 @@ export class FlowField {
     this.queue = new Int32Array(n * LEVELS);
 
     const cols = level.allColliders();
+    this.perches = cols.filter((c) => c.noFloor);
     // корзины 4 × 4 м: клетка проверяет только коллайдеры рядом (арена ~100 м, коллайдеров ~1500)
     const BK = 4;
     const bnx = Math.ceil((this.nx * CELL) / BK);
@@ -73,6 +99,9 @@ export class FlowField {
       for (let changed = true; changed; ) {
         changed = false;
         for (const c of under) {
+          // полки и печь саун — только препятствие: если игрок залез на полок, поиск идёт
+          // от пола под ним (иначе полок — «остров», и зомби снаружи не нашли бы дверь)
+          if (c.noFloor) continue;
           if (c.minY <= h + STEP && c.maxY > h) {
             h = c.maxY;
             changed = true;
@@ -129,6 +158,75 @@ export class FlowField {
         }
       }
     }
+    // 3) узкие двери (сауны): полоса по оси проёма проходима
+    this.passages = level.passages;
+    for (const p of this.passages) this.carve(p);
+  }
+
+  /** Освободить клетки полосы проёма (только на уровне его пола). */
+  private carve(p: Passage): void {
+    const nx = -p.uz;
+    const nz = p.ux;
+    const ex = Math.abs(p.ux) * p.half + Math.abs(nx) * p.depth;
+    const ez = Math.abs(p.uz) * p.half + Math.abs(nz) * p.depth;
+    for (let iz = this.cellZ(p.z - ez); iz <= this.cellZ(p.z + ez); iz++) {
+      for (let ix = this.cellX(p.x - ex); ix <= this.cellX(p.x + ex); ix++) {
+        const dx = this.x0 + (ix + 0.5) * CELL - p.x;
+        const dz = this.z0 + (iz + 0.5) * CELL - p.z;
+        if (Math.abs(dx * p.ux + dz * p.uz) > p.half || Math.abs(dx * nx + dz * nz) > p.depth) continue;
+        for (let L = 0; L < LEVELS; L++) {
+          const k = L * this.n + iz * this.nx + ix;
+          if (Math.abs(this.floor[k] - p.y) <= STEP) this.blocked[k] = 0;
+        }
+      }
+    }
+  }
+
+  /** Шагов до игрока от точки (−1 — оттуда пути нет). */
+  distAt(x: number, z: number, y: number): number {
+    const k = this.node(this.cellZ(z) * this.nx + this.cellX(x), y);
+    return this.blocked[k] ? -1 : this.dist[k];
+  }
+
+  /**
+   * Зомби рядом с узким проёмом, и маршрут к игроку идёт сквозь него: направление на ось
+   * проёма — сначала встать напротив, потом пройти насквозь. false — проёма рядом нет
+   * или идти не через него (тогда — обычное поле).
+   */
+  steerThrough(x: number, z: number, y: number, out: THREE.Vector3): boolean {
+    for (const p of this.passages) {
+      if (Math.abs(y - p.y) > 0.6) continue;
+      const dx = x - p.x;
+      const dz = z - p.z;
+      const nx = -p.uz;
+      const nz = p.ux;
+      const a = dx * p.ux + dz * p.uz;
+      const n = dx * nx + dz * nz;
+      if (Math.abs(n) > p.depth + 1.4 || Math.abs(a) > p.half + 1.2) continue;
+      const side = n >= 0 ? 1 : -1;
+      // сквозь проём — если по ту сторону до игрока ближе, чем перед ним
+      const off = p.depth + 0.3;
+      const here = this.distAt(p.x + nx * side * off, p.z + nz * side * off, p.y);
+      const there = this.distAt(p.x - nx * side * off, p.z - nz * side * off, p.y);
+      if (here < 0 || there < 0 || there >= here) continue;
+      let tx: number;
+      let tz: number;
+      if (Math.abs(a) > p.half - 0.25 && Math.abs(n) > p.depth * 0.6) {
+        // сбоку от проёма — сначала на ось, напротив двери
+        const back = Math.max(0.55, Math.abs(n) * 0.6);
+        tx = p.x + nx * side * back;
+        tz = p.z + nz * side * back;
+      } else {
+        // на оси или уже в проёме — насквозь
+        tx = p.x - nx * side * (p.depth + 0.7);
+        tz = p.z - nz * side * (p.depth + 0.7);
+      }
+      out.set(tx - x, 0, tz - z);
+      if (out.lengthSq() < 1e-6) return false;
+      out.normalize();
+      return true;
+    }
+    return false;
   }
 
   /** Пересчёт поля (внутри троттлинг по времени и сдвигу цели). */
@@ -215,23 +313,37 @@ export class FlowField {
     const N = this.nx;
     const n = this.n;
     this.dist.fill(-1);
+    // игрок залез на полок или печь сауны: поиск — от пола под ним (полок — не пол, см.
+    // stack), иначе старт не нашёлся бы на уровне игрока и зомби потеряли бы дорогу
+    for (const c of this.perches) {
+      if (tx >= c.minX - 0.1 && tx <= c.maxX + 0.1 && tz >= c.minZ - 0.1 && tz <= c.maxZ + 0.1 && ty > c.maxY - 0.15 && ty < c.maxY + 0.5) {
+        ty = c.minY;
+        break;
+      }
+    }
     const sx0 = this.cellX(tx);
     const sz0 = this.cellZ(tz);
     let start = this.node(sz0 * N + sx0, ty);
-    // игрок у стены или на препятствии — ближайший свободный узел его уровня
+    // игрок у стены или на препятствии — ближайший (по расстоянию, а не первый по обходу
+    // кольца: с полка сауны «первый» оказывался в 2 м сбоку, и зомби не дотягивались)
+    // свободный узел его уровня
     if (!this.usable(start, ty)) {
-      outer: for (let r = 1; r < 10; r++) {
-        for (let dz = -r; dz <= r; dz++) {
-          for (let dx = -r; dx <= r; dx++) {
-            const nx = sx0 + dx;
-            const nz = sz0 + dz;
-            if (nx < 0 || nz < 0 || nx >= N || nz >= this.nz) continue;
-            for (let L = 0; L < LEVELS; L++) {
-              const m = L * n + nz * N + nx;
-              if (this.usable(m, ty)) {
-                start = m;
-                break outer;
-              }
+      let best = Infinity;
+      for (let dz = -9; dz <= 9; dz++) {
+        for (let dx = -9; dx <= 9; dx++) {
+          const nx = sx0 + dx;
+          const nz = sz0 + dz;
+          if (nx < 0 || nz < 0 || nx >= N || nz >= this.nz) continue;
+          const ex = this.x0 + (nx + 0.5) * CELL - tx;
+          const ez = this.z0 + (nz + 0.5) * CELL - tz;
+          const d2 = ex * ex + ez * ez;
+          if (d2 >= best) continue;
+          for (let L = 0; L < LEVELS; L++) {
+            const m = L * n + nz * N + nx;
+            if (this.usable(m, ty)) {
+              start = m;
+              best = d2;
+              break;
             }
           }
         }

@@ -1,72 +1,27 @@
 import * as THREE from 'three';
-import { CONFIG } from '../core/config';
+import { WEAPONS } from '../core/config';
+import type { ShellKind, WeaponDef } from '../core/config';
 import { events } from '../core/EventBus';
 import type { Effects, HitKind } from '../core/Effects';
 import type { Sound } from '../core/Sound';
 import type { Level } from '../world/Level';
 import type { Zombie } from '../enemies/Zombie';
 import type { ThirdPersonCamera } from './ThirdPersonCamera';
+import { surfaceOf, type SurfaceInfo } from '../world/surfaceKind';
+import type { DynamicTarget } from '../world/Loungers';
 
-const W = CONFIG.weapon;
+/** Смена оружия: опустить старое, поднять новое, с. */
+const SW_LOWER = 0.22;
+const SW_RAISE = 0.33;
 
 const _dir = new THREE.Vector3();
 const _origin = new THREE.Vector3();
 const _end = new THREE.Vector3();
 const _n = new THREE.Vector3();
 const _m4 = new THREE.Matrix4();
-
-interface SurfaceInfo { kind: HitKind; color: number; }
-
-/**
- * Вид поверхности по материалу (кэш в userData материала): метка из Surfaces (снег, дерево,
- * металл, стекло, камень) или по свойствам — прозрачное = стекло, metalness ≥ 0,5 = металл,
- * коричневое = дерево, остальное — камень/штукатурка (пыль цвета поверхности).
- */
-function surfaceOf(obj: THREE.Object3D): SurfaceInfo {
-  const raw = (obj as THREE.Mesh).material;
-  const mat = (Array.isArray(raw) ? raw[0] : raw) as THREE.MeshStandardMaterial | undefined;
-  if (!mat) return { kind: 'stone', color: 0xbdbab4 };
-  const cached = mat.userData.surfaceInfo as SurfaceInfo | undefined;
-  if (cached) return cached;
-  const tag = mat.userData.hit as HitKind | undefined;
-  let info: SurfaceInfo;
-  if (tag) {
-    info = { kind: tag, color: (mat.userData.dust as number | undefined) ?? 0xbdbab4 };
-  } else if (mat.transparent && mat.opacity < 0.9) {
-    info = { kind: 'glass', color: 0xe6f4ff };
-  } else if ((mat.metalness ?? 0) >= 0.5) {
-    info = { kind: 'metal', color: 0xffc46a };
-  } else {
-    const c = averageColor(mat);
-    const hsl = c.getHSL({ h: 0, s: 0, l: 0 });
-    const woody = hsl.h > 0.03 && hsl.h < 0.14 && hsl.s > 0.22 && hsl.l > 0.1 && hsl.l < 0.7;
-    info = woody
-      ? { kind: 'wood', color: c.getHex() }
-      : { kind: 'stone', color: c.clone().lerp(new THREE.Color(0xd9d6d0), 0.45).getHex() };
-  }
-  mat.userData.surfaceInfo = info;
-  return info;
-}
-
-/** Средний цвет материала: цвет × средний цвет текстуры (canvas или картинка, 8 × 8). */
-function averageColor(mat: THREE.MeshStandardMaterial): THREE.Color {
-  const c = mat.color ? mat.color.clone() : new THREE.Color(0xbbbbbb);
-  const img = mat.map?.image as (CanvasImageSource & { width?: number }) | undefined;
-  if (!img || !img.width) return c;
-  try {
-    const cv = document.createElement('canvas');
-    cv.width = cv.height = 8;
-    const x = cv.getContext('2d', { willReadFrequently: true })!;
-    x.drawImage(img, 0, 0, 8, 8);
-    const d = x.getImageData(0, 0, 8, 8).data;
-    let r = 0, g = 0, b = 0;
-    for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
-    const n = d.length / 4;
-    return c.multiply(new THREE.Color().setRGB(r / n / 255, g / n / 255, b / n / 255, THREE.SRGBColorSpace));
-  } catch {
-    return c;
-  }
-}
+const _center = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _upv = new THREE.Vector3();
 
 /** Нормаль грани в мире, развёрнутая к стрелку (у instanced — с матрицей экземпляра). */
 function hitNormal(h: THREE.Intersection, dir: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
@@ -85,21 +40,102 @@ function hitNormal(h: THREE.Intersection, dir: THREE.Vector3, out: THREE.Vector3
   return out;
 }
 
-// Hitscan-винтовка: рейкаст из центра экрана, разброс, отдача,
-// магазин с перезарядкой, трассер от дула и вспышка.
+/** Что передаёт игра для разброса: насколько быстро идём (1 — шаг), в воздухе ли. */
+export interface ShotContext { moveK: number; airborne: boolean; }
+
+// Стрельба: пять видов оружия (config.WEAPONS). Хитскан из центра экрана: разброс
+// по кругу (от бедра, в прицеле, + от движения, прыжка и очереди), падение урона с
+// дистанцией, пробитие стекла и (у снайперской и пулемёта) зомби насквозь, дробь —
+// сноп лучей. Свой магазин у каждого ствола, перезарядка (у дробовика — по патрону,
+// огонь её прерывает), помповое цевьё и продольный затвор, смена оружия с паузой.
 export class Weapon {
-  mag = W.magSize;
+  /** Какое оружие в руках (модель), и к какому идёт смена. */
+  index = 0;
+  private target = 0;
+  /** Патроны в магазине у каждого ствола (сохраняются при смене). */
+  readonly mags: number[] = WEAPONS.map((w) => w.magSize);
   reloading = false;
+  /** Раскачка ствола очередью, рад (спадает сама). */
+  bloom = 0;
 
   private reloadLeft = 0;
+  private reloadTotal = 1;
+  private reloadEmpty = false;
   private cooldown = 0;
+  /** С момента выстрела — для цевья и затвора; cycleDone — гильза уже выброшена. */
+  private cycleT = 99;
+  private cycleDone = true;
+  private switchT = -1;
   private raycaster = new THREE.Raycaster();
   private flash: THREE.PointLight;
+  /** Выброс гильзы (Game рисует её от окна ствольной коробки). */
+  onEject: ((kind: ShellKind) => void) | null = null;
 
   constructor(private effects: Effects, private level: Level, scene: THREE.Scene, private sound: Sound) {
     this.raycaster.layers.enableAll(); // попадания и в интерьер (слой «только основная камера»)
     this.flash = new THREE.PointLight(0xffb066, 0, 9, 2);
     scene.add(this.flash);
+  }
+
+  /** Оружие в руках без смены (начало игры, сохранённый выбор). */
+  setInitial(i: number): void {
+    if (Number.isInteger(i) && i >= 0 && i < WEAPONS.length) this.index = this.target = i;
+  }
+
+  /** Оружие в руках. */
+  get def(): WeaponDef { return WEAPONS[this.index]; }
+  /** Номер оружия, к которому идёт смена (или в руках). */
+  get targetIndex(): number { return this.target; }
+  /** Оружие, к которому идёт смена (для HUD — имя сразу новое). */
+  get targetDef(): WeaponDef { return WEAPONS[this.target]; }
+  get mag(): number { return this.mags[this.index]; }
+  get switching(): boolean { return this.switchT >= 0; }
+
+  /** Насколько опущено оружие при смене: 0 — в руках, 1 — внизу. */
+  get switchLower(): number {
+    if (this.switchT < 0) return 0;
+    return this.switchT < SW_LOWER ? this.switchT / SW_LOWER : Math.max(0, 1 - (this.switchT - SW_LOWER) / SW_RAISE);
+  }
+
+  /** Доля перезарядки 0…1 (для магазина на модели), −1 — не идёт. */
+  get reloadProgress(): number {
+    if (!this.reloading || this.def.perShell) return -1;
+    return THREE.MathUtils.clamp(1 - this.reloadLeft / this.reloadTotal, 0, 1);
+  }
+
+  /** Доля цикла цевья/затвора 0…1 (середина — гильза вылетает), −1 — не идёт. */
+  get cycleProgress(): number {
+    const d = this.def;
+    if (d.cycleAt <= 0) return -1;
+    const dur = d.interval * 0.45;
+    const k = (this.cycleT - (d.cycleAt - dur * 0.5)) / dur;
+    return k < 0 || k > 1 ? -1 : k;
+  }
+
+  /** Текущий разброс, рад. */
+  spreadNow(aiming: boolean, ctx: ShotContext): number {
+    const d = this.def;
+    const base = aiming ? d.spreadAim : d.spreadHip;
+    return base + ctx.moveK * 0.008 * (aiming ? 0.5 : 1) + (ctx.airborne ? 0.02 : 0) + this.bloom;
+  }
+
+  /** Взять оружие i (0…4). */
+  select(i: number): void {
+    if (i < 0 || i >= WEAPONS.length || i === this.target) return;
+    if (this.switchT < 0 && i === this.index) return;
+    const lower = this.switchLower;
+    this.target = i;
+    if (this.switchT < 0) this.switchT = 0;
+    else if (this.switchT >= SW_LOWER) this.switchT = lower * SW_LOWER; // поднимали — снова опускаем
+    this.reloading = false;
+    this.cycleDone = true;
+    this.sound.weaponSwitch();
+  }
+
+  /** Колесо мыши: следующее / предыдущее. */
+  cycle(dir: number): void {
+    const n = WEAPONS.length;
+    this.select((((this.target + dir) % n) + n) % n);
   }
 
   update(
@@ -108,96 +144,177 @@ export class Weapon {
     wantReload: boolean,
     camera: ThirdPersonCamera,
     muzzle: THREE.Vector3,
-    zombies: Zombie[]
+    zombies: Zombie[],
+    ctx: ShotContext = { moveK: 0, airborne: false }
   ): void {
+    const d = this.def;
     this.cooldown = Math.max(0, this.cooldown - dt);
     this.flash.intensity *= Math.exp(-30 * dt);
+    this.bloom = Math.max(0, this.bloom - dt * Math.max(d.bloomMax, 0.01) * 2.5);
+
+    // помповое цевьё / затвор: гильза вылетает в середине хода
+    this.cycleT += dt;
+    if (!this.cycleDone && d.cycleAt > 0 && this.cycleT >= d.cycleAt) {
+      this.cycleDone = true;
+      this.sound.cycle(d.id);
+      this.onEject?.(d.shell);
+    }
+
+    // смена оружия: опустили — подменили модель — подняли
+    if (this.switchT >= 0) {
+      this.switchT += dt;
+      if (this.switchT >= SW_LOWER && this.index !== this.target) {
+        this.index = this.target;
+        this.bloom = 0;
+        this.cycleT = 99;
+        this.cooldown = 0;
+      }
+      if (this.switchT >= SW_LOWER + SW_RAISE) this.switchT = -1;
+      return;
+    }
 
     if (this.reloading) {
       this.reloadLeft -= dt;
-      if (this.reloadLeft <= 0) {
+      if (d.perShell) {
+        // дробовик: выстрел прерывает перезарядку, если в магазине уже есть патрон
+        if (wantFire && this.mag > 0 && this.reloadTotal - this.reloadLeft > 0.12) {
+          this.reloading = false;
+        } else if (this.reloadLeft <= 0) {
+          this.mags[this.index]++;
+          this.sound.shellIn();
+          if (this.mag >= d.magSize) {
+            this.reloading = false;
+            if (this.reloadEmpty) {
+              // ствол был пуст — передёрнуть цевьё (дослать патрон)
+              this.cycleT = d.cycleAt - 0.01;
+              this.cycleDone = true;
+              this.cooldown = 0.35;
+              this.sound.cycle(d.id);
+            }
+          } else {
+            this.reloadLeft += d.reloadTime;
+            this.reloadTotal = d.reloadTime;
+          }
+        }
+      } else if (this.reloadLeft <= 0) {
         this.reloading = false;
-        this.mag = W.magSize;
+        this.mags[this.index] = d.magSize;
       }
-      return;
+      if (this.reloading) return;
     }
-    if ((wantReload && this.mag < W.magSize) || this.mag === 0) {
+    if ((wantReload && this.mag < d.magSize) || this.mag === 0) {
       this.startReload();
       return;
     }
-    if (wantFire && this.cooldown <= 0) this.shoot(camera, muzzle, zombies);
+    if (wantFire && this.cooldown <= 0) this.shoot(camera, muzzle, zombies, ctx);
   }
 
-  shoot(camera: ThirdPersonCamera, muzzle: THREE.Vector3, zombies: Zombie[]): void {
-    if (this.mag <= 0 || this.reloading) return;
-    this.cooldown = W.fireInterval;
-    this.mag--;
+  shoot(camera: ThirdPersonCamera, muzzle: THREE.Vector3, zombies: Zombie[], ctx: ShotContext = { moveK: 0, airborne: false }): void {
+    if (this.mag <= 0 || this.reloading || this.switchT >= 0) return;
+    const d = this.def;
+    this.cooldown = d.interval;
+    this.mags[this.index]--;
 
-    // направление — из центра экрана (куда смотрит прицел)
+    // направление — из центра экрана (куда смотрит прицел); разброс — по кругу
     const cam = camera.camera;
-    cam.getWorldDirection(_dir);
-    const spread = camera.isAiming ? W.spreadAim : W.spreadHip;
-    _dir.x += (Math.random() - 0.5) * 2 * spread;
-    _dir.y += (Math.random() - 0.5) * 2 * spread;
-    _dir.z += (Math.random() - 0.5) * 2 * spread;
-    _dir.normalize();
+    cam.getWorldDirection(_center);
+    _right.setFromMatrixColumn(cam.matrixWorld, 0);
+    _upv.setFromMatrixColumn(cam.matrixWorld, 1);
+    const spread = this.spreadNow(camera.isAiming, ctx);
     // старт луча — на уровне игрока, чтобы не задевать препятствия позади камеры
-    _origin.copy(cam.position).addScaledVector(_dir, camera.lastDist + 0.2);
+    _origin.copy(cam.position).addScaledVector(_center, camera.lastDist + 0.2);
 
     const targets: THREE.Object3D[] = [...this.level.raycastTargets];
     for (const z of zombies) {
       if (!z.isDead) targets.push(...z.hitMeshes);
     }
 
-    this.raycaster.set(_origin, _dir);
-    this.raycaster.far = W.range;
-    const hits = this.raycaster.intersectObjects(targets, false);
-    // стекло пуля пробивает (до двух слоёв): трещина, осколки — и летит дальше
-    let glassLeft = 2;
-    let hit: THREE.Intersection | null = null;
-    for (const h of hits) {
-      if (!h.object.userData.zombie && !h.object.userData.water) {
-        const surf = surfaceOf(h.object);
-        if (surf.kind === 'glass' && glassLeft > 0) {
-          glassLeft--;
-          this.hitSurface(h, surf, _dir);
-          continue;
-        }
-      }
-      hit = h;
-      break;
-    }
-    if (hit) {
-      _end.copy(hit.point);
-      const zombie = hit.object.userData.zombie as Zombie | undefined;
-      if (zombie) {
-        zombie.health.damage(W.damage);
-        this.effects.blood(_end);
-      } else if (hit.object.userData.water) {
-        this.effects.splash(_end);
-        this.impactSound('water', _end);
-      } else {
-        this.hitSurface(hit, surfaceOf(hit.object), _dir);
-      }
-    } else {
-      _end.copy(_origin).addScaledVector(_dir, W.range);
+    // у дробовика звуков попаданий не больше двух, трассеров — три
+    let sounds = d.pellets > 1 ? 2 : 3;
+    for (let p = 0; p < d.pellets; p++) {
+      const r = spread * Math.sqrt(Math.random());
+      const a = Math.random() * Math.PI * 2;
+      _dir.copy(_center)
+        .addScaledVector(_right, Math.cos(a) * r)
+        .addScaledVector(_upv, Math.sin(a) * r)
+        .normalize();
+      sounds -= this.fireRay(d, targets, sounds > 0, d.pellets > 1);
+      if (d.pellets === 1 || p % 3 === 0) this.effects.tracer(muzzle, _end);
     }
 
-    this.effects.tracer(muzzle, _end);
+    this.bloom = Math.min(d.bloomMax, this.bloom + d.bloom);
     this.flash.position.copy(muzzle);
-    this.flash.intensity = 60;
-    this.sound.shot();
+    this.flash.intensity = d.flash;
+    this.effects.muzzle(muzzle, _center, d.flash / 60);
+    this.sound.shot(d.id);
     events.emit('shotFired');
-    camera.kick(W.recoil);
+    camera.kick(d.recoil * (camera.isAiming ? 0.75 : 1), d.recoilYaw);
+    // автоматика выбрасывает гильзу сразу, помпа и затвор — при передёргивании
+    if (d.cycleAt > 0) {
+      this.cycleT = 0;
+      this.cycleDone = false;
+    } else {
+      this.onEject?.(d.shell);
+    }
+  }
+
+  /**
+   * Один луч (пуля или дробина) по _dir от _origin: стекло пробивает до двух слоёв,
+   * зомби — до def.pierce насквозь (каждый следующий — урон × 0,7). Конец луча — в _end.
+   * Возвращает, сколько звуков попадания издано (0/1).
+   */
+  private fireRay(d: WeaponDef, targets: THREE.Object3D[], withSound: boolean, pellet: boolean): number {
+    this.raycaster.set(_origin, _dir);
+    this.raycaster.far = d.range;
+    const hits = this.raycaster.intersectObjects(targets, false);
+    let glassLeft = 2;
+    let pierceLeft = d.pierce;
+    let mul = 1;
+    let played = 0;
+    const struck = new Set<Zombie>();
+    for (const h of hits) {
+      const zombie = h.object.userData.zombie as Zombie | undefined;
+      if (zombie) {
+        if (struck.has(zombie) || zombie.isDead) continue; // второй хитбокс того же зомби
+        struck.add(zombie);
+        const head = h.object.userData.head === true;
+        const fall = falloff(d, h.distance);
+        zombie.takeHit(d.damage * fall * mul * (head ? d.headMul : 1), _dir, h.point, head, d.knock * fall);
+        this.effects.blood(h.point, pellet ? 0.5 : head ? 1.5 : 1);
+        if (pierceLeft-- > 0) { mul *= 0.7; continue; }
+        _end.copy(h.point);
+        return played;
+      }
+      if (h.object.userData.water) {
+        this.effects.splash(h.point);
+        if (withSound) { this.impactSound('water', h.point); played = 1; }
+        _end.copy(h.point);
+        return played;
+      }
+      const surf = surfaceOf(h.object);
+      if (surf.kind === 'glass' && glassLeft > 0) {
+        glassLeft--;
+        this.hitSurface(h, surf, _dir, withSound && !played);
+        if (withSound && !played) played = 1;
+        continue;
+      }
+      this.hitSurface(h, surf, _dir, withSound && !played, d.knock * falloff(d, h.distance) * mul);
+      _end.copy(h.point);
+      return withSound && !played ? 1 : played;
+    }
+    _end.copy(_origin).addScaledVector(_dir, d.range);
+    return played;
   }
 
   /** Попадание в поверхность: частицы и след по материалу, звук, толчок створки двери. */
-  private hitSurface(h: THREE.Intersection, surf: SurfaceInfo, dir: THREE.Vector3): void {
+  private hitSurface(h: THREE.Intersection, surf: SurfaceInfo, dir: THREE.Vector3, withSound = true, power = 0): void {
     const n = hitNormal(h, dir, _n);
     const leaf = h.object.userData.doorLeaf as number | undefined;
-    this.effects.surfaceHit(h.point, n, surf.kind, surf.color, leaf !== undefined ? h.object : null);
+    const dyn = h.object.userData.dynamic as DynamicTarget | undefined;
+    this.effects.surfaceHit(h.point, n, surf.kind, surf.color, leaf !== undefined ? h.object : null, !dyn);
     if (leaf !== undefined) this.level.doors.kick(leaf, dir);
-    this.impactSound(surf.kind, h.point);
+    if (dyn) dyn.hit(h.instanceId, h.point, dir, power); // шезлонг дёргается и отъезжает
+    if (withSound) this.impactSound(surf.kind, h.point);
   }
 
   private impactSound(kind: HitKind | 'water', at: THREE.Vector3): void {
@@ -209,14 +326,35 @@ export class Weapon {
   readonly listener = new THREE.Vector3();
 
   private startReload(): void {
+    const d = this.def;
     this.reloading = true;
-    this.reloadLeft = W.reloadTime;
-    this.sound.reload();
+    this.reloadEmpty = this.mag === 0;
+    if (d.perShell) {
+      this.reloadLeft = (d.reloadStart ?? 0.3) + d.reloadTime;
+      this.reloadTotal = this.reloadLeft;
+    } else {
+      this.reloadLeft = this.reloadTotal = d.reloadTime;
+    }
+    this.sound.reload(d.id, d.reloadTime, this.reloadEmpty);
   }
 
+  /** Новая игра: все магазины полные, оружие в руках то же. */
   reset(): void {
-    this.mag = W.magSize;
+    for (let i = 0; i < WEAPONS.length; i++) this.mags[i] = WEAPONS[i].magSize;
+    this.index = this.target;
     this.reloading = false;
     this.cooldown = 0;
+    this.bloom = 0;
+    this.switchT = -1;
+    this.cycleT = 99;
+    this.cycleDone = true;
   }
+}
+
+/** Доля урона на дистанции: до falloff[0] — полный, к falloff[1] — падает до falloff[2]. */
+function falloff(d: WeaponDef, dist: number): number {
+  const [a, b, min] = d.falloff;
+  if (dist <= a || b <= a) return 1;
+  if (dist >= b) return min;
+  return 1 + (min - 1) * ((dist - a) / (b - a));
 }

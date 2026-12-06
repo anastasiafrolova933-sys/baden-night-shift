@@ -5,6 +5,10 @@ import { events } from '../core/EventBus';
 import { Health } from '../systems/Health';
 import { findBone } from '../core/ModelLoader';
 import { selectedCharacter } from '../core/characters';
+import { WEAPONS } from '../core/config';
+import type { WeaponId } from '../core/config';
+import { animateWeapon, buildWeaponModel } from './Arsenal';
+import type { WeaponModel } from './Arsenal';
 import type { CharacterAsset } from '../core/ModelLoader';
 import type { Input } from '../core/Input';
 import type { Level } from '../world/Level';
@@ -46,8 +50,22 @@ export class PlayerController {
    */
   private finishedAction: THREE.AnimationAction | null = null;
   private deathPlayed = false;
-  rifleProp: THREE.Group | null = null;   // доступ для подгонки позы
+  rifleProp: THREE.Group | null = null;   // оружие в руках (доступ для подгонки позы)
   beardProp: THREE.Mesh | null = null;
+  /** Модели всех стволов (видна одна — в руках) и текущая. */
+  private readonly guns = new Map<WeaponId, WeaponModel>();
+  private gun: WeaponModel | null = null;
+  private weaponId: WeaponId = WEAPONS[0].id;
+  /** Состояние оружия для анимации (задаёт Game из Weapon каждый кадр). */
+  weaponLower = 0;
+  weaponReload = -1;
+  weaponCycle = -1;
+  /** Множитель скорости от веса оружия. */
+  moveMul = 1;
+  /** Фактическая скорость по земле, м/с (для разброса пуль и звука шагов). */
+  speedNow = 0;
+  /** Толчок оружия в руках после выстрела (затухает). */
+  private gunKick = 0;
   private handBone: THREE.Bone | null = null;
   private headBone: THREE.Bone | null = null;
 
@@ -214,49 +232,49 @@ export class PlayerController {
       this.beardProp = beard;
     }
 
-    // винтовка (метры): штурмовая, ~0,9 м — ствольная коробка, цевьё, магазин, рукоять,
-    // приклад, планка с прицелом. Вперёд — по −z персонажа
-    const rifle = new THREE.Group();
-    const metal = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.42, metalness: 0.65 });
-    const polymer = new THREE.MeshStandardMaterial({ color: 0x2f3134, roughness: 0.75, metalness: 0.05 });
-    const wood = new THREE.MeshStandardMaterial({ color: 0x5b3a22, roughness: 0.6 });
-    const part = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number, rx = 0) => {
-      const mesh = new THREE.Mesh(geo, m);
-      mesh.position.set(x, y, z);
-      mesh.rotation.x = rx;
-      rifle.add(mesh);
-      return mesh;
-    };
-    part(new THREE.BoxGeometry(0.045, 0.08, 0.4), metal, 0, 0, 0);                          // ствольная коробка
-    part(new THREE.BoxGeometry(0.05, 0.065, 0.24), wood, 0, -0.005, -0.31);                 // цевьё
-    part(new THREE.CylinderGeometry(0.012, 0.012, 0.3, 8), metal, 0, 0.018, -0.55, Math.PI / 2); // ствол
-    part(new THREE.CylinderGeometry(0.018, 0.016, 0.07, 8), metal, 0, 0.018, -0.72, Math.PI / 2); // дульный тормоз
-    part(new THREE.BoxGeometry(0.008, 0.04, 0.012), metal, 0, 0.05, -0.66);                 // мушка
-    part(new THREE.BoxGeometry(0.03, 0.17, 0.065), polymer, 0, -0.12, -0.07, 0.32);         // магазин с изгибом
-    part(new THREE.BoxGeometry(0.034, 0.11, 0.05), polymer, 0, -0.085, 0.11, -0.35);        // пистолетная рукоять
-    part(new THREE.BoxGeometry(0.04, 0.1, 0.26), wood, 0, -0.03, 0.33, -0.08);              // приклад
-    part(new THREE.BoxGeometry(0.022, 0.018, 0.2), metal, 0, 0.05, -0.02);                  // планка
-    part(new THREE.BoxGeometry(0.03, 0.035, 0.08), metal, 0, 0.075, -0.01);                 // коллиматор
-    rifle.traverse((m) => { m.castShadow = true; });
-    const tip = new THREE.Object3D();
-    tip.position.set(0, 0.018, -0.76);
-    rifle.add(tip);
-    rifle.visible = !!this.handBone;
-    this.mesh.add(rifle);
-    this.rifleProp = rifle;
-    if (this.handBone) this.muzzleAnchor = tip;
+    // оружие (Arsenal): все пять моделей у руки, видна одна — та, что в руках
+    for (const def of WEAPONS) {
+      const m = buildWeaponModel(def.id);
+      m.group.visible = false;
+      this.mesh.add(m.group);
+      this.guns.set(def.id, m);
+    }
+    this.setWeapon(this.weaponId);
+  }
+
+  /** Показать в руках оружие id (дуло — якорь для трассеров и вспышки). */
+  setWeapon(id: WeaponId): void {
+    this.weaponId = id;
+    if (this.guns.size === 0) return; // модель героя ещё не загрузилась — покажем при загрузке
+    for (const [gid, m] of this.guns) m.group.visible = gid === id && !!this.handBone;
+    this.gun = this.guns.get(id) ?? null;
+    this.rifleProp = this.gun?.group ?? null;
+    if (this.handBone && this.gun) this.muzzleAnchor = this.gun.tip;
+  }
+
+  /**
+   * Окно выброса гильз в мире и направление вылета: вправо, вверх и немного назад
+   * от героя. Без модели оружия — от дула назад.
+   */
+  ejectWorld(pos: THREE.Vector3, dir: THREE.Vector3): void {
+    if (this.gun && this.gun.group.visible) this.gun.port.getWorldPosition(pos);
+    else this.muzzleAnchor.getWorldPosition(pos);
+    dir.set(1, 0.75, 0.35).applyQuaternion(this.mesh.quaternion).normalize();
   }
 
   /** Пропы следуют за костями: позиция — мировая позиция кости в координатах персонажа. */
   private updateProps(): void {
     if (!this.model) return;
-    if (this.handBone && this.rifleProp) {
+    if (this.handBone && this.gun) {
+      const g = this.gun.group;
       this.handBone.getWorldPosition(_bone);
       this.mesh.worldToLocal(_bone);
-      this.rifleProp.position.set(_bone.x, _bone.y + 0.02, _bone.z - 0.1);
-      this.rifleProp.rotation.x = this.camera.isAiming
-        ? THREE.MathUtils.clamp(this.camera.pitch, -0.8, 0.8)
-        : 0;
+      // смена оружия: ствол уходит вниз-назад и возвращается; выстрел толкает его в плечо
+      const low = this.weaponLower;
+      g.position.set(_bone.x, _bone.y + 0.02 - low * 0.28, _bone.z - 0.1 + low * 0.12 + this.gunKick * 0.07);
+      g.rotation.x = (this.camera.isAiming ? THREE.MathUtils.clamp(this.camera.pitch, -0.8, 0.8) : 0)
+        - low * 1.0 + this.gunKick * 0.16;
+      animateWeapon(this.gun, this.weaponReload, this.weaponCycle);
     }
   }
 
@@ -278,8 +296,10 @@ export class PlayerController {
     this.currentAction = name;
   }
 
-  /** Короткая анимация выстрела, когда стоим на месте. */
+  /** Короткая анимация выстрела, когда стоим на месте; оружие толкает в плечо. */
   private onShot(): void {
+    const heavy = this.weaponId === 'shotgun' || this.weaponId === 'sniper';
+    this.gunKick = Math.min(1, this.gunKick + (heavy ? 1 : 0.35));
     if (!this.mixer || !this.grounded) return;
     if (this.currentAction !== 'rifle_idle' && this.currentAction !== 'rifle_fire') return;
     const action = this.actions.get('rifle_fire');
@@ -484,6 +504,15 @@ export class PlayerController {
     return this.muzzleAnchor.getWorldPosition(out);
   }
 
+  /** Рот в мире и куда смотрит лицо (горизонтально) — для пара изо рта. */
+  mouthWorld(out: THREE.Vector3, fwd: THREE.Vector3): THREE.Vector3 {
+    const yaw = this.mesh.rotation.y;
+    fwd.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+    if (this.headBone) this.headBone.getWorldPosition(out);
+    else out.set(this.position.x, this.position.y + P.height - 0.12, this.position.z);
+    return out.addScaledVector(fwd, 0.1);
+  }
+
   update(dt: number, reloading = false): void {
     // движение относительно направления камеры
     _dir.set(0, 0, 0);
@@ -501,6 +530,9 @@ export class PlayerController {
     const aiming = this.camera.isAiming;
     let speed = aiming ? P.aimSpeed : (this.input.isDown('ShiftLeft') ? P.sprintSpeed : P.speed);
     if (this.level.isInWater(this.position.x, this.position.z)) speed *= P.waterSlow;
+    speed *= this.moveMul;
+    this.speedNow = Math.sqrt(_dir.x * _dir.x + _dir.z * _dir.z) * speed;
+    this.gunKick *= Math.exp(-9 * dt);
 
     this.position.x += _dir.x * speed * dt;
     this.position.z += _dir.z * speed * dt;

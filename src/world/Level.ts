@@ -13,9 +13,10 @@ import { createSkyMaterial, makeEnvironmentMap } from './Environment';
 import { FLOOR_Y, buildInterior } from './Interior';
 import { SWIM, buildWing } from './Wing';
 import { buildBath, type BathResult } from './Bath';
-import { rectPoly, scanStrips } from './Kit';
+import { pointInPoly, rectPoly, scanStrips } from './Kit';
 import { BK_NW, TERRACE_X0, TERRACE_Z, Y_LOW, buildTerrainGeometry, terrainHeight } from './Terrain';
 import { DoorSystem, type DoorSpec } from './Doors';
+import type { Passage } from './FlowField';
 
 // Уровень «Термы Баден-Баден, Уктус» — светлый декабрьский вечер (до 03.12.2026 была тёмная ночь).
 // Геометрия по референсам: главный корпус с вывеской на севере, лестница на террасу,
@@ -59,6 +60,11 @@ export interface AABB {
   off?: boolean;
   /** Створка двери: поиск пути её не видит (зомби идут к двери и ломятся в неё). */
   door?: boolean;
+  /**
+   * Полки и печь сауны: для поиска пути — препятствие, но не пол. Игрок на них запрыгивает
+   * (зомби — нет, шаг 0,3 м); если игрок залез на полок, зомби идут к полку по полу.
+   */
+  noFloor?: boolean;
 }
 
 /** Зона воды для замедления: прямоугольник (центр, размеры) с поворотом rot, как у PoolSpec. */
@@ -74,6 +80,8 @@ const WATER_Y = 0.14; // зеркало воды (бортики 0.26 — пер
 const SWIM_SINK = 1.25;
 const CLIMB_OUT = 1.75;
 const WET_MARGIN = 0.9;
+/** Радиус столкновения в узком проёме (дверь сауны ~1 м): гости и игрок протискиваются. */
+const PASS_R = 0.3;
 /** Низкое вечернее солнце: и тени, и блики на воде считаются от него (смещение от цели). */
 const SUN_POS = new THREE.Vector3(30, 38, 18);
 /** Полуширина теневой камеры: она ездит за игроком, тени чёткие на всей большой арене. */
@@ -167,6 +175,19 @@ export class Level {
   /** Двери входов: открыты по умолчанию, E — закрыть/открыть (Doors.ts). */
   doors!: DoorSystem;
   private doorSpecs: DoorSpec[] = [];
+  /** Узкие двери (сауны): поиск пути их «прорезает», в проёме радиус меньше. */
+  readonly passages: Passage[] = [];
+  /**
+   * Тёплый свет интерьера — один точечный источник на все комнаты (каждый лишний стоит
+   * ~4 % кадра): по умолчанию в зале входной группы, а когда игрок в сауне или у её
+   * двери — переезжает туда. Число источников не меняется — шейдеры не пересобираются.
+   */
+  private roomLight!: THREE.PointLight;
+  private roomSpots: BathResult['rooms'] = [];
+  private hallSpot!: BathResult['rooms'][number];
+  private roomAt = -1;
+  private roomFade = 1;
+  private roomTime = 0;
 
   constructor(private lowSpec = false) {
     this.buildGround();
@@ -402,6 +423,8 @@ export class Level {
     this.colliders.push(...bath.colliders);
     this.raycastTargets.push(...bath.raycastTargets);
     this.doorSpecs.push(...bath.doors);
+    this.passages.push(...bath.passages);
+    this.roomSpots = bath.rooms;
     this.bathPools = bath.pools;
     this.bathFoam = bath.foam;
     for (const [x, y, z, r] of bath.glows) this.lightPool(x, y, z, r);
@@ -794,6 +817,34 @@ export class Level {
     const hall = new THREE.PointLight(0xffd9b0, 30, 16, 2);
     hall.position.set(-4.5, FLOOR_Y + 3.0, -31.0); // между залом и гардеробной стойкой
     this.group.add(hall);
+    // тот же источник переезжает в сауну, где игрок (updateRoomLight)
+    this.roomLight = hall;
+    this.hallSpot = { zones: [], y: FLOOR_Y, light: hall.position.clone(), color: 0xffd9b0, intensity: 30, distance: 16 };
+  }
+
+  /** Тёплый свет — в сауну, где игрок (или у её двери); иначе — в зал входной группы. */
+  private updateRoomLight(time: number, focus: THREE.Vector3): void {
+    const dt = Math.min(0.1, Math.max(0, time - this.roomTime));
+    this.roomTime = time;
+    let want = -1;
+    for (let i = 0; i < this.roomSpots.length && want < 0; i++) {
+      const r = this.roomSpots[i];
+      if (Math.abs(focus.y - r.y) < 1.6 && r.zones.some((z) => pointInPoly(focus.x, focus.z, z))) want = i;
+    }
+    const L = this.roomLight;
+    if (want !== this.roomAt) {
+      // гаснет на старом месте, загорается на новом
+      this.roomFade = Math.max(0, this.roomFade - dt / 0.12);
+      if (this.roomFade === 0) {
+        this.roomAt = want;
+        const s = want < 0 ? this.hallSpot : this.roomSpots[want];
+        L.position.copy(s.light);
+        L.color.setHex(s.color);
+        L.distance = s.distance;
+      }
+    } else this.roomFade = Math.min(1, this.roomFade + dt / 0.3);
+    const s = this.roomAt < 0 ? this.hallSpot : this.roomSpots[this.roomAt];
+    L.intensity = s.intensity * this.roomFade;
   }
 
   private buildGarlands(): void {
@@ -994,7 +1045,10 @@ export class Level {
     this.water?.update(time);
     this.steam?.update(time);
     this.jets?.update(time);
-    if (focus) this.followShadow(focus);
+    if (focus) {
+      this.followShadow(focus);
+      this.updateRoomLight(time, focus);
+    }
   }
 
   /**
@@ -1076,10 +1130,25 @@ export class Level {
     return WATER_Y;
   }
 
+  /** Зеркала воды всех чаш (центр, размеры, скругление, поворот) — для кругов на воде. */
+  get pools(): ReadonlyArray<PoolSpec> {
+    return this.poolSpecs;
+  }
+
   /** Горизонтальное выталкивание капсулы из препятствий + границы арены. */
   resolveCapsule(pos: THREE.Vector3, radius: number, height: number): void {
     // в воде у края чаши бортик не держит — на него выбираются (см. groundHeightAt)
     const step = pos.y < WATER_Y - 0.3 && this.swimFloorAt(pos.x, pos.z, WET_MARGIN) !== null ? CLIMB_OUT : STEP_UP;
+    // в узкой двери (сауна) — протиснуться: косяки не ловят ни игрока, ни толпу
+    for (const p of this.passages) {
+      if (Math.abs(pos.y - p.y) > 0.5) continue;
+      const dx = pos.x - p.x;
+      const dz = pos.z - p.z;
+      if (Math.abs(dx * p.ux + dz * p.uz) < p.half + 0.5 && Math.abs(dz * p.ux - dx * p.uz) < p.depth + 0.2) {
+        radius = Math.min(radius, PASS_R);
+        break;
+      }
+    }
     for (const c of this.colliders) {
       if (c.off) continue;
       if (pos.y + step >= c.maxY) continue; // стоим сверху или можем заступить

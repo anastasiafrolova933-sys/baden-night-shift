@@ -6,6 +6,8 @@ import type { Level } from '../world/Level';
 import type { FlowField } from '../world/FlowField';
 
 const WV = CONFIG.waves;
+/** Больше стольких тел не лежит: лишние (самые старые) начинают таять раньше срока. */
+const MAX_BODIES = 12;
 
 // Волны, спавн, счёт. Волна n = baseCount + n * perWave зомби,
 // спавн порциями с паузой, следующая волна — после зачистки.
@@ -66,6 +68,14 @@ export class GameManager {
         this.zombies.splice(i, 1);
       }
     }
+    let bodies = 0;
+    let oldest: Zombie | null = null;
+    for (const z of this.zombies) {
+      if (!z.isDead || z.decaying) continue;
+      bodies++;
+      if (!oldest || z.deadTime > oldest.deadTime) oldest = z;
+    }
+    if (bodies > MAX_BODIES && oldest) oldest.startDecay();
 
     // волна зачищена — бонус и передышка
     if (

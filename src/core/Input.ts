@@ -34,6 +34,8 @@ export class Input {
   readonly touchMove = { x: 0, z: 0 };
   /** «Обзор» с сенсорной кнопки (переключатель) — то же, что удерживать C. */
   orbitToggle = false;
+  /** Колесо мыши за кадр: +1 — вниз (следующее оружие), −1 — вверх. */
+  wheel = 0;
 
   constructor(private lockTarget: HTMLElement) {
     window.addEventListener('keydown', (e) => {
@@ -73,6 +75,9 @@ export class Input {
       if (e.button === 2) this.aimHeld = false;
     });
     window.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('wheel', (e) => {
+      if ((this.locked || this.freeMouse) && e.deltaY !== 0) this.wheel += Math.sign(e.deltaY);
+    }, { passive: true });
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === this.lockTarget;
       if (this.locked) {
@@ -133,6 +138,7 @@ export class Input {
 
   endFrame(): void {
     this.pressed.clear();
+    this.wheel = 0;
     this.mouseDX = 0;
     this.mouseDY = 0;
   }

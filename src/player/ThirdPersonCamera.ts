@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG } from '../core/config';
 import type { Level } from '../world/Level';
+import { terrainVisual } from '../world/Terrain';
 
 const C = CONFIG.camera;
 
@@ -8,6 +9,9 @@ const _pivot = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _back = new THREE.Vector3();
 const _look = new THREE.Vector3();
+const _box = new THREE.Box3();
+/** Шаг проверки рельефа вдоль луча камеры, м. */
+const TERRAIN_STEP = 0.25;
 
 // Камера от третьего лица: следование за плечом, режим прицеливания,
 // коллизии с геометрией (не проваливается сквозь стены).
@@ -21,20 +25,75 @@ export class ThirdPersonCamera {
    */
   orbit = 0;
 
+  /** Прицел текущего оружия: угол обзора, дистанция, плечо; scope — оптика. */
+  aimProfile = { fov: C.aimFov, dist: C.aimDist, shoulder: C.aimShoulder, scope: false };
+  /**
+   * Качание прицела (рад) — у оптики: дыхание. Game задаёт амплитуду: стоя — малая,
+   * на ходу — больше, задержка дыхания (Shift) — почти ноль.
+   */
+  swayAmp = 0;
+  private swayT = 0;
+  /** Отдача ещё не отыгранная: выстрел подбрасывает ствол за несколько кадров, а не рывком. */
+  private recoilPitch = 0;
+  private recoilYaw = 0;
+
   private aiming = false;
   private orbiting = false;
   private curDist = C.dist;
   private curShoulder = C.shoulder;
   private raycaster = new THREE.Raycaster();
+  private targets: THREE.Object3D[] | null = null;
 
   constructor(readonly camera: THREE.PerspectiveCamera, private level: Level) {
     this.raycaster.layers.enableAll(); // стены интерьера — на слое «только основная камера»
   }
 
+  /**
+   * Цели луча камеры — всё, кроме земли во весь участок: луч перебирал бы все её
+   * 27 тыс. треугольников каждый кадр (~1,3 мс). Рельеф проверяется формулой (terrainHit).
+   */
+  private camTargets(): THREE.Object3D[] {
+    if (this.targets) return this.targets;
+    this.targets = this.level.raycastTargets.filter((o) => {
+      const g = (o as THREE.Mesh).geometry;
+      if (!g || (o as THREE.InstancedMesh).isInstancedMesh) return true;
+      if (!g.boundingBox) g.computeBoundingBox();
+      o.updateWorldMatrix(true, false);
+      _box.copy(g.boundingBox!).applyMatrix4(o.matrixWorld);
+      return !(_box.max.x - _box.min.x > 150 && _box.max.z - _box.min.z > 150);
+    });
+    return this.targets;
+  }
+
+  /** Где луч от плеча назад уходит под землю (рельеф по формуле высоты); Infinity — не уходит. */
+  private terrainHit(far: number): number {
+    const below = (t: number) =>
+      _pivot.y + _back.y * t < terrainVisual(_pivot.x + _back.x * t, _pivot.z + _back.z * t) + 0.05;
+    let prev = 0;
+    for (let t = TERRAIN_STEP; prev < far; t += TERRAIN_STEP) {
+      const tt = Math.min(t, far);
+      if (below(tt)) {
+        // граница — делением пополам между последней точкой над землёй и первой под ней
+        let a = prev;
+        let b = tt;
+        for (let i = 0; i < 5; i++) {
+          const m = (a + b) / 2;
+          if (below(m)) b = m;
+          else a = m;
+        }
+        return a;
+      }
+      prev = tt;
+    }
+    return Infinity;
+  }
+
   handleMouse(dx: number, dy: number): void {
+    // в прицеле чувствительность падает вместе с углом обзора — оптикой можно навестись точно
+    const sens = C.sens * Math.min(1, this.camera.fov / C.fov);
     if (this.orbiting) this.orbit -= dx * C.sens * 1.6;
-    else this.yaw -= dx * C.sens;
-    this.pitch = THREE.MathUtils.clamp(this.pitch - dy * C.sens, C.minPitch, C.maxPitch);
+    else this.yaw -= dx * sens;
+    this.pitch = THREE.MathUtils.clamp(this.pitch - dy * sens, C.minPitch, C.maxPitch);
   }
 
   setAiming(a: boolean): void { this.aiming = a; }
@@ -44,18 +103,33 @@ export class ThirdPersonCamera {
   /** Камера не за спиной (облёт или возврат после него): стрелять и целиться нельзя. */
   get isOrbiting(): boolean { return this.orbiting || Math.abs(this.orbit) > 0.05; }
 
-  /** Отдача выстрела. */
-  kick(amount: number): void {
-    this.pitch = THREE.MathUtils.clamp(this.pitch + amount, C.minPitch, C.maxPitch);
-    this.yaw += (Math.random() - 0.5) * amount * 0.6;
+  /** В оптике: прицел почти навёлся (чёрное кольцо прицела на экране). */
+  get isScoped(): boolean {
+    return this.aiming && this.aimProfile.scope && this.camera.fov < this.aimProfile.fov + 8;
+  }
+
+  /** Отдача выстрела: подброс ствола (рад) и случайный увод вбок до yaw. */
+  kick(amount: number, yaw = amount * 0.3): void {
+    this.recoilPitch += amount;
+    this.recoilYaw += (Math.random() - 0.5) * 2 * yaw;
   }
 
   update(dt: number, playerPos: THREE.Vector3): void {
     const k = 1 - Math.exp(-12 * dt);
-    this.curDist += ((this.aiming ? C.aimDist : C.dist) - this.curDist) * k;
-    this.curShoulder += ((this.aiming ? C.aimShoulder : C.shoulder) - this.curShoulder) * k;
+    const ap = this.aimProfile;
+    this.curDist += ((this.aiming ? ap.dist : C.dist) - this.curDist) * k;
+    this.curShoulder += ((this.aiming ? ap.shoulder : C.shoulder) - this.curShoulder) * k;
 
-    const targetFov = this.aiming ? C.aimFov : C.fov;
+    // отдача отыгрывается за ~50 мс
+    const rk = 1 - Math.exp(-40 * dt);
+    const rp = this.recoilPitch * rk;
+    const ry = this.recoilYaw * rk;
+    this.recoilPitch -= rp;
+    this.recoilYaw -= ry;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + rp, C.minPitch, C.maxPitch);
+    this.yaw += ry;
+
+    const targetFov = this.aiming ? ap.fov : C.fov;
     this.camera.fov += (targetFov - this.camera.fov) * k;
     this.camera.updateProjectionMatrix();
 
@@ -83,13 +157,22 @@ export class ThirdPersonCamera {
     // не даём камере пройти сквозь стены
     this.raycaster.set(_pivot, _back);
     this.raycaster.far = this.curDist + 0.3;
-    const hits = this.raycaster.intersectObjects(this.level.raycastTargets, false);
+    const hits = this.raycaster.intersectObjects(this.camTargets(), false);
+    const hitAt = Math.min(hits.length > 0 ? hits[0].distance : Infinity, this.terrainHit(this.raycaster.far));
     let dist = this.curDist;
-    if (hits.length > 0) dist = Math.max(hits[0].distance - 0.25, 0.35);
+    if (hitAt < Infinity) dist = Math.max(hitAt - 0.25, 0.35);
     this.lastDist = dist;
 
     this.camera.position.copy(_pivot).addScaledVector(_back, dist);
     _look.copy(_pivot).addScaledVector(_back, -8);
     this.camera.lookAt(_look);
+
+    // качание оптики — «восьмёрка» дыхания; поворачивает и прицел, и пулю
+    this.swayT += dt;
+    if (this.swayAmp > 1e-5) {
+      const t = this.swayT;
+      this.camera.rotateY(Math.sin(t * 0.9) * this.swayAmp + Math.sin(t * 2.3) * this.swayAmp * 0.25);
+      this.camera.rotateX(Math.sin(t * 1.7) * this.swayAmp * 0.6);
+    }
   }
 }

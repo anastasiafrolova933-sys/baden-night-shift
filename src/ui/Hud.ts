@@ -6,8 +6,14 @@ type OverlayMode = 'start' | 'pause' | 'gameover' | null;
 export interface HudState {
   hp: number;
   maxHp: number;
-  mag: number;
+  /** Строка патронов: «30 / ∞», «ПЕРЕЗАРЯДКА…», у дробовика — «ЗАРЯЖАЮ 3 / 7». */
+  ammo: string;
   reloading: boolean;
+  weaponName: string;
+  /** Диаметр круга прицела, px — по текущему разбросу. */
+  crossPx: number;
+  /** В оптике снайперской винтовки: кольцо прицела вместо круга. */
+  scoped: boolean;
   wave: number;
   score: number;
   threat: number;
@@ -22,6 +28,8 @@ export class Hud {
     hpFill: document.getElementById('hp-fill')!,
     hpText: document.getElementById('hp-text')!,
     ammo: document.getElementById('ammo')!,
+    weaponName: document.getElementById('weapon-name')!,
+    scope: document.getElementById('scope')!,
     wave: document.getElementById('wave')!,
     score: document.getElementById('score')!,
     banner: document.getElementById('banner')!,
@@ -46,6 +54,7 @@ export class Hud {
   private bannerTimer = 0;
   private hurt = 0;
   private lastText = new Map<HTMLElement, string>();
+  private lastCross = '';
 
   constructor() {
     events.on('playerDamaged', () => { this.hurt = Math.min(this.hurt + 0.7, 1); });
@@ -68,12 +77,20 @@ export class Hud {
     this.setText(this.el.hpText, String(Math.ceil(s.hp)));
     this.el.hpFill.style.width = `${(Math.max(s.hp, 0) / s.maxHp) * 100}%`;
     this.el.hpFill.classList.toggle('low', s.hp / s.maxHp < 0.35);
-    this.setText(this.el.ammo, s.reloading ? 'ПЕРЕЗАРЯДКА…' : `${s.mag} / ∞`);
+    this.setText(this.el.ammo, s.ammo);
     this.el.ammo.classList.toggle('reloading', s.reloading);
+    this.setText(this.el.weaponName, s.weaponName);
     this.setText(this.el.wave, s.wave > 0 ? `ВОЛНА ${s.wave} · ЗОМБИ ${s.threat}` : 'ВОЛНА —');
     this.setText(this.el.score, `СЧЁТ ${s.score}`);
     this.el.crosshair.classList.toggle('aiming', s.aiming);
-    this.el.crosshair.classList.toggle('hidden', !s.inGame);
+    this.el.crosshair.classList.toggle('hidden', !s.inGame || s.scoped);
+    this.el.scope.classList.toggle('hidden', !s.inGame || !s.scoped);
+    const px = `${Math.round(s.crossPx)}px`;
+    if (this.lastCross !== px) {
+      this.lastCross = px;
+      this.el.crosshair.style.width = px;
+      this.el.crosshair.style.height = px;
+    }
     // на телефоне подсказок не нужно — там подписанные кнопки
     this.el.keys.classList.toggle('hidden', !s.inGame || this.keysHidden || this.touchMode);
   }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MAIN_ONLY_LAYER } from './layers';
+import { WIND, WIND_GLSL } from './Wind';
 
 // Уральский лес вокруг терм: ели и сосны, процедурные, без скачанных моделей.
 //
@@ -42,6 +43,11 @@ export class Forest {
     // кора и хвоя матовые — Ламберт вместо PBR: тот же вид, заметно дешевле на пиксель
     const spruceBark = new THREE.MeshLambertMaterial({ map: barkTexture('spruce') });
     const pineBark = new THREE.MeshLambertMaterial({ map: barkTexture('pine') });
+    // ветер: деревья качаются, хвоя дрожит (на телефоне — только качание)
+    addSway(needleMat, 'needle', SPRUCE_H, !lowSpec);
+    addSway(spruceBark, 'spruce-bark', SPRUCE_H, false);
+    addSway(clumpMat, 'clump', PINE_H, !lowSpec);
+    addSway(pineBark, 'pine-bark', PINE_H, false);
 
     // несколько вариантов каждого вида (разные ярусы/кроны), чтобы лес не повторялся;
     // ближние и дальние — разными мешами (у дальних нет теней и отражения)
@@ -274,6 +280,48 @@ function foliageMaterial(map: THREE.Texture, tint = 0xffffff): THREE.MeshLambert
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.9, 0.96), snow);`);
   };
   return m;
+}
+
+/**
+ * Качание на ветру (с 05.12.2026, Wind.ts). Ствол гнётся как консоль: сдвиг ∝ (высота /
+ * высота дерева)², у макушки — средний наклон по ветру 0,12·g² м и раскачка ±0,13·g м
+ * (g — порыв в этой точке, порывы бегут по лесу), немного поперёк ветра; у каждого
+ * дерева своя фаза. Хвоя (flutter) ещё мелко дрожит: концы длинных веток сильнее.
+ * Сдвиг — после матрицы экземпляра, в координатах мира. Тень не качается: у макушки
+ * это десятки сантиметров, а свой шейдер для карты теней стоил бы ещё прохода леса.
+ */
+function addSway(m: THREE.Material, kind: string, protoH: number, flutter: boolean): void {
+  const prev = m.onBeforeCompile.bind(m);
+  m.onBeforeCompile = (shader, renderer) => {
+    prev(shader, renderer);
+    Object.assign(shader.uniforms, WIND.uniforms); // по ссылке: время и порывы обновляет updateWind
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${WIND_GLSL}`)
+      .replace('#include <project_vertex>', /* glsl */ `
+        vec4 mvPosition = vec4(transformed, 1.0);
+        vec2 treeXZ = vec2(0.0);
+        #ifdef USE_INSTANCING
+          mvPosition = instanceMatrix * mvPosition;
+          treeXZ = instanceMatrix[3].xz;
+        #endif
+        {
+          float hn = clamp(transformed.y / ${protoH.toFixed(1)}, 0.0, 1.1);
+          float g = windGustAt(treeXZ);
+          float ph = dot(treeXZ, vec2(0.37, 0.53));
+          float along = 0.12 * g * g + 0.13 * g * sin(uWindTime * 1.3 + ph);
+          float across = 0.05 * g * sin(uWindTime * 0.9 + ph * 1.7);
+          vec2 d = (uWindDir * along + vec2(-uWindDir.y, uWindDir.x) * across) * (hn * hn);
+          ${flutter ? `
+          float fl = 0.018 * g * length(transformed.xz);
+          d += uWindDir * (fl * sin(uWindTime * 3.7 + ph * 3.1 + transformed.y * 1.3));
+          mvPosition.y += 0.6 * fl * sin(uWindTime * 4.3 + ph + transformed.x * 2.0);` : ''}
+          mvPosition.xz += d;
+        }
+        mvPosition = modelViewMatrix * mvPosition;
+        gl_Position = projectionMatrix * mvPosition;`);
+  };
+  // у программ шейдера разный текст (высота, дрожь, снег у хвои) — разные ключи кэша
+  m.customProgramCacheKey = () => `tree-sway:${kind}:${protoH}:${flutter}`;
 }
 
 function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
