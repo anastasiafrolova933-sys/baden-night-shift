@@ -129,7 +129,7 @@ export class SurfaceMap {
     this.built = true;
     const skip = new Set<THREE.Object3D>(this.level.doors.raycastTargets); // створки двигаются
     for (const obj of this.level.raycastTargets) {
-      if (skip.has(obj)) continue;
+      if (skip.has(obj) || obj.userData.loose) continue; // подвижные предметы уезжают (LooseProps.ts)
       const mesh = obj as THREE.Mesh;
       if (!mesh.geometry) continue;
       obj.updateWorldMatrix(true, false);

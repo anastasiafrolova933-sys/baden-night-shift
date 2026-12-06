@@ -18,6 +18,8 @@ import { BK_NW, TERRACE_X0, TERRACE_Z, Y_LOW, buildTerrainGeometry, terrainHeigh
 import { DoorSystem, type DoorSpec } from './Doors';
 import type { Passage } from './FlowField';
 import { mergeStatic } from './StaticMerge';
+import { LooseProps } from './LooseProps';
+import type { LooseSpot } from './LooseKinds';
 
 // Уровень «Термы Баден-Баден, Уктус» — светлый декабрьский вечер (до 03.12.2026 была тёмная ночь).
 // Геометрия по референсам: главный корпус с вывеской на севере, лестница на террасу,
@@ -191,6 +193,9 @@ export class Level {
   private roomAt = -1;
   private roomFade = 1;
   private roomTime = 0;
+  /** Подвижные предметы (LooseProps.ts): стулья, табуреты, знак, конусы, урны. */
+  readonly loose: LooseProps;
+  private looseSpots: LooseSpot[] = [];
 
   constructor(private lowSpec = false) {
     this.buildGround();
@@ -206,6 +211,12 @@ export class Level {
     this.buildSnowbanks();
     // фургон у витража пулбара — вдоль западного фасада БК (направление P1→P9)
     this.buildCar(-16.2, 4.2, Math.atan2(0.927, -0.375));
+    // подвижные предметы — одним модулем на все виды (стулья крыла и террасы, табуреты,
+    // знак, конусы у фургона и контейнера, урны); физика — LooseProps.ts
+    this.addStreetLoose();
+    this.loose = new LooseProps(this.looseSpots, this.surf);
+    this.group.add(this.loose.group);
+    this.raycastTargets.push(...this.loose.meshes);
     // двери — последними: их коллайдеры в общем списке, выключены, пока створки открыты
     this.doors = new DoorSystem(this.doorSpecs, this.surf.clearGlass(), this.colliders);
     this.group.add(this.doors.group);
@@ -319,7 +330,8 @@ export class Level {
     this.raycastTargets.push(woodMesh);
     this.colliders.push({ minX: x0, maxX: x1, minY: top, maxY: top + 1.2, minZ: rz - 0.1, maxZ: rz + 0.1 });
 
-    // столики летнего кафе под снегом (как на фото террасы)
+    // столики летнего кафе под снегом (как на фото террасы); стулья с 06.12.2026 подвижные
+    // (LooseProps.ts: опрокидываются, снег с сиденья слетает), коллайдер — только у стола
     const tableMat = new THREE.MeshStandardMaterial({ color: 0x3b3f45, roughness: 0.6, metalness: 0.4 });
     const parts: THREE.BufferGeometry[] = [];
     const caps: THREE.BufferGeometry[] = [];
@@ -328,13 +340,9 @@ export class Level {
       parts.push(new THREE.CylinderGeometry(0.04, 0.04, 0.72, 6).translate(tx, 0.36, tz));
       parts.push(new THREE.CylinderGeometry(0.28, 0.28, 0.03, 10).translate(tx, 0.015, tz));
       caps.push(new THREE.BoxGeometry(0.86, 0.07, 0.86).translate(tx, 0.795, tz));
-      for (const [dx, dz] of [[-0.75, 0], [0.75, 0]]) {
-        parts.push(new THREE.BoxGeometry(0.42, 0.04, 0.42).translate(tx + dx, 0.45, tz + dz));
-        parts.push(new THREE.BoxGeometry(0.04, 0.4, 0.42).translate(tx + dx * 1.27, 0.67, tz + dz));
-        parts.push(new THREE.CylinderGeometry(0.025, 0.025, 0.45, 5).translate(tx + dx, 0.225, tz + dz));
-        caps.push(new THREE.BoxGeometry(0.4, 0.05, 0.4).translate(tx + dx, 0.495, tz + dz));
-      }
-      this.colliders.push({ minX: tx - 1.0, maxX: tx + 1.0, minY: 0, maxY: 0.82, minZ: tz - 0.45, maxZ: tz + 0.45 });
+      // спинка — от стола (на запад у левого стула, на восток у правого)
+      for (const dx of [-0.75, 0.75]) this.looseSpots.push({ kind: 'terraceChair', x: tx + dx, y: 0, z: tz, yaw: dx < 0 ? Math.PI / 2 : -Math.PI / 2 });
+      this.colliders.push({ minX: tx - 0.47, maxX: tx + 0.47, minY: 0, maxY: 0.82, minZ: tz - 0.47, maxZ: tz + 0.47 });
     }
     const tableMesh = new THREE.Mesh(mergeGeometries(parts)!, tableMat);
     tableMesh.castShadow = true;
@@ -422,6 +430,7 @@ export class Level {
     this.group.add(wing.shell, wing.inside);
     this.colliders.push(...wing.colliders);
     this.raycastTargets.push(...wing.raycastTargets);
+    this.looseSpots.push(...wing.loose);
 
     // банный комплекс к югу: сауны, пулбар, немецкий бар, морской и аэро-гидро бассейны
     const bath = buildBath(this.surf);
@@ -1022,6 +1031,29 @@ export class Level {
     this.box(cx, cz, 1.9, 1.15, 1.2, 0x2f5e3a, { yBase: y, rough: 0.6, metal: 0.3 });
     this.box(cx, cz, 1.95, 0.08, 1.26, 0x284f31, { yBase: y + 1.15, collide: false, rough: 0.6, metal: 0.3 });
     this.box(cx, cz, 1.9, 0.12, 1.2, 0, { yBase: y + 1.23, collide: false, shadow: false, surface: 'snow' });
+  }
+
+  /**
+   * Уличные подвижные предметы (LooseProps.ts): дорожные конусы вдоль фургона со стороны
+   * дороги и у въезда во двор, урны на террасе кафе и у газона с шезлонгами. Низ — по
+   * рельефу; места — на ровном (на склоне пандуса квадратное основание конуса не ляжет).
+   */
+  private addStreetLoose(): void {
+    // двор у фургона и въезд — на склонах (пандус, спуск за БК): основание — по нормали земли
+    const e = 0.25;
+    const put = (kind: LooseSpot['kind'], x: number, z: number, yaw: number) => {
+      const gx = (terrainHeight(x + e, z) - terrainHeight(x - e, z)) / (2 * e);
+      const gz = (terrainHeight(x, z + e) - terrainHeight(x, z - e)) / (2 * e);
+      const l = Math.hypot(gx, 1, gz);
+      this.looseSpots.push({ kind, x, y: terrainHeight(x, z), z, yaw, nx: -gx / l, nz: -gz / l });
+    };
+    put('cone', -17.78, 4.1, 1.1);
+    put('cone', -18.19, 5.12, 0.3);
+    put('cone', -18.86, 6.79, 0.7);
+    put('cone', -24.8, 9.2, 0.5);
+    put('cone', -24.9, 11.0, 0.2);
+    put('urn', -11.6, -6.6, 0);
+    put('urn', 24.6, -10.4, 0);
   }
 
   /** Уличные фонари вдоль дороги (фото: высокие опоры с LED-головами) — без точечного света. */

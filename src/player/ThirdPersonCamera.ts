@@ -55,6 +55,7 @@ export class ThirdPersonCamera {
   private camTargets(): THREE.Object3D[] {
     if (this.targets) return this.targets;
     this.targets = this.level.raycastTargets.filter((o) => {
+      if (o.userData.loose) return false; // стулья, конусы, урны: камеру не дёргают (LooseProps.ts)
       const g = (o as THREE.Mesh).geometry;
       if (!g || (o as THREE.InstancedMesh).isInstancedMesh) return true;
       if (!g.boundingBox) g.computeBoundingBox();

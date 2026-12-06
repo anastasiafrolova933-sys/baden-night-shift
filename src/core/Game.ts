@@ -207,6 +207,8 @@ export class Game {
     // шезлонги: толкаются героем и зомби, дёргаются от пуль (Loungers.ts)
     this.loungers = (this.level.raycastTargets.find((o) => o.userData.loungers)?.userData.loungers as LoungerSet | undefined) ?? null;
     this.loungers?.attach(this.level, this.sound, this.player.position);
+    // стулья, табуреты, знак, конусы, урны: падают от пуль, их расталкивают (LooseProps.ts)
+    this.level.loose.attach(this.level, this.sound, this.effects, this.player.position);
     try { this.weapon.setInitial(Number(localStorage.getItem(WEAPON_PREF_KEY) ?? 0)); } catch { /* некритично */ }
     this.manager = new GameManager(this.scene, this.level, new FlowField(this.level));
     // объёмный звук: стены и закрытые двери между героем и источником — глуше и тише
@@ -464,6 +466,7 @@ export class Game {
     this.glass.reset();
     this.shells.clear();
     this.loungers?.reset();
+    this.level.loose.reset();
     this.steps.clear();
     this.vapor.clear();
     this.ripples.clear();
@@ -726,9 +729,10 @@ export class Game {
       this.zpos.length = 0;
       for (const z of this.manager.zombies) if (!z.isDead) this.zpos.push(z.position);
       this.level.doors.update(dt, this.zpos, this.clock.elapsedTime);
-      if (this.loungers && (playing || this.state === 'gameover')) {
+      if (playing || this.state === 'gameover') {
         this.fillPushers();
-        this.loungers.update(dt, this.pushers);
+        this.loungers?.update(dt, this.pushers);
+        this.level.loose.update(dt, this.pushers);
       }
       if (playing || this.state === 'gameover') {
         const alive = playing && !this.player.health.isDead;
@@ -781,7 +785,7 @@ export class Game {
     this.renderer.render(this.scene, this.camera.camera);
   }
 
-  /** Кто толкает шезлонги: живой герой и живые зомби (объекты переиспользуются). */
+  /** Кто толкает шезлонги и подвижные предметы: живой герой и живые зомби (объекты переиспользуются). */
   private fillPushers(): void {
     let n = 0;
     const put = (pos: THREE.Vector3, r: number) => {

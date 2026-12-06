@@ -4,6 +4,7 @@ import { applyWorldUV, type Surfaces } from './Surfaces';
 import { MAIN_ONLY_LAYER } from './layers';
 import { handrail } from './Props';
 import { Batch, FLOOR_Y, canvas, floorTexture, oakTexture, rng, tex } from './Interior';
+import type { LooseSpot } from './LooseKinds';
 
 // Крыло зон 5–10 «Баден-Баден Уктус» — по полному плану и фото пользователя.
 // Его InteriorZones_5_10_v2 взят как черновик (шкафчики с замками, скамьи, шторки,
@@ -80,6 +81,8 @@ export interface WingResult {
   inside: THREE.Group;  // интерьер — только основная камера
   colliders: AABB[];
   raycastTargets: THREE.Object3D[];
+  /** Подвижные предметы (с 06.12.2026, LooseProps.ts): стулья кафе и холла, табуреты, знак. */
+  loose: LooseSpot[];
 }
 
 export function buildWing(surf: Surfaces): WingResult {
@@ -87,6 +90,7 @@ export function buildWing(surf: Surfaces): WingResult {
   const inside = new THREE.Group();
   const colliders: AABB[] = [];
   const raycast: THREE.Object3D[] = [];
+  const loose: LooseSpot[] = [];
   const S = new Batch();
   const IN = new Batch();
   const M = makeMaterials(surf);
@@ -491,22 +495,28 @@ export function buildWing(surf: Surfaces): WingResult {
       part(IN, M.tableWhite, 0.8, 0.04, 0.8, 0, F + 0.73, 0, cx, cz, ang);
       part(IN, M.black, 0.08, 0.72, 0.08, 0, F + 0.36, 0, cx, cz, ang);
       part(IN, M.black, 0.5, 0.03, 0.5, 0, F + 0.015, 0, cx, cz, ang);
-      addCol(cx - 0.55, cx + 0.55, F, F + 0.75, cz - 0.55, cz + 0.55);
+      // коллайдер — квадрат, вписанный в повёрнутую (~36°) столешницу: описанный (±0,55)
+      // накрывал стулья по бокам, а они с 06.12.2026 подвижные и упираются в коллайдеры
+      addCol(cx - 0.29, cx + 0.29, F, F + 0.75, cz - 0.29, cz + 0.29);
       for (const sgn of [-1, 1]) {
         const px = cx + d[0] * 0.62 * sgn;
         const pz = cz + d[1] * 0.62 * sgn;
         chair(px, pz, Math.atan2(-d[0] * sgn, -d[1] * sgn));
       }
     }
+    // у стола (37,0; −27,8) стулья — с открытой стороны: южный упирался спинкой в
+    // перегородку выплыва (с 06.12.2026 стулья подвижные и в стенах стоять не могут)
     const rounds: Array<[number, number, number[]]> = [
       [22.5, -17.6, [0, 120, 240]], [22.5, -20.4, [0, 120, 240]], [28.0, -24.9, [30, 150, 270]],
-      [37.0, -27.8, [90, 210, 330]], [27.2, -22.8, [30, 150, 270]],
+      [37.0, -27.8, [30, 100, 170]], [27.2, -22.8, [30, 150, 270]],
     ];
     for (const [cx, cz, angles] of rounds) {
       cyl(IN, M.tableWhite, 0.45, 0.04, cx, F + 0.73, cz, 28);
       cyl(IN, M.black, 0.04, 0.73, cx, F, cz, 8);
       cyl(IN, M.black, 0.26, 0.03, cx, F, cz, 16);
-      addCol(cx - 0.45, cx + 0.45, F, F + 0.75, cz - 0.45, cz + 0.45);
+      // ±0,38 вместо описанного ±0,45: углы квадрата задевали подвижные стулья; персонаж
+      // (радиус ~0,35) к круглой столешнице всё равно не подходит ближе её края
+      addCol(cx - 0.38, cx + 0.38, F, F + 0.75, cz - 0.38, cz + 0.38);
       for (const deg of angles) {
         const a = (deg * Math.PI) / 180;
         const px = cx + Math.cos(a) * 0.74;
@@ -519,11 +529,8 @@ export function buildWing(surf: Surfaces): WingResult {
     for (const x of [25.45, 27.75]) box(IN, M.black, x - 0.03, x + 0.03, F, F + 1.02, -20.45, -20.35, { shadow: false });
     box(IN, M.black, 25.45, 27.75, F + 0.2, F + 0.24, -20.42, -20.38, { shadow: false });
     addCol(25.3, 27.9, F, F + 1.06, -20.75, -20.05);
-    for (const x of [25.7, 26.6, 27.5]) for (const z of [-19.6, -21.2]) {
-      cyl(IN, M.steel, 0.025, 0.74, x, F, z, 8);
-      cyl(IN, M.black, 0.2, 0.02, x, F, z, 14);
-      cyl(IN, M.chair, 0.18, 0.05, x, F + 0.74, z, 16);
-    }
+    // барные табуреты — подвижные (LooseProps.ts)
+    for (const x of [25.7, 26.6, 27.5]) for (const z of [-19.6, -21.2]) loose.push({ kind: 'barStool', x, y: F, z, yaw: 0 });
     // бирюзовые полотна под потолком, золотые «рыбы» из проволоки, чёрные трубки-светильники
     for (const [cx, cz, w] of [[22.9, -19.0, 3.2], [26.2, -19.3, 4.2], [30.4, -22.5, 4.4], [34.6, -25.3, 3.8]] as Array<[number, number, number]>) {
       drape(cx, cz, w, Math.atan2(d[0], d[1]) + Math.PI / 2);
@@ -621,41 +628,31 @@ export function buildWing(surf: Surfaces): WingResult {
     const w1: P2 = [J[0] + d[0] * 9.2 + n[0] * 0.15, J[1] + d[1] * 9.2 + n[1] * 0.15];
     plane(IN, M.hammam, 1.6, 0.8, w1[0], F + 2.1, w1[1], ang);
   }
-  // белые стулья вдоль витража (как на фото холла детской), колонна витража — без стула
+  // белые стулья вдоль витража (как на фото холла детской), колонна витража — без стула;
+  // с 06.12.2026 подвижные (LooseProps.ts) — сплошной коллайдер ряда убран
   {
     const len = Math.hypot(I[0] - H[0], I[1] - H[1]);
     const d: P2 = [(I[0] - H[0]) / len, (I[1] - H[1]) / len];
     const n = inwardNormal(H, I);
     const ang = Math.atan2(n[0], n[1]);
+    // 0,75 м от стекла (было 0,55): коллайдер косого витража — «лесенка» боксов толщиной
+    // 0,4 м и выступает внутрь до ~0,43 м, спинка подвижного стула оказывалась в нём
     for (let s = 0.9; s < 9.6; s += 0.62) {
       if (s > 4.6 && s < 5.9) continue;
-      const cx = H[0] + d[0] * s + n[0] * 0.55;
-      const cz = H[1] + d[1] * s + n[1] * 0.55;
-      part(IN, M.painted, 0.46, 0.05, 0.42, 0, F + 0.44, 0, cx, cz, ang, 0xf1f1ef);
-      const back = new THREE.BoxGeometry(0.46, 0.34, 0.05);
-      back.rotateX(-0.2);
-      part(IN, M.painted, 0, 0, 0, 0, F + 0.7, -0.2, cx, cz, ang, 0xf1f1ef, back);
-      for (const [lx, lz] of [[-0.17, -0.15], [0.17, -0.15], [-0.17, 0.15], [0.17, 0.15]]) {
-        part(IN, M.painted, 0.025, 0.42, 0.025, lx, F + 0.21, lz, cx, cz, ang, 0xb98b5a);
-      }
+      loose.push({ kind: 'whiteChair', x: H[0] + d[0] * s + n[0] * 0.75, y: F, z: H[1] + d[1] * s + n[1] * 0.75, yaw: ang });
     }
-    segCollide([H[0] + d[0] * 0.6 + n[0] * 0.55, H[1] + d[1] * 0.6 + n[1] * 0.55], [H[0] + d[0] * 9.7 + n[0] * 0.55, H[1] + d[1] * 9.7 + n[1] * 0.55], F, F + 0.85, 0.5);
     seg(IN, M.grille, [H[0] + n[0] * 0.18, H[1] + n[1] * 0.18], [I[0] + n[0] * 0.18, I[1] + n[1] * 0.18], F, F + 0.006, 0.26, { shadow: false });
   }
   // белый стол у входа в холл и жёлтый знак «Осторожно, скользкий пол»
   box(IN, M.tableWhite, 32.6, 34.0, F + 0.72, F + 0.76, -44.6, -43.9, { shadow: false });
   for (const [x, z] of [[32.65, -44.55], [33.95, -44.55], [32.65, -43.95], [33.95, -43.95]]) box(IN, M.black, x - 0.02, x + 0.02, F, F + 0.72, z - 0.02, z + 0.02, { shadow: false });
   addCol(32.6, 34.0, F, F + 0.76, -44.6, -43.9);
-  for (const sgn of [-1, 1]) {
-    const g = new THREE.BoxGeometry(0.3, 0.62, 0.02);
-    g.rotateX(sgn * 0.22);
-    g.translate(35.2, F + 0.3, -46.0 + sgn * 0.07);
-    IN.add(M.painted, paint(g, 0xf2c018), false, false);
-  }
+  // знак — подвижный (LooseProps.ts) и «домиком»: раньше створки сходились внизу (буквой V)
+  loose.push({ kind: 'wetSign', x: 35.2, y: F, z: -46.0, yaw: 0.35 });
 
   S.flush(shell, null, raycast, true);
   IN.flush(inside, MAIN_ONLY_LAYER, raycast, false);
-  return { shell, inside, colliders, raycastTargets: raycast };
+  return { shell, inside, colliders, raycastTargets: raycast, loose };
 
   // ---------------------------------------------------------------------
   // составные элементы
@@ -835,15 +832,9 @@ export function buildWing(surf: Surfaces): WingResult {
     }
   }
 
-  /** Тёмный «пластиковый» стул в кафе; ang — куда смотрит сидящий. */
+  /** Тёмный «пластиковый» стул в кафе; ang — куда смотрит сидящий. С 06.12.2026 подвижный (LooseProps.ts). */
   function chair(cx: number, cz: number, ang: number): void {
-    part(IN, M.chair, 0.44, 0.05, 0.42, 0, F + 0.45, 0, cx, cz, ang);
-    const back = new THREE.BoxGeometry(0.44, 0.34, 0.05);
-    back.rotateX(-0.22);
-    part(IN, M.chair, 0, 0, 0, 0, F + 0.7, -0.2, cx, cz, ang, undefined, back);
-    for (const [lx, lz] of [[-0.18, -0.16], [0.18, -0.16], [-0.18, 0.16], [0.18, 0.16]]) {
-      part(IN, M.chair, 0.03, 0.45, 0.03, lx, F + 0.225, lz, cx, cz, ang);
-    }
+    loose.push({ kind: 'cafeChair', x: cx, y: F, z: cz, yaw: ang });
   }
 
   /** Пальма в кадке: ствол и веер листьев. */
@@ -1001,7 +992,6 @@ function makeMaterials(surf: Surfaces) {
     glow: std(0xffe2b0, 0.5, { emissive: 0xffc070, emissiveIntensity: 2.4 }),
     lantern: std(0xfff4e2, 0.8, { emissive: 0xffe2b8, emissiveIntensity: 0.9 }),
     tableWhite: std(0xf4f2ee, 0.35, { emissive: 0x24201a }),
-    chair: std(0x6d645b, 0.8, { emissive: 0x0e0b08 }),
     teal: std(0x1d7f86, 0.85, { side: THREE.DoubleSide, emissive: 0x06201f }),
     fish: (() => {
       const t = fishTexture();
