@@ -243,6 +243,9 @@
     #overlay-controls { margin-top: 10px; color: #7b8ca0; font-size: 13.5px; line-height: 1.9; letter-spacing: .06em; }
     #overlay-hint { margin-top: 26px; font-size: 15px; color: #ffd589; letter-spacing: .18em; animation: pulse 1.6s infinite; }
     @keyframes pulse { 50% { opacity: .4; } }
+    /* ход загрузки моделей (на телефоне герой качается несколько секунд) */
+    #load-status { margin-top: 8px; font-size: 12.5px; color: #9fb2c8; letter-spacing: .12em; }
+    #load-status.hidden { display: none; }
 
     #btn-char, #btn-mouse {
       margin-top: 18px; padding: 10px 22px; font-size: 13px; letter-spacing: .14em;
@@ -288,7 +291,7 @@
     #char-back { font-size: 14px; color: #ffd589; letter-spacing: .16em; cursor: pointer; }
     #char-back:hover { text-decoration: underline; }
   </style>
-  <script type="module" crossorigin src="./assets/index-BEBbTv5a.js"></script>
+  <script type="module" crossorigin src="./assets/index-DQ-XmO8V.js"></script>
 </head>
 <body>
   <div id="app"></div>
@@ -341,6 +344,7 @@
         C (держать) — осмотреться, облететь героя · ESC — пауза
       </div>
       <p id="overlay-hint">Кликните, чтобы начать</p>
+      <p id="load-status" class="hidden"></p>
       <div id="btn-char">ПЕРСОНАЖ: АРТЁМ ▸</div>
       <div id="btn-mouse" title="Если камера не крутится мышью или дёргается (удалённый рабочий стол) — выберите «без захвата»">МЫШЬ: С ЗАХВАТОМ ▸</div>
     </div>
