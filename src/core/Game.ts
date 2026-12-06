@@ -5,6 +5,7 @@ import { Sound } from './Sound';
 import { loadCharacter } from './ModelLoader';
 import { selectedCharacter, ZOMBIE } from './characters';
 import { Zombie } from '../enemies/Zombie';
+import { prepareOutfits } from '../enemies/ZombieKinds';
 import { CharacterSelect } from '../ui/CharacterSelect';
 import { events } from './EventBus';
 import { ATMOSPHERE, Level } from '../world/Level';
@@ -42,6 +43,10 @@ const WET_STEAM = 20;
 /** Пар изо рта зомби виден (и считается) ближе этого к камере, м: ПК / телефон. */
 const BREATH_R = 26;
 const BREATH_R_LOW = 16;
+/** Пар от тела «после парной» — ближе этого к камере, м, и не больше стольких зомби: ПК / телефон. */
+const STEAM_R = 18;
+const STEAM_MAX = 4;
+const STEAM_MAX_LOW = 2;
 
 /**
  * Заставка в духе CS2: герой с оружием стоит лицом в камеру, меню — слева на затемнении.
@@ -366,6 +371,9 @@ export class Game {
       const zombie = await loadCharacter(ZOMBIE.model, ZOMBIE.anims, line('Загрузка зомби'));
       // и зомби: первая волна иначе подтормаживала бы на появлении (клоны материалов — те же шейдеры)
       if (zombie) await this.warm(zombie.scene);
+      // одежда трёх типажей — один раз по модели, и её шейдер — тоже заранее
+      const outfits = zombie ? prepareOutfits(zombie) : null;
+      if (outfits) await this.warm(outfits);
       if (zombie) Zombie.asset = zombie;
       console.log(`[models] герой: ${!!hero} · зомби: ${!!zombie}`);
     } finally {
@@ -569,6 +577,19 @@ export class Game {
         this.carry.copy(this.mouthFwd).multiplyScalar(heroAlive ? z.pace : 0);
         v.exhale(this.mouth, this.mouthFwd, this.carry, z.panting ? 1.3 : 1);
       }
+      // «после парной» парит всем телом: на улице, ближние к камере (не больше STEAM_MAX)
+      let steaming = 0;
+      const max = this.touchMode ? STEAM_MAX_LOW : STEAM_MAX;
+      for (const z of this.manager.zombies) {
+        if (steaming >= max) break;
+        const k = z.steam;
+        if (k <= 0 || z.position.distanceToSquared(cam) > STEAM_R * STEAM_R) continue;
+        if (this.surface.roofed(z.position.x, z.position.z, z.position.y)) continue;
+        z.moveVel(this.carry);
+        if (!heroAlive) this.carry.set(0, 0, 0);
+        v.bodySteam(dt, z.position, this.carry, k);
+        steaming++;
+      }
     }
     if (heroAlive && this.wetTime > 0 && !this.wasSwimming && !this.surface.roofed(p.x, p.z, p.y)) {
       v.bodySteam(dt, p, this.heroVel, this.wetTime / WET_STEAM);
@@ -586,7 +607,7 @@ export class Game {
     const z = alive[Math.floor(Math.random() * alive.length)];
     const dist = z.position.distanceTo(this.player.position);
     const p = z.position;
-    if (dist < 45) this.sound.groan(Math.max(0.15, 1 - dist / 45), this.voiceAt.set(p.x, p.y + 1.6, p.z));
+    if (dist < 45) this.sound.groan(Math.max(0.15, 1 - dist / 45), this.voiceAt.set(p.x, p.y + 1.6, p.z), z.voice);
   }
 
   private adaptResolution(rawDt: number): void {

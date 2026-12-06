@@ -276,25 +276,26 @@ export class Sound {
   }
 
   /**
-   * Стон зомби (vol 0…1 — по дистанции, at — где голова): низкий дрожащий «голос» и хрип —
-   * шум в полосе ~2 кГц, рваный с частотой голоса. По хрипу слышно, спереди зомби или
-   * за спиной: сзади верх глохнет (place), а сам «голос» почти весь ниже 400 Гц.
+   * Стон зомби (vol 0…1 — по дистанции, at — где голова, pitch — высота голоса: пловец
+   * выше, распаренный — ниже и тяжелее): низкий дрожащий «голос» и хрип — шум в полосе
+   * ~2 кГц, рваный с частотой голоса. По хрипу слышно, спереди зомби или за спиной:
+   * сзади верх глохнет (place), а сам «голос» почти весь ниже 400 Гц.
    */
-  groan(vol: number, at?: At): void {
+  groan(vol: number, at?: At, pitch = 1): void {
     if (!this.ready || !this.ctx) return;
     this.spatial(at, () => {
       const ctx = this.ctx!;
-      const dur = 0.7 + Math.random() * 0.5;
+      const dur = (0.7 + Math.random() * 0.5) / Math.sqrt(pitch);
       const g = this.env(dur, 0.3 * vol);
       if (!g) return;
       const t = ctx.currentTime;
       const o = ctx.createOscillator();
       o.type = 'sawtooth';
-      o.frequency.setValueAtTime(80 + Math.random() * 30, t);
-      o.frequency.linearRampToValueAtTime(60 + Math.random() * 20, t + dur);
+      o.frequency.setValueAtTime((80 + Math.random() * 30) * pitch, t);
+      o.frequency.linearRampToValueAtTime((60 + Math.random() * 20) * pitch, t + dur);
       const f = ctx.createBiquadFilter();
       f.type = 'lowpass';
-      f.frequency.value = 350;
+      f.frequency.value = 350 * pitch;
       // вибрато — «дрожащий» голос
       const lfo = ctx.createOscillator();
       lfo.frequency.value = 4 + Math.random() * 3;
@@ -310,7 +311,7 @@ export class Sound {
       if (n && rasp) {
         const bp = ctx.createBiquadFilter();
         bp.type = 'bandpass';
-        bp.frequency.value = 1600 + Math.random() * 800;
+        bp.frequency.value = (1600 + Math.random() * 800) * Math.sqrt(pitch);
         bp.Q.value = 1.1;
         const am = ctx.createGain();
         am.gain.value = 0.5;

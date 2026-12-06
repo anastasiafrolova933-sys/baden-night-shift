@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CONFIG } from '../core/config';
 import { events } from '../core/EventBus';
 import { Zombie } from '../enemies/Zombie';
+import type { ZombieKind } from '../enemies/ZombieKinds';
 import type { Level } from '../world/Level';
 import type { FlowField } from '../world/FlowField';
 
@@ -105,8 +106,9 @@ export class GameManager {
     events.emit('waveStarted', this.wave, this.toSpawn);
   }
 
-  private spawnZombie(): void {
-    const z = new Zombie(this.level.randomSpawnPoint(this.lastPlayer), this.wave, this.level, this.flow);
+  /** Выпустить зомби (kind — типаж для отладки; по умолчанию — по составу волны). */
+  spawnZombie(kind?: ZombieKind): Zombie {
+    const z = new Zombie(this.level.randomSpawnPoint(this.lastPlayer), this.wave, this.level, this.flow, kind);
     z.health.onDeath(() => {
       this.kills++;
       this.score += WV.killScore + this.wave * 2; // поздние волны ценнее
@@ -114,6 +116,7 @@ export class GameManager {
     });
     this.scene.add(z.mesh);
     this.zombies.push(z);
+    return z;
   }
 
   reset(): void {

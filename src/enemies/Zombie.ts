@@ -7,6 +7,7 @@ import type { CharacterAsset } from '../core/ModelLoader';
 import type { Level } from '../world/Level';
 import type { FlowField } from '../world/FlowField';
 import { MAIN_ONLY_LAYER } from '../world/layers';
+import { KINDS, dressZombie, pickKind, type KindSpec, type ZombieKind } from './ZombieKinds';
 
 const Z = CONFIG.zombie;
 
@@ -75,6 +76,8 @@ type State = 'spawn' | 'chase' | 'attack' | 'dead';
 // чтобы толпа не слипалась. NavMesh подключим на этапе сложной геометрии.
 // Внешность — обобщённые «гости терм» трёх типажей (халат / пловец с кругом /
 // после парной), разной комплекции. Никого конкретного не изображают.
+// Типаж задаёт и характер (с 06.12.2026, ZombieKinds.ts): пловец быстрый и хлипкий,
+// «после парной» медленный, крепкий, бьёт больнее и парит.
 export class Zombie {
   /** Общая Mixamo-модель зомби (грузится один раз, экземпляры клонируются). */
   static asset: CharacterAsset | null = null;
@@ -96,6 +99,11 @@ export class Zombie {
   readonly mesh = new THREE.Group();
   readonly hitMeshes: THREE.Mesh[] = [];
   readonly position: THREE.Vector3;
+  /** Типаж: в халате / пловец с кругом / после парной. */
+  readonly kind: ZombieKind;
+  /** Высота голоса (множитель частот стона): у каждого своя. */
+  readonly voice: number;
+  private readonly spec: KindSpec;
   expired = false; // труп готов к удалению
 
   private state: State = 'spawn';
@@ -139,11 +147,17 @@ export class Zombie {
   private poolT = 0;
   private poolR = 1;
 
-  constructor(spawnAt: THREE.Vector3, wave: number, private level: Level, private flow: FlowField) {
+  constructor(
+    spawnAt: THREE.Vector3, wave: number, private level: Level, private flow: FlowField,
+    kind: ZombieKind = pickKind(wave)
+  ) {
     this.position = spawnAt.clone();
-    this.speed = Z.baseSpeedMin + Math.random() * (Z.baseSpeedMax - Z.baseSpeedMin) + wave * Z.speedPerWave;
-    this.scaleK = 0.95 + Math.random() * 0.35;
-    this.health = new Health(Z.baseHp + wave * Z.hpPerWave);
+    this.kind = kind;
+    const K = (this.spec = KINDS[kind]);
+    this.voice = K.pitch * (0.94 + Math.random() * 0.12);
+    this.speed = (Z.baseSpeedMin + Math.random() * (Z.baseSpeedMax - Z.baseSpeedMin) + wave * Z.speedPerWave) * K.speedMul;
+    this.scaleK = K.scale[0] + Math.random() * (K.scale[1] - K.scale[0]);
+    this.health = new Health(Math.round((Z.baseHp + wave * Z.hpPerWave) * K.hpMul));
     this.buildMesh();
     if (Zombie.asset) this.attachModel(Zombie.asset);
     this.level.resolveCapsule(this.position, Z.radius, 1.7);
@@ -214,6 +228,13 @@ export class Zombie {
       });
       mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
     });
+    dressZombie(model, asset, this.kind);
+    // темп шага по скорости и росту: медленный — шагает реже, ноги меньше скользят
+    // (клипы рассчитаны примерно на 2,0 м/с шагом и 2,9 м/с бегом)
+    const walk = this.actions.get('z_walk');
+    const run = this.actions.get('z_run');
+    if (walk) walk.timeScale = THREE.MathUtils.clamp(this.speed / (2.0 * this.scaleK), 0.6, 1.3);
+    if (run) run.timeScale = THREE.MathUtils.clamp(this.speed / (2.9 * this.scaleK), 0.8, 1.3);
   }
 
   private play(name: string, fade = 0.2, once = false): void {
@@ -235,11 +256,20 @@ export class Zombie {
 
   get isDead(): boolean { return this.state === 'dead'; }
 
-  /** Бежит или бьёт — дышит чаще (пар изо рта). */
-  get panting(): boolean { return this.state === 'attack' || this.speed > 2.4; }
+  /** Бежит, бьёт или распарен после парной — дышит чаще (пар изо рта). */
+  get panting(): boolean { return this.state === 'attack' || this.speed > 2.4 || this.kind === 'steamed'; }
 
   /** Скорость шага, м/с: идёт к игроку — своя, стоит или бьёт — 0 (клубы пара её подхватывают). */
   get pace(): number { return this.state === 'chase' ? this.speed * (1 - 0.75 * this.flinch) : 0; }
+
+  /** Пар от тела 0…1 (после парной), пока жив и уже поднялся. */
+  get steam(): number { return this.state === 'chase' || this.state === 'attack' ? this.spec.steam : 0; }
+
+  /** Скорость перемещения (по направлению взгляда), м/с — для клубов пара. */
+  moveVel(out: THREE.Vector3): THREE.Vector3 {
+    const yaw = this.mesh.rotation.y;
+    return out.set(-Math.sin(yaw), 0, -Math.cos(yaw)).multiplyScalar(this.pace);
+  }
 
   /**
    * Рот в мире и куда смотрит лицо (горизонтально) — для пара изо рта. false — не дышит:
@@ -405,9 +435,10 @@ export class Zombie {
     const s = this.scaleK;
     const h = 1.6 * s;  // рост
     const r = 0.5 * s;  // комплекция — гости терм в теле
-    const hue = 0.2 + Math.random() * 0.08;
+    const steamed = this.kind === 'steamed';
+    const hue = steamed ? 0.01 + Math.random() * 0.02 : 0.2 + Math.random() * 0.08;
     const skin = new THREE.MeshStandardMaterial({
-      color: new THREE.Color().setHSL(hue, 0.22, 0.52),
+      color: new THREE.Color().setHSL(hue, steamed ? 0.45 : 0.22, 0.52),
       roughness: 0.95,
     });
     const std = (color: number, rough = 0.9) => new THREE.MeshStandardMaterial({ color, roughness: rough });
@@ -430,7 +461,8 @@ export class Zombie {
     add(new THREE.CapsuleGeometry(r, Math.max(h - 2 * r, 0.35), 5, 12), skin, 0, h / 2, 0, true);
     add(new THREE.SphereGeometry(r * 1.02, 10, 8), skin, 0, h * 0.48, -r * 0.3, true);
 
-    const variant = Math.floor(Math.random() * 3);
+    // запасная фигура (модель не загрузилась) — тот же типаж, что и у модели
+    const variant = this.kind === 'robe' ? 0 : this.kind === 'swimmer' ? 1 : 2;
     if (variant === 0) {
       // застиранный халат с поясом
       add(new THREE.BoxGeometry(r * 2.2, h * 0.6, r * 1.6), std(0xb3b0a8), 0, h * 0.6, r * 0.25);
@@ -623,7 +655,7 @@ export class Zombie {
     if (!this.attackDidHit && this.t >= Z.attackInterval * Z.hitMoment) {
       this.attackDidHit = true;
       if (dist < Z.attackRange + 0.6 && heightOk && playerAlive) {
-        events.emit('playerDamaged', Z.dmg, this.position);
+        events.emit('playerDamaged', Math.round(Z.dmg * this.spec.dmgMul), this.position);
       }
     }
     if (this.t >= Z.attackInterval) {
