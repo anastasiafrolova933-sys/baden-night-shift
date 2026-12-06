@@ -1,6 +1,6 @@
 // Типизированная шина событий: системы общаются через неё, не зная друг о друге.
 export interface GameEvents {
-  playerDamaged: (dmg: number) => void;
+  playerDamaged: (dmg: number, from?: { x: number; y: number; z: number }) => void; // from — где зомби (звук укуса)
   waveStarted: (wave: number, count: number) => void;
   waveCleared: (wave: number) => void;
   zombieKilled: (x: number, y: number, z: number) => void; // y — пол под зомби (в здании 1,05)

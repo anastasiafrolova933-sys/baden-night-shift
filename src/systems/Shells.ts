@@ -447,7 +447,7 @@ export class Shells {
     if (d > 22) return;
     this.tokens -= 1;
     const vol = Math.min(1, impact / 2.6) * (1 - d / 22) * (s.bounces === 0 ? 1 : 0.75);
-    this.sound.shell(ground, s.kind, vol);
+    this.sound.shell(ground, s.kind, vol, s.p);
   }
 
   // ---------- отрисовка ----------

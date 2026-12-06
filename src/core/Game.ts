@@ -10,6 +10,7 @@ import { events } from './EventBus';
 import { ATMOSPHERE, Level } from '../world/Level';
 import { MAIN_ONLY_LAYER } from '../world/layers';
 import { FlowField } from '../world/FlowField';
+import { Occlusion } from '../world/Occlusion';
 import { ThirdPersonCamera } from '../player/ThirdPersonCamera';
 import { PlayerController } from '../player/PlayerController';
 import { Weapon } from '../player/Weapon';
@@ -111,6 +112,9 @@ export class Game {
   private heroVel = new THREE.Vector3();
   private heroPrev = new THREE.Vector3();
   private groanTimer = 2;
+  /** Объёмный звук: откуда стон / укус, взгляд камеры (слушатель — голова героя). */
+  private readonly voiceAt = new THREE.Vector3();
+  private readonly earFwd = new THREE.Vector3();
   /** Пауза по Esc, когда мышь не захвачена (input.freeMouse): выходить из захвата нечем. */
   private freePause = false;
   /**
@@ -194,21 +198,25 @@ export class Game {
     this.loungers?.attach(this.level, this.sound, this.player.position);
     try { this.weapon.setInitial(Number(localStorage.getItem(WEAPON_PREF_KEY) ?? 0)); } catch { /* некритично */ }
     this.manager = new GameManager(this.scene, this.level, new FlowField(this.level));
+    // объёмный звук: стены и закрытые двери между героем и источником — глуше и тише
+    const occlusion = new Occlusion(this.level);
+    this.sound.occluder = (ax, ay, az, bx, by, bz) => occlusion.walls(ax, ay, az, bx, by, bz);
     // двери: звуки открывания/закрывания, ударов зомби и выбитой створки (громкость — по дистанции)
     const doors = this.level.doors;
     const near = (at: THREE.Vector3, r: number) => at.distanceTo(this.player.position) < r;
-    doors.onToggle = (_at, open) => this.sound.door(open);
-    doors.onBang = (at) => { if (near(at, 28)) this.sound.doorBang(false); };
+    doors.onToggle = (at, open) => this.sound.door(open, at);
+    doors.onBang = (at) => { if (near(at, 28)) this.sound.doorBang(false, at); };
     doors.onBroken = (at) => {
-      if (near(at, 40)) this.sound.doorBang(true);
+      if (near(at, 40)) this.sound.doorBang(true, at);
       this.effects.poof(at.clone().setY(at.y + 1.2));
     };
 
     // урон от зомби → здоровье игрока
-    events.on('playerDamaged', (dmg) => {
+    events.on('playerDamaged', (dmg, from) => {
       if (this.state === 'playing' && !this.player.health.isDead) {
         this.player.health.damage(dmg);
-        this.sound.bite();
+        // укус слышно с той стороны, откуда напали
+        this.sound.bite(from ? this.voiceAt.set(from.x, from.y + 1.3, from.z) : undefined);
       }
     });
     events.on('waveStarted', () => this.sound.sting());
@@ -534,7 +542,7 @@ export class Game {
     v.update(dt);
   }
 
-  /** Случайные стоны ближайших зомби, громкость по дистанции. */
+  /** Случайные стоны зомби: громкость по дистанции, звучит с той стороны, где зомби. */
   private updateGroans(dt: number): void {
     this.groanTimer -= dt;
     if (this.groanTimer > 0) return;
@@ -543,7 +551,8 @@ export class Game {
     if (alive.length === 0) return;
     const z = alive[Math.floor(Math.random() * alive.length)];
     const dist = z.position.distanceTo(this.player.position);
-    if (dist < 45) this.sound.groan(Math.max(0.15, 1 - dist / 45));
+    const p = z.position;
+    if (dist < 45) this.sound.groan(Math.max(0.15, 1 - dist / 45), this.voiceAt.set(p.x, p.y + 1.6, p.z));
   }
 
   private adaptResolution(rawDt: number): void {
@@ -677,6 +686,10 @@ export class Game {
     }
     this.camera.update(dt, this.player.position);
     if (this.state === 'menu') this.applyMenuCamera();
+    // объёмный звук: слушатель — голова героя, «вперёд» — взгляд камеры (что слева на экране — слева в ушах)
+    this.camera.camera.getWorldDirection(this.earFwd);
+    const ear = this.player.position;
+    this.sound.setListener(ear.x, ear.y + 1.6, ear.z, this.earFwd.x, this.earFwd.z);
     if (!inMenu) this.effects.update(dt);
     if (!inMenu && !paused) this.shells.update(dt, this.player.position);
     updateWind(this.clock.elapsedTime); // ветер: деревья, пар бассейнов, пар изо рта

@@ -308,7 +308,7 @@ export class LoungerSet implements DynamicTarget {
   private knock(l: Lounger, v: number): void {
     if (!this.sound || !this.listener) return;
     const d = Math.hypot(l.x - this.listener.x, l.z - this.listener.z);
-    if (d < 25) this.sound.impact('wood', Math.min(1, v / 2) * (1 - d / 25));
+    if (d < 25) this.sound.impact('wood', Math.min(1, v / 2) * (1 - d / 25), { x: l.x, y: l.hop + 0.2, z: l.z });
   }
 
   private write(l: Lounger, i: number): void {

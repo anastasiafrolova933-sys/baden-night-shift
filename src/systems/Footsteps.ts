@@ -53,6 +53,8 @@ export class Footsteps {
   private budget = 0;
   private dirty = false;
   private readonly tmp = new THREE.Vector3();
+  /** Где ступня зомби — шаг звучит с той стороны (объёмный звук). */
+  private readonly stepAt = new THREE.Vector3();
   /** Шаг в воде: круги (их рисует Ripples, если подключены). */
   onWaterStep: ((x: number, z: number, k: number) => void) | null = null;
 
@@ -185,7 +187,7 @@ export class Footsteps {
     const g = this.surface.at(fx, fz, p.y);
     const dist = hero ? 0 : Math.hypot(p.x - ear.x, p.z - ear.z);
     if (hero) this.sound.footstep(g, run ? 0.5 : 0.36, run);
-    else if (dist < HEAR && this.budget-- > 0) this.sound.footstep(g, 0.42 * (1 - dist / HEAR), false);
+    else if (dist < HEAR && this.budget-- > 0) this.sound.footstep(g, 0.42 * (1 - dist / HEAR), false, this.stepAt.set(fx, p.y + 0.05, fz));
     if (g === 'water') {
       const wy = this.level.waterY;
       this.effects.burst(this.tmp.set(fx, wy + 0.02, fz), 0x9fe8f2, { count: 3, speed: 0.6, size: 0.02, up: 1.2, ttl: 0.35 });

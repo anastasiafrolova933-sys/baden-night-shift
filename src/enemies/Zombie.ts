@@ -623,7 +623,7 @@ export class Zombie {
     if (!this.attackDidHit && this.t >= Z.attackInterval * Z.hitMoment) {
       this.attackDidHit = true;
       if (dist < Z.attackRange + 0.6 && heightOk && playerAlive) {
-        events.emit('playerDamaged', Z.dmg);
+        events.emit('playerDamaged', Z.dmg, this.position);
       }
     }
     if (this.t >= Z.attackInterval) {

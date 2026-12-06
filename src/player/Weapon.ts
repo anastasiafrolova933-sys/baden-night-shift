@@ -319,7 +319,7 @@ export class Weapon {
 
   private impactSound(kind: HitKind | 'water', at: THREE.Vector3): void {
     const d = at.distanceTo(this.listener);
-    if (d < 32) this.sound.impact(kind, 1 - d / 32);
+    if (d < 32) this.sound.impact(kind, 1 - d / 32, at);
   }
 
   /** Где игрок (громкость звуков попаданий). Game обновляет каждый кадр. */

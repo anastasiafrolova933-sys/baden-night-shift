@@ -1,10 +1,45 @@
 import type { ShellKind, WeaponId } from './config';
 
+/** Точка мира, откуда звучит звук (THREE.Vector3 подходит). */
+export interface At {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+/** Сколько стен между двумя точками (0 — слышно напрямую). Game подставляет проверку по уровню. */
+export type Occluder = (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => number;
+
+const NOISE_LEN = 2; // с — общий буфер белого шума: звуки берут из него случайный кусок
+const PAN_MAX = 0.75; // источник точно сбоку: дальнее ухо тише на ~14 дБ, но не молчит
+const AIR_HALF = 18; // м — через столько метров воздух срезает верх вдвое: далёкое глуше
+const BEHIND_CUT = 0.08; // точно за спиной срез верха ×0,08 (вблизи ~1,6 кГц) — слышно «сзади»
+const BEHIND_GAIN = 0.3; // и на 30 % тише (−3 дБ)
+const WALL_CUT = [20000, 900, 500]; // Гц: напрямую / за стеной / за двумя и больше
+const WALL_GAIN = [1, 0.55, 0.35];
+
 // Синтезированные звуки через WebAudio — без внешних файлов.
 // AudioContext создаётся лениво и возобновляется по клику (требование браузера).
+//
+// Объёмный звук: звуки из точки мира (стоны и шаги зомби, укус, попадания, гильзы, двери,
+// шезлонги) идут через place() — панорама влево/вправо относительно взгляда камеры, за спиной
+// и издалека глуше (срез верха), за стеной ещё глуше и тише. Свои звуки героя (выстрел,
+// перезарядка, шаги, всплеск) звучат «в голове» — без панорамы.
 export class Sound {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  /** Куда подключаются голоса текущего звука: null — master, иначе цепочка place(). */
+  private bus: AudioNode | null = null;
+  private noiseBuf: AudioBuffer | null = null;
+  private canPan = false;
+  // слушатель — голова героя; «вперёд» — взгляд камеры по горизонтали (экранное «влево» = левое ухо)
+  private lx = 0;
+  private ly = 0;
+  private lz = 0;
+  private fx = 0;
+  private fz = -1;
+  /** Стены между слушателем и источником (Game: Occlusion по коллайдерам уровня). */
+  occluder: Occluder | null = null;
 
   ensure(): void {
     if (!this.ctx) {
@@ -12,11 +47,80 @@ export class Sound {
       this.master = this.ctx.createGain();
       this.master.gain.value = 0.32;
       this.master.connect(this.ctx.destination);
+      this.canPan = typeof this.ctx.createStereoPanner === 'function';
     }
     if (this.ctx.state === 'suspended') void this.ctx.resume();
   }
 
   get ready(): boolean { return this.ctx?.state === 'running'; }
+
+  /** Каждый кадр из Game: где голова героя и куда смотрит камера (берётся проекция на землю). */
+  setListener(x: number, y: number, z: number, fwdX: number, fwdZ: number): void {
+    this.lx = x;
+    this.ly = y;
+    this.lz = z;
+    const l = Math.hypot(fwdX, fwdZ);
+    if (l > 1e-4) {
+      this.fx = fwdX / l;
+      this.fz = fwdZ / l;
+    }
+  }
+
+  /**
+   * Цепочка для звука из точки мира: срез верха (воздух, «за спиной», стены) → громкость →
+   * панорама → master. Голоса звука подключаются к ней через env() (поле bus).
+   */
+  private place(at: At): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const dx = at.x - this.lx;
+    const dy = at.y - this.ly;
+    const dz = at.z - this.lz;
+    const d = Math.hypot(dx, dy, dz);
+    const inv = 1 / Math.max(d, 0.3);
+    // вправо (+) / влево (−): синус угла от средней плоскости головы; у ног — почти по центру
+    const side = (dz * this.fx - dx * this.fz) * inv;
+    // 0 — спереди и точно сбоку, 1 — точно за спиной
+    const back = Math.max(0, -(dx * this.fx + dz * this.fz) * inv);
+    const walls = this.occluder ? Math.min(2, this.occluder(this.lx, this.ly, this.lz, at.x, at.y, at.z)) : 0;
+    const cut = Math.max(
+      300,
+      Math.min(20000 * Math.pow(0.5, d / AIR_HALF) * Math.pow(BEHIND_CUT, back), WALL_CUT[walls])
+    );
+    const gain = (1 - BEHIND_GAIN * back) * WALL_GAIN[walls];
+    let head: AudioNode = this.master;
+    if (this.canPan && Math.abs(side) > 0.02) {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, side)) * PAN_MAX;
+      p.connect(head);
+      head = p;
+    }
+    if (gain < 0.999) {
+      const g = ctx.createGain();
+      g.gain.value = gain;
+      g.connect(head);
+      head = g;
+    }
+    if (cut < 15000) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = cut;
+      f.Q.value = -3; // дБ: без горба на срезе (как фильтр Баттерворта)
+      f.connect(head);
+      head = f;
+    }
+    this.bus = head;
+  }
+
+  /** Синтез звука: с точкой at — из мира (place), без неё — «в голове». */
+  private spatial(at: At | undefined, play: () => void): void {
+    if (at) this.place(at);
+    try {
+      play();
+    } finally {
+      this.bus = null;
+    }
+  }
 
   /** Гейн с атакой и экспоненциальным затуханием. */
   private env(duration: number, peak: number, delay = 0): GainNode | null {
@@ -26,19 +130,28 @@ export class Sound {
     g.gain.setValueAtTime(0.0001, t);
     g.gain.linearRampToValueAtTime(peak, t + 0.006);
     g.gain.exponentialRampToValueAtTime(0.0001, t + duration);
-    g.connect(this.master);
+    g.connect(this.bus ?? this.master);
     return g;
   }
 
-  private noise(duration: number): AudioBufferSourceNode | null {
+  /** Источник белого шума — общий буфер (не создаём новый на каждый звук); запуск — playNoise. */
+  private noise(): AudioBufferSourceNode | null {
     if (!this.ctx) return null;
-    const len = Math.max(1, (duration * this.ctx.sampleRate) | 0);
-    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    if (!this.noiseBuf) {
+      const len = (NOISE_LEN * this.ctx.sampleRate) | 0;
+      this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const d = this.noiseBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    }
     const src = this.ctx.createBufferSource();
-    src.buffer = buf;
+    src.buffer = this.noiseBuf;
     return src;
+  }
+
+  /** Шум длиной dur с момента t — из случайного места буфера. */
+  private playNoise(n: AudioBufferSourceNode, t: number, dur: number): void {
+    const d = Math.min(dur, NOISE_LEN);
+    n.start(t, Math.random() * (NOISE_LEN - d), d);
   }
 
   private osc(
@@ -62,7 +175,7 @@ export class Sound {
   private blast(dur: number, peak: number, f0: number, f1: number, delay = 0, type: BiquadFilterType = 'lowpass'): void {
     if (!this.ctx) return;
     const t = this.ctx.currentTime + delay;
-    const n = this.noise(dur);
+    const n = this.noise();
     const g = this.env(dur, peak, delay);
     if (!n || !g) return;
     const f = this.ctx.createBiquadFilter();
@@ -71,7 +184,7 @@ export class Sound {
     f.frequency.exponentialRampToValueAtTime(Math.max(f1, 20), t + dur * 0.9);
     n.connect(f);
     f.connect(g);
-    n.start(t);
+    this.playNoise(n, t, dur);
   }
 
   /** Металлический щелчок механизма (магазин, затвор, цевьё). */
@@ -162,48 +275,77 @@ export class Sound {
     this.clack(0.16, 0.24, 1500);
   }
 
-  /** Стон зомби; vol 0..1 — по дистанции. */
-  groan(vol: number): void {
+  /**
+   * Стон зомби (vol 0…1 — по дистанции, at — где голова): низкий дрожащий «голос» и хрип —
+   * шум в полосе ~2 кГц, рваный с частотой голоса. По хрипу слышно, спереди зомби или
+   * за спиной: сзади верх глохнет (place), а сам «голос» почти весь ниже 400 Гц.
+   */
+  groan(vol: number, at?: At): void {
     if (!this.ready || !this.ctx) return;
-    const dur = 0.7 + Math.random() * 0.5;
-    const g = this.env(dur, 0.3 * vol);
-    if (!g) return;
-    const t = this.ctx.currentTime;
-    const o = this.ctx.createOscillator();
-    o.type = 'sawtooth';
-    o.frequency.setValueAtTime(80 + Math.random() * 30, t);
-    o.frequency.linearRampToValueAtTime(60 + Math.random() * 20, t + dur);
-    const f = this.ctx.createBiquadFilter();
-    f.type = 'lowpass';
-    f.frequency.value = 350;
-    // вибрато — «дрожащий» голос
-    const lfo = this.ctx.createOscillator();
-    lfo.frequency.value = 4 + Math.random() * 3;
-    const lfoGain = this.ctx.createGain();
-    lfoGain.gain.value = 10;
-    lfo.connect(lfoGain);
-    lfoGain.connect(o.frequency);
-    o.connect(f);
-    f.connect(g);
-    o.start(t);
-    lfo.start(t);
-    o.stop(t + dur + 0.05);
-    lfo.stop(t + dur + 0.05);
+    this.spatial(at, () => {
+      const ctx = this.ctx!;
+      const dur = 0.7 + Math.random() * 0.5;
+      const g = this.env(dur, 0.3 * vol);
+      if (!g) return;
+      const t = ctx.currentTime;
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(80 + Math.random() * 30, t);
+      o.frequency.linearRampToValueAtTime(60 + Math.random() * 20, t + dur);
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 350;
+      // вибрато — «дрожащий» голос
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = 4 + Math.random() * 3;
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 10;
+      lfo.connect(lfoGain);
+      lfoGain.connect(o.frequency);
+      o.connect(f);
+      f.connect(g);
+      // хрип: полоса шума, громкость которой «рвёт» тот же голос (0…1 с его частотой)
+      const n = this.noise();
+      const rasp = this.env(dur * 0.85, 0.08 * vol);
+      if (n && rasp) {
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 1600 + Math.random() * 800;
+        bp.Q.value = 1.1;
+        const am = ctx.createGain();
+        am.gain.value = 0.5;
+        const depth = ctx.createGain();
+        depth.gain.value = 0.5;
+        o.connect(depth);
+        depth.connect(am.gain);
+        n.connect(bp);
+        bp.connect(am);
+        am.connect(rasp);
+        this.playNoise(n, t, dur);
+      }
+      o.start(t);
+      lfo.start(t);
+      o.stop(t + dur + 0.05);
+      lfo.stop(t + dur + 0.05);
+    });
   }
 
-  /** Укус зомби по игроку. */
-  bite(): void {
+  /** Укус зомби по игроку (at — где зомби: слышно, с какой стороны напали). */
+  bite(at?: At): void {
     if (!this.ready || !this.ctx) return;
-    const n = this.noise(0.08);
-    const g = this.env(0.08, 0.45);
-    if (!n || !g) return;
-    const f = this.ctx.createBiquadFilter();
-    f.type = 'lowpass';
-    f.frequency.value = 900;
-    n.connect(f);
-    f.connect(g);
-    n.start();
-    this.osc('square', 260, 140, 0.15, 0.2);
+    this.spatial(at, () => {
+      const ctx = this.ctx!;
+      const n = this.noise();
+      const g = this.env(0.08, 0.45);
+      if (!n || !g) return;
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 900;
+      n.connect(f);
+      f.connect(g);
+      this.playNoise(n, ctx.currentTime, 0.08);
+      this.osc('square', 260, 140, 0.15, 0.2);
+    });
   }
 
   /** Подбор аптечки. */
@@ -221,169 +363,183 @@ export class Sound {
   }
 
   /** Дверь: открыли — скрип петли и щелчок, закрыли — глухой хлопок створки. */
-  door(open: boolean): void {
+  door(open: boolean, at?: At): void {
     if (!this.ready || !this.ctx) return;
-    const t = this.ctx.currentTime;
-    if (open) {
-      this.osc('sawtooth', 420, 300, 0.22, 0.05);
-      this.osc('square', 1500, 900, 0.02, 0.12, 0.2);
-      return;
-    }
-    const n = this.noise(0.12);
-    const g = this.env(0.12, 0.55, 0.15);
-    if (n && g) {
-      const f = this.ctx.createBiquadFilter();
-      f.type = 'lowpass';
-      f.frequency.value = 700;
-      n.connect(f);
-      f.connect(g);
-      n.start(t + 0.15);
-    }
-    this.osc('sine', 120, 60, 0.18, 0.45, 0.15);
+    this.spatial(at, () => {
+      const ctx = this.ctx!;
+      const t = ctx.currentTime;
+      if (open) {
+        this.osc('sawtooth', 420, 300, 0.22, 0.05);
+        this.osc('square', 1500, 900, 0.02, 0.12, 0.2);
+        return;
+      }
+      const n = this.noise();
+      const g = this.env(0.12, 0.55, 0.15);
+      if (n && g) {
+        const f = ctx.createBiquadFilter();
+        f.type = 'lowpass';
+        f.frequency.value = 700;
+        n.connect(f);
+        f.connect(g);
+        this.playNoise(n, t + 0.15, 0.12);
+      }
+      this.osc('sine', 120, 60, 0.18, 0.45, 0.15);
+    });
   }
 
   /** Удар по закрытой двери (зомби ломятся) или выбитая дверь (heavy). */
-  doorBang(heavy = false): void {
+  doorBang(heavy = false, at?: At): void {
     if (!this.ready || !this.ctx) return;
-    const t = this.ctx.currentTime;
-    const dur = heavy ? 0.3 : 0.1;
-    const n = this.noise(dur);
-    const g = this.env(dur, heavy ? 0.8 : 0.3);
-    if (n && g) {
-      const f = this.ctx.createBiquadFilter();
-      f.type = 'lowpass';
-      f.frequency.value = heavy ? 1400 : 500;
-      n.connect(f);
-      f.connect(g);
-      n.start(t);
-    }
-    this.osc('sine', heavy ? 140 : 95, 45, heavy ? 0.35 : 0.14, heavy ? 0.6 : 0.3);
-    if (heavy) this.osc('square', 2400, 1800, 0.06, 0.08, 0.04); // звон стекла / металла
+    this.spatial(at, () => {
+      const ctx = this.ctx!;
+      const t = ctx.currentTime;
+      const dur = heavy ? 0.3 : 0.1;
+      const n = this.noise();
+      const g = this.env(dur, heavy ? 0.8 : 0.3);
+      if (n && g) {
+        const f = ctx.createBiquadFilter();
+        f.type = 'lowpass';
+        f.frequency.value = heavy ? 1400 : 500;
+        n.connect(f);
+        f.connect(g);
+        this.playNoise(n, t, dur);
+      }
+      this.osc('sine', heavy ? 140 : 95, 45, heavy ? 0.35 : 0.14, heavy ? 0.6 : 0.3);
+      if (heavy) this.osc('square', 2400, 1800, 0.06, 0.08, 0.04); // звон стекла / металла
+    });
   }
 
   /**
-   * Попадание пули по материалу (vol 0…1 — по дистанции): металл — звонкий «дзынь»,
-   * стекло — хруст и звон, дерево — глухой стук, снег — мягкий «пух», камень — сухой щелчок,
-   * вода — «бульк».
+   * Попадание пули по материалу (vol 0…1 — по дистанции, at — точка попадания): металл —
+   * звонкий «дзынь», стекло — хруст и звон, дерево — глухой стук, снег — мягкий «пух»,
+   * камень — сухой щелчок, вода — «бульк».
    */
-  impact(kind: 'glass' | 'metal' | 'wood' | 'snow' | 'stone' | 'water', vol: number): void {
+  impact(kind: 'glass' | 'metal' | 'wood' | 'snow' | 'stone' | 'water', vol: number, at?: At): void {
     if (!this.ready || !this.ctx || vol <= 0.02) return;
-    const t = this.ctx.currentTime;
-    const v = vol * 0.6;
-    const noisy = (dur: number, peak: number, type: BiquadFilterType, freq: number, q = 1) => {
-      const n = this.noise(dur);
-      const g = this.env(dur, peak);
-      if (!n || !g || !this.ctx) return;
-      const f = this.ctx.createBiquadFilter();
-      f.type = type;
-      f.frequency.value = freq;
-      f.Q.value = q;
-      n.connect(f);
-      f.connect(g);
-      n.start(t);
-    };
-    switch (kind) {
-      case 'metal':
-        this.osc('sine', 2400 + Math.random() * 900, 1900, 0.18, 0.16 * v);
-        this.osc('triangle', 5200, 4100, 0.06, 0.06 * v);
-        noisy(0.03, 0.25 * v, 'highpass', 2500);
-        break;
-      case 'glass':
-        noisy(0.09, 0.35 * v, 'highpass', 3000);
-        for (let i = 0; i < 3; i++) this.osc('square', 3800 + Math.random() * 2500, 3000, 0.04, 0.04 * v, 0.02 + i * 0.035);
-        break;
-      case 'wood':
-        noisy(0.07, 0.4 * v, 'lowpass', 900);
-        this.osc('sine', 210, 120, 0.08, 0.2 * v);
-        break;
-      case 'snow':
-        noisy(0.1, 0.22 * v, 'lowpass', 500);
-        break;
-      case 'water':
-        this.osc('sine', 700, 220, 0.12, 0.18 * v);
-        noisy(0.08, 0.15 * v, 'bandpass', 1200, 0.8);
-        break;
-      default:
-        noisy(0.045, 0.38 * v, 'bandpass', 1900, 0.9);
-    }
+    this.spatial(at, () => {
+      const t = this.ctx!.currentTime;
+      const v = vol * 0.6;
+      const noisy = (dur: number, peak: number, type: BiquadFilterType, freq: number, q = 1) => {
+        const n = this.noise();
+        const g = this.env(dur, peak);
+        if (!n || !g || !this.ctx) return;
+        const f = this.ctx.createBiquadFilter();
+        f.type = type;
+        f.frequency.value = freq;
+        f.Q.value = q;
+        n.connect(f);
+        f.connect(g);
+        this.playNoise(n, t, dur);
+      };
+      switch (kind) {
+        case 'metal':
+          this.osc('sine', 2400 + Math.random() * 900, 1900, 0.18, 0.16 * v);
+          this.osc('triangle', 5200, 4100, 0.06, 0.06 * v);
+          noisy(0.03, 0.25 * v, 'highpass', 2500);
+          break;
+        case 'glass':
+          noisy(0.09, 0.35 * v, 'highpass', 3000);
+          for (let i = 0; i < 3; i++) this.osc('square', 3800 + Math.random() * 2500, 3000, 0.04, 0.04 * v, 0.02 + i * 0.035);
+          break;
+        case 'wood':
+          noisy(0.07, 0.4 * v, 'lowpass', 900);
+          this.osc('sine', 210, 120, 0.08, 0.2 * v);
+          break;
+        case 'snow':
+          noisy(0.1, 0.22 * v, 'lowpass', 500);
+          break;
+        case 'water':
+          this.osc('sine', 700, 220, 0.12, 0.18 * v);
+          noisy(0.08, 0.15 * v, 'bandpass', 1200, 0.8);
+          break;
+        default:
+          noisy(0.045, 0.38 * v, 'bandpass', 1900, 0.9);
+      }
+    });
   }
 
   /**
-   * Упавшая гильза (vol 0…1 — сила удара и дистанция): латунь по плитке и металлу —
-   * звонкое «дзинь» (высокий тон с негармоничным обертоном), по дереву — сухой щелчок,
+   * Упавшая гильза (vol 0…1 — сила удара и дистанция, at — где упала): латунь по плитке и
+   * металлу — звонкое «дзинь» (высокий тон с негармоничным обертоном), по дереву — сухой щелчок,
    * в снег — едва слышное «пф», в воду — «плюх». Пластиковая гильза дробовика — глухое «ток».
    */
-  shell(ground: 'snow' | 'stone' | 'wood' | 'metal' | 'water', kind: ShellKind, vol: number): void {
+  shell(ground: 'snow' | 'stone' | 'wood' | 'metal' | 'water', kind: ShellKind, vol: number, at?: At): void {
     if (!this.ready || vol <= 0.03) return;
-    const v = Math.min(1, vol);
-    const pitch = kind === 'pistol' ? 1.22 : kind === 'magnum' ? 0.78 : 1;
-    switch (ground) {
-      case 'stone':
-      case 'metal': {
-        if (kind === 'shotgun') {
-          this.blast(0.05, 0.2 * v, 1500, 700, 0, 'bandpass');
-          this.osc('sine', 520, 360, 0.05, 0.07 * v);
-          this.osc('sine', 3500, 3300, 0.045, 0.025 * v); // латунное донце
+    this.spatial(at, () => {
+      const v = Math.min(1, vol);
+      const pitch = kind === 'pistol' ? 1.22 : kind === 'magnum' ? 0.78 : 1;
+      switch (ground) {
+        case 'stone':
+        case 'metal': {
+          if (kind === 'shotgun') {
+            this.blast(0.05, 0.2 * v, 1500, 700, 0, 'bandpass');
+            this.osc('sine', 520, 360, 0.05, 0.07 * v);
+            this.osc('sine', 3500, 3300, 0.045, 0.025 * v); // латунное донце
+            break;
+          }
+          const f = (3800 + Math.random() * 800) * pitch * (ground === 'metal' ? 0.86 : 1);
+          this.osc('sine', f, f * 0.98, 0.17, 0.075 * v);
+          this.osc('sine', f * 2.76, f * 2.7, 0.07, 0.03 * v);
+          this.blast(0.016, 0.12 * v, 7000, 4500, 0, 'highpass');
           break;
         }
-        const f = (3800 + Math.random() * 800) * pitch * (ground === 'metal' ? 0.86 : 1);
-        this.osc('sine', f, f * 0.98, 0.17, 0.075 * v);
-        this.osc('sine', f * 2.76, f * 2.7, 0.07, 0.03 * v);
-        this.blast(0.016, 0.12 * v, 7000, 4500, 0, 'highpass');
-        break;
+        case 'wood':
+          this.blast(0.04, 0.16 * v, 1700, 900, 0, 'bandpass');
+          this.osc('sine', 950 * pitch, 700, 0.04, 0.05 * v);
+          break;
+        case 'snow':
+          this.blast(0.05, 0.06 * v, 520, 260);
+          break;
+        case 'water':
+          this.osc('sine', 1150 * pitch, 380, 0.07, 0.07 * v);
+          this.blast(0.05, 0.05 * v, 1900, 900, 0, 'bandpass');
+          break;
       }
-      case 'wood':
-        this.blast(0.04, 0.16 * v, 1700, 900, 0, 'bandpass');
-        this.osc('sine', 950 * pitch, 700, 0.04, 0.05 * v);
-        break;
-      case 'snow':
-        this.blast(0.05, 0.06 * v, 520, 260);
-        break;
-      case 'water':
-        this.osc('sine', 1150 * pitch, 380, 0.07, 0.07 * v);
-        this.blast(0.05, 0.05 * v, 1900, 900, 0, 'bandpass');
-        break;
-    }
+    });
   }
 
   /**
-   * Шаг по покрытию (vol 0…1): снег — хруст (короткие «зёрна» шума), плитка и камень —
-   * цоканье подошвы, дерево — глухой стук, металл — звяк, вода — хлюп.
+   * Шаг по покрытию (vol 0…1, at — где ступня; у героя без at — «свой» шаг): снег — хруст
+   * (короткие «зёрна» шума), плитка и камень — цоканье подошвы, дерево — глухой стук,
+   * металл — звяк, вода — хлюп.
    */
-  footstep(ground: 'snow' | 'stone' | 'wood' | 'metal' | 'water', vol: number, run = false): void {
+  footstep(ground: 'snow' | 'stone' | 'wood' | 'metal' | 'water', vol: number, run = false, at?: At): void {
     if (!this.ready || vol <= 0.02) return;
-    const v = Math.min(1, vol) * (run ? 1.15 : 1);
-    switch (ground) {
-      case 'snow':
-        for (let i = 0; i < 4; i++) {
-          this.blast(0.03 + Math.random() * 0.02, 0.16 * v, 2600 + Math.random() * 1600, 1400, i * 0.022 + Math.random() * 0.01, 'bandpass');
-        }
-        this.blast(0.09, 0.08 * v, 700, 300);
-        break;
-      case 'wood':
-        this.osc('sine', 150, 85, 0.08, 0.22 * v);
-        this.blast(0.05, 0.12 * v, 900, 500, 0, 'bandpass');
-        break;
-      case 'metal':
-        this.osc('triangle', 820, 760, 0.12, 0.05 * v);
-        this.blast(0.03, 0.12 * v, 3000, 1800, 0, 'bandpass');
-        break;
-      case 'water':
-        this.blast(0.18, 0.18 * v, 1100, 380, 0, 'bandpass');
-        this.osc('sine', 340, 160, 0.1, 0.06 * v);
-        break;
-      default:
-        this.blast(0.025, 0.2 * v, 3200, 2000, 0, 'bandpass');
-        this.osc('sine', 120, 70, 0.05, 0.12 * v);
-    }
+    this.spatial(at, () => {
+      const v = Math.min(1, vol) * (run ? 1.15 : 1);
+      switch (ground) {
+        case 'snow':
+          for (let i = 0; i < 4; i++) {
+            this.blast(0.03 + Math.random() * 0.02, 0.16 * v, 2600 + Math.random() * 1600, 1400, i * 0.022 + Math.random() * 0.01, 'bandpass');
+          }
+          this.blast(0.09, 0.08 * v, 700, 300);
+          break;
+        case 'wood':
+          this.osc('sine', 150, 85, 0.08, 0.22 * v);
+          this.blast(0.05, 0.12 * v, 900, 500, 0, 'bandpass');
+          break;
+        case 'metal':
+          this.osc('triangle', 820, 760, 0.12, 0.05 * v);
+          this.blast(0.03, 0.12 * v, 3000, 1800, 0, 'bandpass');
+          break;
+        case 'water':
+          this.blast(0.18, 0.18 * v, 1100, 380, 0, 'bandpass');
+          this.osc('sine', 340, 160, 0.1, 0.06 * v);
+          break;
+        default:
+          this.blast(0.025, 0.2 * v, 3200, 2000, 0, 'bandpass');
+          this.osc('sine', 120, 70, 0.05, 0.12 * v);
+      }
+    });
   }
 
   /** Прыжок в воду / выход из воды: шумовой всплеск. */
   splash(big = true): void {
     if (!this.ready || !this.ctx) return;
     const t = this.ctx.currentTime;
-    const n = this.noise(big ? 0.5 : 0.25);
-    const g = this.env(big ? 0.5 : 0.25, big ? 0.45 : 0.2);
+    const dur = big ? 0.5 : 0.25;
+    const n = this.noise();
+    const g = this.env(dur, big ? 0.45 : 0.2);
     if (n && g) {
       const f = this.ctx.createBiquadFilter();
       f.type = 'bandpass';
@@ -392,7 +548,7 @@ export class Sound {
       f.Q.value = 0.7;
       n.connect(f);
       f.connect(g);
-      n.start(t);
+      this.playNoise(n, t, dur);
     }
     this.osc('sine', 300, 120, 0.2, 0.15);
   }
