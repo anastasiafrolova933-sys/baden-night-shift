@@ -277,6 +277,24 @@ export class Effects {
     set.mesh.instanceMatrix.needsUpdate = true;
   }
 
+  /**
+   * Разбилось стекло: убрать следы, что были на нём. test — точка следа лежит на стекле;
+   * on — меш стекла (на створке двери следы — его дети).
+   */
+  clearDecals(kind: HitKind, test: (p: THREE.Vector3) => boolean, on: THREE.Object3D | null = null): void {
+    const set = this.decals.get(kind)!;
+    let dirty = false;
+    _m.makeScale(0, 0, 0);
+    for (let i = 0; i < set.born.length; i++) {
+      if (set.born[i] < 0 || !test(_p.fromArray(set.pos, i * 3))) continue;
+      set.born[i] = -1;
+      set.mesh.setMatrixAt(i, _m);
+      dirty = true;
+    }
+    if (dirty) set.mesh.instanceMatrix.needsUpdate = true;
+    if (on) for (let i = this.doorDecals.length - 1; i >= 0; i--) if (this.doorDecals[i].mesh.parent === on) this.removeDoorDecal(i);
+  }
+
   private removeDoorDecal(i: number): void {
     const d = this.doorDecals[i];
     d.mesh.removeFromParent();

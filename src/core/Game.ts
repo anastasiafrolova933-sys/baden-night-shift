@@ -18,6 +18,7 @@ import type { ShotContext } from '../player/Weapon';
 import { GameManager } from '../systems/GameManager';
 import { Pickups } from '../systems/Pickups';
 import { Shells } from '../systems/Shells';
+import { Glass } from '../systems/Glass';
 import { Footsteps, type HeroStep } from '../systems/Footsteps';
 import { Vapor } from '../systems/Vapor';
 import { Ripples } from '../systems/Ripples';
@@ -73,6 +74,8 @@ export class Game {
   /** Покрытие под точкой (снег / плитка / дерево / металл / вода) — гильзы, шаги, следы. */
   readonly surface: SurfaceMap;
   readonly shells: Shells;
+  /** Бьющееся стекло: витражи, окна, зеркала, стёкла дверей (Glass.ts). */
+  readonly glass: Glass;
   /** Подвижные шезлонги (если уровень их построил) и кто их толкает в этом кадре. */
   private loungers: LoungerSet | null = null;
   /** Шаги по покрытиям и следы на снегу (герой и зомби). */
@@ -180,6 +183,9 @@ export class Game {
     this.weapon = new Weapon(this.effects, this.level, this.scene, this.sound);
     this.surface = new SurfaceMap(this.level);
     this.shells = new Shells(this.scene, this.level, this.surface, this.sound, this.effects);
+    // стекло бьётся (до прогрева шейдеров: осколки компилируются вместе с уровнем)
+    this.glass = new Glass(this.scene, this.level, this.surface, this.sound, this.effects, this.player.position, this.touchMode);
+    this.weapon.glass = this.glass;
     // гильза: автоматы — сразу при выстреле, помпа и затвор — при передёргивании
     this.weapon.onEject = (kind) => {
       this.player.ejectWorld(this.ejPos, this.ejDir);
@@ -447,6 +453,7 @@ export class Game {
     this.weapon.reset();
     this.level.doors.reset();
     this.effects.clear();
+    this.glass.reset();
     this.shells.clear();
     this.loungers?.reset();
     this.steps.clear();
@@ -719,6 +726,7 @@ export class Game {
     this.sound.setListener(ear.x, ear.y + 1.6, ear.z, this.earFwd.x, this.earFwd.z);
     if (!inMenu) this.effects.update(dt);
     if (!inMenu && !paused) this.shells.update(dt, this.player.position);
+    if (!inMenu && !paused) this.glass.update(dt);
     updateWind(this.clock.elapsedTime); // ветер: деревья, пар бассейнов, пар изо рта
     this.level.update(this.clock.elapsedTime, this.player.position); // вода и пар — и на паузе, и в меню; тени — у игрока
     const w = this.weapon;

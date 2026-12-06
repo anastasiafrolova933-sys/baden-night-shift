@@ -459,6 +459,36 @@ export class Sound {
   }
 
   /**
+   * Стекло разбилось (size 0…1 — площадь стёклышка, vol — по дистанции): хруст, звонкий
+   * «шквал» осколков и их осыпь по полу ещё с полсекунды; у большого — глухой удар рамы.
+   */
+  shatter(size: number, vol: number, at?: At): void {
+    if (!this.ready || vol <= 0.02) return;
+    this.spatial(at, () => {
+      const v = vol * (0.55 + 0.45 * size);
+      this.blast(0.07, 0.55 * v, 5200, 2600, 0, 'highpass');
+      this.blast(0.45 + 0.25 * size, 0.3 * v, 7000, 2300, 0.01, 'bandpass');
+      if (size > 0.4) this.osc('sine', 140, 55, 0.14, 0.22 * v * size);
+      const pings = 9 + Math.round(6 * size);
+      for (let i = 0; i < pings; i++) {
+        const t = 0.02 + Math.pow(Math.random(), 1.6) * (0.55 + 0.4 * size);
+        const k = 1 - t / 1.1;
+        this.osc(Math.random() < 0.5 ? 'square' : 'sine', 3200 + Math.random() * 4800, 2600, 0.025 + Math.random() * 0.04, 0.05 * v * k, t);
+      }
+    });
+  }
+
+  /** Осколок упал на пол: тонкий короткий «дзинь». */
+  tinkle(vol: number, at?: At): void {
+    if (!this.ready || vol <= 0.03) return;
+    this.spatial(at, () => {
+      const f = 4200 + Math.random() * 3600;
+      this.osc('sine', f, f * 0.92, 0.05, 0.06 * vol);
+      this.osc('square', f * 1.37, f * 1.3, 0.02, 0.02 * vol, 0.012);
+    });
+  }
+
+  /**
    * Упавшая гильза (vol 0…1 — сила удара и дистанция, at — где упала): латунь по плитке и
    * металлу — звонкое «дзинь» (высокий тон с негармоничным обертоном), по дереву — сухой щелчок,
    * в снег — едва слышное «пф», в воду — «плюх». Пластиковая гильза дробовика — глухое «ток».

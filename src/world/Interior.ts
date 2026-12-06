@@ -36,7 +36,12 @@ interface BoxOpts {
   shadow?: boolean;     // отбрасывает тень (по умолчанию да)
 }
 
-/** Геометрия, сгруппированная по материалам и склеенная в один меш на материал. */
+/**
+ * Геометрия, сгруппированная по материалам и склеенная в один меш на материал.
+ * Стекло (userData.hit = 'glass') — с 06.12.2026 бьётся по стёклышку (systems/Glass.ts):
+ * длинная полоса витража режется на модули ~1,6 × 1,8 м (как импосты и ригели), а у
+ * склеенного меша в userData.panes — [начало, число вершин] каждого стёклышка.
+ */
 export class Batch {
   private parts = new Map<THREE.Material, { geos: THREE.BufferGeometry[]; solid: boolean; shadow: boolean }>();
 
@@ -46,7 +51,9 @@ export class Batch {
       e = { geos: [], solid: false, shadow: false };
       this.parts.set(mat, e);
     }
-    e.geos.push(geo.index ? geo.toNonIndexed() : geo);
+    const m = mat as THREE.MeshStandardMaterial;
+    if (m.userData.hit === 'glass' && !m.map && geo.type === 'BoxGeometry') e.geos.push(...splitPane(geo as THREE.BoxGeometry));
+    else e.geos.push(geo.index ? geo.toNonIndexed() : geo);
     e.solid ||= solid;
     e.shadow ||= shadow;
   }
@@ -66,10 +73,80 @@ export class Batch {
       mesh.castShadow = castShadows && e.shadow;
       mesh.receiveShadow = true;
       if (layer !== null) mesh.layers.set(layer);
+      if (mat.userData.hit === 'glass') {
+        const panes: number[] = [];
+        let start = 0;
+        for (const g of e.geos) {
+          const n = g.attributes.position.count;
+          panes.push(start, n);
+          start += n;
+        }
+        mesh.userData.panes = panes;
+      }
       group.add(mesh);
       if (e.solid) raycast.push(mesh);
     }
   }
+}
+
+const PANE_W = 1.6; // м: шаг импостов витража (Bath.glazing)
+const PANE_H = 1.8; // м: шаг ригелей
+
+/**
+ * Стекло-брус → сетка стёклышек по модулям PANE_W × PANE_H (каждое бьётся отдельно).
+ * Оси бруса — по нормалям граней BoxGeometry (px, py, pz — вершины 0, 8, 16), размеры —
+ * по проекциям вершин: брус мог быть повёрнут и сдвинут (Kit.seg).
+ */
+function splitPane(box: THREE.BoxGeometry): THREE.BufferGeometry[] {
+  const p = box.parameters;
+  if (p.widthSegments !== 1 || p.heightSegments !== 1 || p.depthSegments !== 1) return [box.toNonIndexed()];
+  const pos = box.attributes.position;
+  const nor = box.attributes.normal;
+  const axes = [0, 8, 16].map((i) => new THREE.Vector3(nor.getX(i), nor.getY(i), nor.getZ(i)));
+  const c = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) c.add(new THREE.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i)));
+  c.divideScalar(pos.count);
+  const v = new THREE.Vector3();
+  const len = axes.map((a) => {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const d = v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).sub(c).dot(a);
+      lo = Math.min(lo, d);
+      hi = Math.max(hi, d);
+    }
+    return hi - lo;
+  });
+  // тонкая ось — нормаль стекла; из двух других «вертикальная» — ряды, вторая — столбцы
+  const order = [0, 1, 2].sort((a, b) => len[a] - len[b]);
+  const n = order[0];
+  let [iu, iv] = [order[1], order[2]];
+  const up = (i: number) => Math.abs(axes[i].y);
+  if (Math.max(up(iu), up(iv)) >= 0.5) {
+    if (up(iu) > up(iv)) [iu, iv] = [iv, iu]; // стоячее стекло: ряды — по вертикальной оси
+  } else if (len[iu] < len[iv]) [iu, iv] = [iv, iu]; // лежачее: столбцы — по длинной
+  const nu = Math.max(1, Math.round(len[iu] / PANE_W));
+  const nv = Math.max(1, Math.round(len[iv] / PANE_H));
+  if (nu * nv === 1) return [box.toNonIndexed()];
+  const U = axes[iu];
+  const V = axes[iv];
+  const N = new THREE.Vector3().crossVectors(U, V); // правая тройка: грани не вывернутся
+  const out: THREE.BufferGeometry[] = [];
+  const m = new THREE.Matrix4();
+  const cw = len[iu] / nu;
+  const ch = len[iv] / nv;
+  for (let i = 0; i < nu; i++) {
+    for (let j = 0; j < nv; j++) {
+      const g = new THREE.BoxGeometry(cw, ch, len[n]);
+      const at = c.clone()
+        .addScaledVector(U, ((i + 0.5) / nu - 0.5) * len[iu])
+        .addScaledVector(V, ((j + 0.5) / nv - 0.5) * len[iv]);
+      m.makeBasis(U, V, N).setPosition(at);
+      g.applyMatrix4(m);
+      out.push(g.toNonIndexed());
+    }
+  }
+  return out;
 }
 
 export interface InteriorResult {

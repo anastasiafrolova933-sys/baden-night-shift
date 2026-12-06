@@ -45,7 +45,8 @@ export interface ShotContext { moveK: number; airborne: boolean; }
 
 // Стрельба: пять видов оружия (config.WEAPONS). Хитскан из центра экрана: разброс
 // по кругу (от бедра, в прицеле, + от движения, прыжка и очереди), падение урона с
-// дистанцией, пробитие стекла и (у снайперской и пулемёта) зомби насквозь, дробь —
+// дистанцией, пробитие стекла (с 06.12.2026 оно ещё и бьётся — Glass.ts) и (у снайперской
+// и пулемёта) зомби насквозь, дробь —
 // сноп лучей. Свой магазин у каждого ствола, перезарядка (у дробовика — по патрону,
 // огонь её прерывает), помповое цевьё и продольный затвор, смена оружия с паузой.
 export class Weapon {
@@ -70,6 +71,10 @@ export class Weapon {
   private flash: THREE.PointLight;
   /** Выброс гильзы (Game рисует её от окна ствольной коробки). */
   onEject: ((kind: ShellKind) => void) | null = null;
+  /** Бьющееся стекло (systems/Glass.ts): Game подключает после создания. */
+  glass: { hit(h: THREE.Intersection, dir: THREE.Vector3, damage: number, ray: number): number } | null = null;
+  /** Номер луча для Glass.hit: две грани одного стекла — один урон. */
+  private rayId = 0;
 
   constructor(private effects: Effects, private level: Level, scene: THREE.Scene, private sound: Sound) {
     this.raycaster.layers.enableAll(); // попадания и в интерьер (слой «только основная камера»)
@@ -271,6 +276,7 @@ export class Weapon {
     let pierceLeft = d.pierce;
     let mul = 1;
     let played = 0;
+    const ray = ++this.rayId;
     const struck = new Set<Zombie>();
     for (const h of hits) {
       const zombie = h.object.userData.zombie as Zombie | undefined;
@@ -292,11 +298,18 @@ export class Weapon {
         return played;
       }
       const surf = surfaceOf(h.object);
-      if (surf.kind === 'glass' && glassLeft > 0) {
-        glassLeft--;
-        this.hitSurface(h, surf, _dir, withSound && !played);
-        if (withSound && !played) played = 1;
-        continue;
+      if (surf.kind === 'glass') {
+        // Glass.hit: −1 — стёклышка уже нет, 1 — выходная грань того же, 2 — разбилось сейчас
+        // (без следа и своего звука: звенит само стекло и пуля летит дальше)
+        const r = this.glass?.hit(h, _dir, d.damage * falloff(d, h.distance) * mul, ray) ?? 0;
+        if (r < 0) continue;
+        if (r > 0 || glassLeft > 0) {
+          if (r !== 1) glassLeft--;
+          const broke = r === 2;
+          this.hitSurface(h, surf, _dir, withSound && !played && !broke, 0, !broke);
+          if (withSound && !played) played = 1;
+          continue;
+        }
       }
       this.hitSurface(h, surf, _dir, withSound && !played, d.knock * falloff(d, h.distance) * mul);
       _end.copy(h.point);
@@ -307,11 +320,11 @@ export class Weapon {
   }
 
   /** Попадание в поверхность: частицы и след по материалу, звук, толчок створки двери. */
-  private hitSurface(h: THREE.Intersection, surf: SurfaceInfo, dir: THREE.Vector3, withSound = true, power = 0): void {
+  private hitSurface(h: THREE.Intersection, surf: SurfaceInfo, dir: THREE.Vector3, withSound = true, power = 0, mark = true): void {
     const n = hitNormal(h, dir, _n);
     const leaf = h.object.userData.doorLeaf as number | undefined;
     const dyn = h.object.userData.dynamic as DynamicTarget | undefined;
-    this.effects.surfaceHit(h.point, n, surf.kind, surf.color, leaf !== undefined ? h.object : null, !dyn);
+    this.effects.surfaceHit(h.point, n, surf.kind, surf.color, leaf !== undefined ? h.object : null, !dyn && mark);
     if (leaf !== undefined) this.level.doors.kick(leaf, dir);
     if (dyn) dyn.hit(h.instanceId, h.point, dir, power); // шезлонг дёргается и отъезжает
     if (withSound) this.impactSound(surf.kind, h.point);
