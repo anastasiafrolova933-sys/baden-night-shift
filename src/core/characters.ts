@@ -35,6 +35,22 @@ export const CHARACTERS: CharacterDef[] = [
   },
 ];
 
+/** Зомби — общий для всех героев (модель Mixamo + клипы JSON). */
+export const ZOMBIE: Pick<CharacterDef, 'model' | 'anims'> = {
+  model: 'models/zombie.fbx',
+  anims: {
+    z_idle: 'models/z_idle.json',
+    z_walk: 'models/z_walk.json',
+    z_run: 'models/z_run.json',
+    z_attack: 'models/z_attack.json',
+    z_death: 'models/z_death.json',
+    z_spawn: 'models/z_spawn.json',
+  },
+};
+
+/** Все файлы персонажа: модель и клипы. */
+export const filesOf = (c: Pick<CharacterDef, 'model' | 'anims'>): string[] => [c.model, ...Object.values(c.anims)];
+
 const STORAGE_KEY = 'ns_character';
 
 export function selectedCharacter(): CharacterDef {

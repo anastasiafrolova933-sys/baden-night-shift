@@ -237,6 +237,8 @@
     }
     /* в меню интерфейс боя спрятан — виден только герой */
     body.menu #topbar, body.menu #bottombar, body.menu #crosshair, body.menu #keys, body.menu #scope { visibility: hidden; }
+    /* и кнопки сенсорного управления (на телефоне они висели поверх заставки) */
+    body.menu #touch-ui { visibility: hidden; }
     #overlay > * { position: relative; z-index: 1; }
     #overlay h1 { font-size: 50px; letter-spacing: .26em; font-weight: 800; text-shadow: 0 0 30px rgba(120, 180, 255, .35); }
     #overlay-sub { color: #9fb2c8; letter-spacing: .1em; }

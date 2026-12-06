@@ -70,6 +70,12 @@ await c.send('Page.enable');
 await c.send('Emulation.setDeviceMetricsOverride', { width: +w, height: +h, deviceScaleFactor: 1, mobile: false });
 await c.send('Page.navigate', { url });
 await sleep(1500);
+// игра создаётся после запуска фонового потока загрузки (main.ts, с 06.12.2026) — дождаться
+for (let i = 0; i < 80; i++) {
+  const r = await c.send('Runtime.evaluate', { expression: '!!window.__game', returnByValue: true });
+  if (r.result?.result?.value) break;
+  await sleep(250);
+}
 
 const scenes = JSON.parse(fs.readFileSync(scenesFile, 'utf8'));
 fs.mkdirSync(outDir, { recursive: true });

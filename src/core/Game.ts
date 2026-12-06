@@ -3,7 +3,7 @@ import { Input } from './Input';
 import { Effects } from './Effects';
 import { Sound } from './Sound';
 import { loadCharacter } from './ModelLoader';
-import { selectedCharacter } from './characters';
+import { selectedCharacter, ZOMBIE } from './characters';
 import { Zombie } from '../enemies/Zombie';
 import { CharacterSelect } from '../ui/CharacterSelect';
 import { events } from './EventBus';
@@ -260,8 +260,36 @@ export class Game {
     else window.addEventListener('touchstart', () => this.switchToTouch(), { once: true, passive: true });
     this.hud.showOverlay('start');
     document.body.classList.add('menu');
+    // байты моделей уже качаются (main.ts); разбор героя (~2 с на телефоне) — после первого
+    // кадра, чтобы заставка со сценой не ждала его
+    void this.loadModels(this.warmUp());
+  }
+
+  /**
+   * Шейдеры уровня — до первого кадра: компилируются параллельно (KHR_parallel_shader_compile).
+   * Раньше первый кадр заставки ждал их по одному (`onFirstUse`) — на телефоне ~4,4 с
+   * «замёрзшей» страницы. Промис — первый кадр отрисован и ушёл на экран.
+   */
+  private async warmUp(): Promise<void> {
+    const t0 = performance.now();
+    await this.warm(this.scene);
+    console.log(`[shaders] уровень: ${Math.round(performance.now() - t0)} мс`);
     this.renderer.setAnimationLoop(() => this.tick());
-    void this.loadModels();
+    // кадр рисуется в rAF, на экран уходит по окончании задачи — следующая задача уже после.
+    // В фоновой вкладке rAF стоит — тогда по таймеру (модели разберутся и там)
+    await new Promise<void>((done) => {
+      requestAnimationFrame(() => setTimeout(done, 0));
+      setTimeout(done, 1500);
+    });
+  }
+
+  /** Шейдеры объекта заранее и без зависания (свет и туман — как в сцене). */
+  private async warm(obj: THREE.Object3D): Promise<void> {
+    try {
+      await this.renderer.compileAsync(obj, this.camera.camera, this.scene);
+    } catch (e) {
+      console.warn('[shaders]', e);
+    }
   }
 
   /**
@@ -307,9 +335,10 @@ export class Game {
   /**
    * Фоновая загрузка Mixamo-моделей; при неудаче остаёмся на low-poly. Сначала герой,
    * потом зомби: раньше герой ждал и модель зомби (Promise.all), и на телефоне до его
-   * появления качалось ~25 МБ. Ход загрузки — строкой на заставке.
+   * появления качалось ~25 МБ. Ход загрузки — строкой на заставке. Файлы качаются
+   * с самого старта (main.ts → Prefetch), здесь — разбор, когда показан первый кадр.
    */
-  private async loadModels(): Promise<void> {
+  private async loadModels(shown: Promise<void>): Promise<void> {
     const status = document.getElementById('load-status');
     const show = (text: string | null) => {
       if (!status) return;
@@ -322,17 +351,15 @@ export class Game {
     Zombie.loading = true;
     try {
       show('Загрузка героя…');
+      await shown;
       const hero = await loadCharacter(heroDef.model, heroDef.anims, line('Загрузка героя'));
+      // шейдеры героя — до показа: иначе первый кадр с ним ждал бы компиляцию
+      if (hero) await this.warm(hero.scene);
       if (hero) this.player.attachModel(hero);
       show('Загрузка зомби…');
-      const zombie = await loadCharacter('models/zombie.fbx', {
-        z_idle: 'models/z_idle.json',
-        z_walk: 'models/z_walk.json',
-        z_run: 'models/z_run.json',
-        z_attack: 'models/z_attack.json',
-        z_death: 'models/z_death.json',
-        z_spawn: 'models/z_spawn.json',
-      }, line('Загрузка зомби'));
+      const zombie = await loadCharacter(ZOMBIE.model, ZOMBIE.anims, line('Загрузка зомби'));
+      // и зомби: первая волна иначе подтормаживала бы на появлении (клоны материалов — те же шейдеры)
+      if (zombie) await this.warm(zombie.scene);
       if (zombie) Zombie.asset = zombie;
       console.log(`[models] герой: ${!!hero} · зомби: ${!!zombie}`);
     } finally {

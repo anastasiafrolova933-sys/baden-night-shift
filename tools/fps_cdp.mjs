@@ -8,7 +8,10 @@
 //   node tools/fps_cdp.mjs old=http://127.0.0.1:8931/old/index.html?debug=1 new=http://127.0.0.1:8931/new/index.html?debug=1
 //
 // Переменные: ROUNDS (сколько раз грузить каждую сборку, по умолчанию 3), W, H (окно),
-// BROWSER (путь к msedge.exe). Обе сборки должны отдавать window.__game (?debug=1).
+// CPU (замедление процессора «как на телефоне», по умолчанию 1 — без замедления),
+// BROWSER (путь к msedge.exe). Обе сборки должны отдавать window.__game (?debug=1);
+// режим телефона — добавить к адресу &touch=1.
+// В замере ещё tick и render — средние мс на кадр: весь кадр игры и из него renderer.render.
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -24,6 +27,7 @@ if (builds.length !== 2 || builds.some((b) => !b.name || !b.url)) {
 const ROUNDS = +(process.env.ROUNDS ?? 3);
 const W = +(process.env.W ?? 1280);
 const H = +(process.env.H ?? 720);
+const CPU = +(process.env.CPU ?? 1);
 const PORT = 9348;
 const BROWSER = process.env.BROWSER ?? 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -69,10 +73,15 @@ function connect(wsUrl) {
 // Выполняется на странице. Возвращает замеры по видам.
 const bench = async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // с 06.12.2026 игра создаётся после запуска фонового потока загрузки (main.ts) — подождать
+  for (let i = 0; i < 80 && !window.__game; i++) await sleep(250);
   const g = window.__game;
   if (!g) return { error: 'нет window.__game' };
   for (let i = 0; i < 480 && !g.player.model; i++) await sleep(250);
   if (!g.player.model) return { error: 'модель героя не загрузилась' };
+  // и модель зомби (строка загрузки прячется, когда готовы все): иначе меряли бы low-poly зомби
+  const loading = () => !document.getElementById('load-status')?.classList.contains('hidden');
+  for (let i = 0; i < 480 && loading(); i++) await sleep(250);
   const gl = g.renderer.getContext();
   const ext = gl.getExtension('WEBGL_debug_renderer_info');
   const gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
@@ -132,6 +141,12 @@ const bench = async () => {
     };
     requestAnimationFrame(loop);
   });
+  // разбивка кадра: весь tick и из него renderer.render (обёртки на экземплярах)
+  const cost = { tick: 0, render: 0, n: 0 };
+  const tick0 = g.tick.bind(g);
+  const render0 = g.renderer.render.bind(g.renderer);
+  g.tick = () => { const a = performance.now(); tick0(); cost.tick += performance.now() - a; cost.n++; };
+  g.renderer.render = (s, c) => { const a = performance.now(); render0(s, c); cost.render += performance.now() - a; };
 
   // прогрев: все виды по разу, чтобы шейдеры собрались до замеров
   for (const v of views) { place(v); await sleep(2000); }
@@ -140,7 +155,9 @@ const bench = async () => {
   for (const v of views) {
     place(v);
     await sleep(3000);
+    cost.tick = cost.render = cost.n = 0;
     const dts = await frames(6000);
+    const n = Math.max(1, cost.n);
     const sorted = [...dts].sort((a, b) => a - b);
     const total = dts.reduce((a, b) => a + b, 0);
     const info = g.renderer.info.render;
@@ -150,6 +167,8 @@ const bench = async () => {
       med: +sorted[Math.floor(sorted.length / 2)].toFixed(2),
       p95: +sorted[Math.floor(sorted.length * 0.95)].toFixed(2),
       n: dts.length,
+      tick: +(cost.tick / n).toFixed(2),
+      render: +(cost.render / n).toFixed(2),
       calls: info.calls,
       tris: info.triangles,
     });
@@ -166,6 +185,8 @@ await c.ready;
 await c.send('Runtime.enable');
 await c.send('Page.enable');
 await c.send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
+if (CPU > 1) await c.send('Emulation.setCPUThrottlingRate', { rate: CPU });
+console.log(`окно ${W}×${H}, процессор ×${CPU} медленнее, прогонов по ${ROUNDS}`);
 
 // ABBA: 0→A, 1→B, 2→B, 3→A, 4→A, 5→B …
 const order = [];
@@ -195,10 +216,10 @@ for (const v of views) {
   const row = builds.map((b) => {
     const xs = results.filter((r) => r.build === b.name && r.out).map((r) => r.out.find((o) => o.view === v));
     const avg = (k) => xs.reduce((a, o) => a + o[k], 0) / xs.length;
-    return { name: b.name, fps: avg('fps'), med: avg('med'), p95: avg('p95'), all: xs.map((o) => o.fps) };
+    return { name: b.name, fps: avg('fps'), med: avg('med'), p95: avg('p95'), tick: avg('tick'), render: avg('render'), all: xs.map((o) => o.fps) };
   });
   const ratio = row[1].fps / row[0].fps;
-  console.log(`  ${v}: ` + row.map((x) => `${x.name} ${x.fps.toFixed(1)} fps (мед ${x.med.toFixed(1)}, p95 ${x.p95.toFixed(1)}; ${x.all.join(' / ')})`).join('  ·  ') +
+  console.log(`  ${v}: ` + row.map((x) => `${x.name} ${x.fps.toFixed(1)} fps (мед ${x.med.toFixed(1)}, p95 ${x.p95.toFixed(1)}; кадр игры ${x.tick.toFixed(1)} мс, из них отрисовка ${x.render.toFixed(1)}; ${x.all.join(' / ')})`).join('  ·  ') +
     `  →  ${builds[1].name}/${builds[0].name} = ${(ratio * 100).toFixed(1)} %`);
 }
 

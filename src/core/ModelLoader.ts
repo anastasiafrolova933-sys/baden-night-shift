@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { takeEarly } from './Prefetch';
 
 // Загрузка персонажей Mixamo: модель (FBX с мешем) + набор анимаций — компактный JSON
 // (tools/anim_json.mjs из FBX без меша рядом в public/models; с 06.12.2026) или сам FBX.
@@ -28,9 +29,12 @@ type ClipJson = Parameters<typeof THREE.AnimationClip.parse>[0];
  */
 export type LoadProgress = (loaded: number, total: number) => void;
 
-async function loadFbx(url: string, onBytes?: (e: ProgressEvent) => void): Promise<THREE.Group | null> {
+async function loadFbx(url: string, onProgress?: LoadProgress): Promise<THREE.Group | null> {
   try {
-    return await loader.loadAsync(url, onBytes);
+    // скачан заранее (main.ts → Prefetch) — только разобрать
+    const bytes = await takeEarly(url, onProgress);
+    if (bytes) return loader.parse(bytes, THREE.LoaderUtils.extractUrlBase(url));
+    return await loader.loadAsync(url, onProgress && ((e) => onProgress(e.loaded, e.lengthComputable ? e.total : 0)));
   } catch (e) {
     console.warn(`[models] не удалось загрузить ${url}`, e);
     return null;
@@ -82,17 +86,20 @@ function hipsHeight(root: THREE.Object3D, hips: THREE.Object3D): number {
 }
 
 /** Клип: JSON из tools/anim_json.mjs (высота таза — в файле) или FBX Mixamo без меша. */
-async function loadAnim(url: string, onBytes?: (e: ProgressEvent) => void): Promise<AnimData | null> {
+async function loadAnim(url: string): Promise<AnimData | null> {
   if (url.endsWith('.json')) {
     try {
-      const json = (await jsonLoader.loadAsync(url, onBytes)) as unknown as { hipH: number | null; clip: ClipJson };
+      const bytes = await takeEarly(url);
+      const json = (bytes
+        ? JSON.parse(new TextDecoder().decode(bytes))
+        : await jsonLoader.loadAsync(url)) as unknown as { hipH: number | null; clip: ClipJson };
       return { clip: THREE.AnimationClip.parse(json.clip), hipH: json.hipH };
     } catch (e) {
       console.warn(`[models] не удалось загрузить ${url}`, e);
       return null;
     }
   }
-  const fbx = await loadFbx(url, onBytes);
+  const fbx = await loadFbx(url);
   const clip = fbx?.animations?.[0];
   if (!fbx || !clip) return null;
   const hips = findHips(fbx);
@@ -139,10 +146,7 @@ export async function loadCharacter(
   // все файлы качаются сразу (на телефоне задержки запросов перекрываются),
   // а клипы разбираются, когда готова модель: под её рост подгоняется таз
   const animLoads = Object.entries(animUrls).map(([name, url]) => [name, loadAnim(url)] as const);
-  const scene = await loadFbx(
-    modelUrl,
-    onProgress && ((e) => onProgress(e.loaded, e.lengthComputable ? e.total : 0))
-  );
+  const scene = await loadFbx(modelUrl, onProgress);
   if (!scene) return null;
   const modelHips = findHips(scene);
   // высота таза «стопы в нуле»: из T-позы, которую Mixamo кладёт в файл модели
@@ -182,13 +186,53 @@ export async function loadCharacter(
   );
   if (clips.size === 0) return null;
 
+  let before = 0;
+  let after = 0;
   scene.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (mesh.isMesh) {
       mesh.castShadow = true;
       // скин-меши неверно фрустум-каллятся по исходному баунду
       mesh.frustumCulled = false;
+      before += Math.max(1, mesh.geometry.groups.length);
+      mergeGroups(mesh.geometry);
+      after += Math.max(1, mesh.geometry.groups.length);
     }
   });
+  if (after < before) console.info(`[models] ${modelUrl}: вызовов отрисовки ${before} → ${after}`);
   return { scene, clips };
+}
+
+/**
+ * FBX режет многоматериальный меш на группы по ходу полигонов: у зомби кофта — 61 группа
+ * на 2 материала, штаны — 31; каждая группа — свой вызов отрисовки, в каждом проходе
+ * (и в тенях): 99 вызовов на зомби, ~800 на восьмерых (замер 06.12.2026, телефон упирался
+ * в них). Склеиваем группы одного материала: индексный буфер, где треугольники идут
+ * подряд по материалам, — одна группа на материал. Картинка та же: порядок треугольников
+ * внутри меша для непрозрачного не важен, прозрачные группы three.js и так рисует отдельно.
+ */
+function mergeGroups(geometry: THREE.BufferGeometry): void {
+  const groups = geometry.groups;
+  if (groups.length < 2 || groups.some((g) => !Number.isFinite(g.count))) return;
+  const byMat = new Map<number, { start: number; count: number }[]>();
+  for (const g of groups) {
+    const k = g.materialIndex ?? 0;
+    const list = byMat.get(k);
+    if (list) list.push(g);
+    else byMat.set(k, [g]);
+  }
+  if (byMat.size === groups.length) return;
+  const src = geometry.index;
+  const total = groups.reduce((s, g) => s + g.count, 0);
+  const out = geometry.attributes.position.count > 65535 ? new Uint32Array(total) : new Uint16Array(total);
+  const merged: { start: number; count: number; mat: number }[] = [];
+  let at = 0;
+  for (const [mat, list] of [...byMat.entries()].sort((a, b) => a[0] - b[0])) {
+    const start = at;
+    for (const g of list) for (let i = 0; i < g.count; i++) out[at++] = src ? src.getX(g.start + i) : g.start + i;
+    merged.push({ start, count: at - start, mat });
+  }
+  geometry.setIndex(new THREE.BufferAttribute(out, 1));
+  geometry.clearGroups();
+  for (const g of merged) geometry.addGroup(g.start, g.count, g.mat);
 }
