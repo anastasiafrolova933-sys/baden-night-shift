@@ -105,6 +105,11 @@ export class Surfaces {
     return m;
   }
 
+  /** Получит карту окружения (склейка статики не перекрашивает такие материалы в общий). */
+  isShiny(m: THREE.Material): boolean {
+    return this.shiny.includes(m as THREE.MeshStandardMaterial);
+  }
+
   private addShiny(m: THREE.MeshStandardMaterial): void {
     this.shiny.push(m);
     if (this.envMap) {

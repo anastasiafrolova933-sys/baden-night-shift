@@ -17,6 +17,7 @@ import { pointInPoly, rectPoly, scanStrips } from './Kit';
 import { BK_NW, TERRACE_X0, TERRACE_Z, Y_LOW, buildTerrainGeometry, terrainHeight } from './Terrain';
 import { DoorSystem, type DoorSpec } from './Doors';
 import type { Passage } from './FlowField';
+import { mergeStatic } from './StaticMerge';
 
 // Уровень «Термы Баден-Баден, Уктус» — светлый декабрьский вечер (до 03.12.2026 была тёмная ночь).
 // Геометрия по референсам: главный корпус с вывеской на севере, лестница на террасу,
@@ -209,6 +210,9 @@ export class Level {
     this.doors = new DoorSystem(this.doorSpecs, this.surf.clearGlass(), this.colliders);
     this.group.add(this.doors.group);
     this.raycastTargets.push(...this.doors.raycastTargets);
+    // склейка неподвижного (StaticMerge.ts): сотни мешей → десятки вызовов отрисовки
+    const st = mergeStatic(this.group, { skip: [this.doors.group], isShiny: (m) => this.surf.isShiny(m) });
+    console.info(`[static] склеено: ${st.hidden} мешей → ${st.merged}`);
   }
 
   // ---------- примитивы ----------
