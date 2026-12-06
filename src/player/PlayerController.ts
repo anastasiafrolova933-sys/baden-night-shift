@@ -19,6 +19,62 @@ const P = CONFIG.player;
 const _dir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _bone = new THREE.Vector3();
+// прицел корпусом и левая кисть на цевье (временные, чтобы не мусорить каждый кадр)
+const _axis = new THREE.Vector3();
+const _a = new THREE.Vector3();
+const _b = new THREE.Vector3();
+const _c = new THREE.Vector3();
+const _e = new THREE.Vector3();
+const _t = new THREE.Vector3();
+const _to = new THREE.Vector3();
+const _pole = new THREE.Vector3();
+const _from = new THREE.Vector3();
+const _qa = new THREE.Quaternion();
+const _qb = new THREE.Quaternion();
+const _qc = new THREE.Quaternion();
+const _qHand = new THREE.Quaternion();
+const _mRef = new THREE.Matrix4();
+const _mTmp = new THREE.Matrix4();
+/** Ствол у правой кисти: середина ствольной коробки — на 2 см выше и 10 см впереди кисти. */
+const GUN_OFFSET_Y = 0.02;
+const GUN_OFFSET_Z = -0.1;
+/**
+ * Какую долю наклона ствола при прицеле берёт корпус (позвоночник), остальное — руки.
+ * Вниз корпус наклоняется охотно (сгибаемся в поясе), вверх — меньше (назад не валимся).
+ */
+const SPINE_DOWN = 0.75;
+const SPINE_UP = 0.45;
+const spineShare = (pitch: number) => pitch * (pitch < 0 ? SPINE_DOWN : SPINE_UP);
+/**
+ * Сдвиг хвата левой кисти вдоль ствола (м, вперёд — минус) от места по клипу: клипы сняты
+ * с одной винтовкой, а цевьё у наших стволов на разном расстоянии от рукояти.
+ */
+const GRIP_Z: Record<WeaponId, number> = {
+  rifle: 0,
+  smg: 0.1, // короткий: ладонь под передней рукоятью, а не у дульного среза
+  shotgun: -0.05, // ладонь на подвижном цевье
+  sniper: 0,
+  lmg: 0,
+};
+/** Наклон корпуса назад от отдачи при полном толчке (дробовик, снайперская), рад. */
+const RECOIL_LEAN = 0.07;
+
+/** Повернуть кость так, чтобы направление from (в мире, единичное) стало to. */
+function turnBone(bone: THREE.Object3D, from: THREE.Vector3, to: THREE.Vector3): void {
+  _qa.setFromUnitVectors(from, to);
+  bone.getWorldQuaternion(_qb).premultiply(_qa); // новый поворот кости в мире
+  bone.parent!.getWorldQuaternion(_qc).invert();
+  bone.quaternion.copy(_qc.multiply(_qb)); // в осях родителя
+}
+
+/** Повернуть кость вокруг оси axis (в мире) на угол angle. */
+function rotateBoneWorld(bone: THREE.Object3D, axis: THREE.Vector3, angle: number): void {
+  _qa.setFromAxisAngle(axis, angle);
+  bone.parent!.getWorldQuaternion(_qc);
+  // local' = родитель⁻¹ · R · родитель · local  ⇔  мировой' = R · мировой
+  _qb.copy(_qc).invert().multiply(_qa).multiply(_qc);
+  bone.quaternion.premultiply(_qb);
+}
 
 // Игрок: движение WASD относительно камеры, спринт, прыжок, гравитация,
 // коллизии капсулой, регенерация HP. Персонаж всегда развёрнут по камере.
@@ -68,6 +124,18 @@ export class PlayerController {
   private gunKick = 0;
   private handBone: THREE.Bone | null = null;
   private headBone: THREE.Bone | null = null;
+  /** Кости позвоночника (Spine, Spine1, Spine2): корпус наклоняется за прицелом. */
+  private spine: THREE.Bone[] = [];
+  /** Левая рука: плечо, предплечье, кисть — кисть держит цевьё при любом наклоне ствола. */
+  private leftArm: { upper: THREE.Bone; fore: THREE.Bone; hand: THREE.Bone } | null = null;
+  /** Наклон ствола за взглядом при прицеле, рад (плавно: раньше прыгал в момент нажатия ПКМ). */
+  private aimPitch = 0;
+  /** Насколько левая кисть держит цевьё: 1 — держит, 0 — как в клипе (перезарядка, смерть). */
+  private gripWeight = 1;
+  /** Хват левой кисти в осях модели оружия (см. `captureGrip`). */
+  private readonly gripPos = new THREE.Vector3();
+  private readonly gripQuat = new THREE.Quaternion();
+  private gripReady = false;
 
   constructor(private input: Input, private camera: ThirdPersonCamera, private level: Level) {
     this.mesh = this.buildMesh();
@@ -95,6 +163,7 @@ export class PlayerController {
     this.dressUpHero(model);
     this.play('rifle_idle');
     this.groundModel(model);
+    this.captureGrip();
   }
 
   /**
@@ -146,6 +215,16 @@ export class PlayerController {
 
     this.headBone = findBone(model, 'mixamorigHead');
     this.handBone = findBone(model, 'mixamorigRightHand');
+    this.spine = ['mixamorigSpine', 'mixamorigSpine1', 'mixamorigSpine2']
+      .map((name) => findBone(model, name))
+      .filter((b): b is THREE.Bone => b !== null);
+    const upper = findBone(model, 'mixamorigLeftArm');
+    const fore = findBone(model, 'mixamorigLeftForeArm');
+    const hand = findBone(model, 'mixamorigLeftHand');
+    // решение для двух костей — только для прямой цепочки плечо → предплечье → кисть
+    this.leftArm = upper && fore && hand && fore.parent === upper && hand.parent === fore
+      ? { upper, fore, hand }
+      : null;
 
     // «рукав» на сегмент кости: цилиндр от кости до дочерней кости.
     // Так шорты Remy превращаются в длинные джинсы, а предплечья получают тату.
@@ -262,20 +341,148 @@ export class PlayerController {
     dir.set(1, 0.75, 0.35).applyQuaternion(this.mesh.quaternion).normalize();
   }
 
-  /** Пропы следуют за костями: позиция — мировая позиция кости в координатах персонажа. */
-  private updateProps(): void {
+  /**
+   * Поза поверх клипа и пропы. Клипы Mixamo держат воображаемую винтовку ровно перед
+   * корпусом, а наш ствол при прицеле смотрит за взглядом. Раньше поворачивался только
+   * ствол (вокруг середины коробки): при прицеле вниз левая рука висела над ним, а приклад
+   * задирался за голову. Теперь: корпус наклоняется за прицелом (доля угла), ствол
+   * поворачивается вокруг правой кисти, левая кисть дотягивается до цевья.
+   * Пропы следуют за костями: позиция — мировая позиция кости в координатах персонажа.
+   */
+  private updateProps(dt: number, dead = false): void {
     if (!this.model) return;
+    const aimTarget = !dead && this.camera.isAiming ? THREE.MathUtils.clamp(this.camera.pitch, -0.8, 0.8) : 0;
+    this.aimPitch += (aimTarget - this.aimPitch) * (1 - Math.exp(-16 * dt));
+    // ось наклона — поперёк героя (его +x) в мире
+    _axis.set(1, 0, 0).applyQuaternion(this.mesh.getWorldQuaternion(_qHand));
+    const torso = spineShare(this.aimPitch);
+    // отдача откидывает корпус назад (у дробовика и снайперской — заметно, у автомата — чуть)
+    this.bendSpine(torso + this.gunKick * RECOIL_LEAN);
     if (this.handBone && this.gun) {
       const g = this.gun.group;
       this.handBone.getWorldPosition(_bone);
       this.mesh.worldToLocal(_bone);
       // смена оружия: ствол уходит вниз-назад и возвращается; выстрел толкает его в плечо
       const low = this.weaponLower;
-      g.position.set(_bone.x, _bone.y + 0.02 - low * 0.28, _bone.z - 0.1 + low * 0.12 + this.gunKick * 0.07);
-      g.rotation.x = (this.camera.isAiming ? THREE.MathUtils.clamp(this.camera.pitch, -0.8, 0.8) : 0)
-        - low * 1.0 + this.gunKick * 0.16;
+      const rot = this.aimPitch - low * 1.0 + this.gunKick * 0.16;
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      // поворот вокруг кисти (рукояти): смещение коробки от кисти поворачивается вместе со стволом
+      g.position.set(
+        _bone.x,
+        _bone.y + GUN_OFFSET_Y * cos - GUN_OFFSET_Z * sin - low * 0.28,
+        _bone.z + GUN_OFFSET_Y * sin + GUN_OFFSET_Z * cos + low * 0.12 + this.gunKick * 0.07
+      );
+      g.rotation.x = rot;
       animateWeapon(this.gun, this.weaponReload, this.weaponCycle);
+      // правая кисть доворачивается вместе со стволом (на то, что не взял корпус)
+      const wrist = this.aimPitch - torso;
+      if (Math.abs(wrist) > 1e-4) rotateBoneWorld(this.handBone, _axis, wrist);
+      this.gripLeftHand(dt, dead);
     }
+  }
+
+  /** Корпус за прицелом: угол поровну на три кости позвоночника, вокруг оси «поперёк героя». */
+  private bendSpine(angle: number): void {
+    if (!this.spine.length || Math.abs(angle) < 1e-4) return;
+    const share = angle / this.spine.length;
+    for (const bone of this.spine) rotateBoneWorld(bone, _axis, share);
+  }
+
+  /**
+   * Где левая кисть держит ствол — в осях модели оружия: снимается с клипа стойки при
+   * загрузке героя (ствол ровно, у правой кисти). Так кисть держит цевьё при любом наклоне
+   * ствола, на ходу, в беге и в прыжке — клипы сами по себе держат воображаемую винтовку,
+   * которая качается не так, как наша.
+   */
+  private captureGrip(): void {
+    const arm = this.leftArm;
+    if (!arm || !this.handBone || !this.mixer) return;
+    this.mixer.update(0);
+    this.mesh.updateMatrixWorld(true);
+    this.handBone.getWorldPosition(_bone);
+    this.mesh.worldToLocal(_bone);
+    _mRef.makeTranslation(_bone.x, _bone.y + GUN_OFFSET_Y, _bone.z + GUN_OFFSET_Z).premultiply(this.mesh.matrixWorld);
+    arm.hand.getWorldPosition(this.gripPos).applyMatrix4(_mTmp.copy(_mRef).invert());
+    this.mesh.getWorldQuaternion(_qa).invert();
+    this.gripQuat.copy(_qa.multiply(arm.hand.getWorldQuaternion(_qb)));
+    this.gripReady = true;
+  }
+
+  /**
+   * Левая кисть на цевье: цель — место хвата (`captureGrip`) на настоящем стволе с прицелом,
+   * сменой оружия и отдачей; у дробовика кисть ходит вместе с цевьём. При перезарядке и
+   * смерти кисть плавно отпускает ствол (клип перезарядки сам ведёт её к магазину).
+   */
+  private gripLeftHand(dt: number, dead: boolean): void {
+    const arm = this.leftArm;
+    if (!arm || !this.gun || !this.gripReady) return;
+    const busy = dead || this.currentAction === 'rifle_reload' || this.currentAction === 'death';
+    // бег и прыжок: клип несёт винтовку наискосок у бедра / вскидывает руки, наш ствол
+    // смотрит вперёд — кисть не дотянулась бы и рука вытянулась бы в струну; там — поза клипа
+    const carry = this.currentAction === 'jump' || (this.currentAction === 'rifle_run' && !this.camera.isAiming);
+    const want = busy || carry ? 0 : 1 - this.weaponLower;
+    this.gripWeight += (want - this.gripWeight) * (1 - Math.exp(-12 * dt));
+    if (this.gripWeight < 0.01) return;
+
+    const g = this.gun.group;
+    g.updateWorldMatrix(false, false); // родитель (персонаж) уже посчитан выше
+    _t.copy(this.gripPos);
+    _t.z += GRIP_Z[this.weaponId];
+    const pump = this.gun.pump;
+    if (pump) _t.z += pump.position.z - (pump.userData.z0 ?? pump.position.z);
+    _t.applyMatrix4(g.matrixWorld);
+    g.getWorldQuaternion(_qHand).multiply(this.gripQuat);
+    const w = this.gripWeight;
+    if (w < 0.999) {
+      // частичный хват: между позой клипа и цевьём
+      arm.hand.getWorldPosition(_c);
+      _t.lerp(_c, 1 - w);
+      arm.hand.getWorldQuaternion(_qb);
+      _qHand.copy(_qb.slerp(_qHand, w));
+    }
+    this.solveArm(arm, _t, _qHand);
+  }
+
+  /**
+   * Две кости руки: плечо поворачивается к локтю, предплечье — к цели, кисть получает
+   * нужный поворот. Локоть — по теореме косинусов, в той же стороне, где он по клипу.
+   */
+  private solveArm(arm: { upper: THREE.Bone; fore: THREE.Bone; hand: THREE.Bone }, target: THREE.Vector3, handQ: THREE.Quaternion): void {
+    arm.upper.getWorldPosition(_a);
+    arm.fore.getWorldPosition(_b);
+    arm.hand.getWorldPosition(_c);
+    const lab = _a.distanceTo(_b);
+    const lbc = _b.distanceTo(_c);
+    _to.subVectors(target, _a);
+    let d = _to.length();
+    if (lab < 1e-5 || lbc < 1e-5 || d < 1e-5) return;
+    _to.divideScalar(d);
+    d = THREE.MathUtils.clamp(d, Math.abs(lab - lbc) + 1e-4, lab + lbc - 1e-4);
+    // направление локтя: составляющая «плечо → локоть по клипу», поперёк линии «плечо → цель»
+    _pole.subVectors(_b, _a);
+    _pole.addScaledVector(_to, -_pole.dot(_to));
+    if (_pole.lengthSq() < 1e-10) {
+      _pole.set(0, -1, 0); // рука вытянута в струну — локоть вниз
+      _pole.addScaledVector(_to, -_pole.dot(_to));
+    }
+    _pole.normalize();
+    const cosA = THREE.MathUtils.clamp((lab * lab + d * d - lbc * lbc) / (2 * lab * d), -1, 1);
+    const sinA = Math.sqrt(1 - cosA * cosA);
+    _e.copy(_a).addScaledVector(_to, lab * cosA).addScaledVector(_pole, lab * sinA);
+    // плечо: «плечо → локоть» на новый локоть
+    _from.subVectors(_b, _a).normalize();
+    _e.sub(_a).normalize();
+    turnBone(arm.upper, _from, _e);
+    // предплечье: «локоть → кисть» на цель (на достижимую точку по той же линии)
+    arm.fore.getWorldPosition(_b);
+    arm.hand.getWorldPosition(_c);
+    _from.subVectors(_c, _b).normalize();
+    _e.copy(_a).addScaledVector(_to, d).sub(_b).normalize();
+    turnBone(arm.fore, _from, _e);
+    // кисть: поворот как у цели
+    arm.fore.getWorldQuaternion(_qc).invert();
+    arm.hand.quaternion.copy(_qc.multiply(handQ));
   }
 
   private play(name: string, fade = 0.2, once = false): void {
@@ -296,20 +503,14 @@ export class PlayerController {
     this.currentAction = name;
   }
 
-  /** Короткая анимация выстрела, когда стоим на месте; оружие толкает в плечо. */
+  /**
+   * Выстрел: оружие толкает в плечо, корпус чуть откидывается назад (`updateProps`).
+   * Клип Mixamo «Firing Rifle» больше не играем (с 06.12.2026): он снят сидя — таз на 22 %
+   * ниже стойки с первого кадра, и при каждом выстреле стоя герой на 1,2 с проседал на корточки.
+   */
   private onShot(): void {
     const heavy = this.weaponId === 'shotgun' || this.weaponId === 'sniper';
     this.gunKick = Math.min(1, this.gunKick + (heavy ? 1 : 0.35));
-    if (!this.mixer || !this.grounded) return;
-    if (this.currentAction !== 'rifle_idle' && this.currentAction !== 'rifle_fire') return;
-    const action = this.actions.get('rifle_fire');
-    if (!action) return;
-    const prev = this.currentAction !== 'rifle_fire' ? this.actions.get(this.currentAction) : undefined;
-    action.reset().setLoop(THREE.LoopOnce, 1);
-    action.clampWhenFinished = true;
-    action.play();
-    if (prev) prev.crossFadeTo(action, 0.06, false);
-    this.currentAction = 'rifle_fire';
   }
 
   /**
@@ -595,7 +796,7 @@ export class PlayerController {
 
     this.mesh.position.copy(this.position);
     this.mesh.rotation.y = this.camera.yaw;
-    this.updateProps();
+    this.updateProps(dt);
   }
 
   /** Падение при смерти (вызывается из состояния gameover). */
@@ -616,7 +817,7 @@ export class PlayerController {
         }
       }
       this.mixer.update(dt);
-      this.updateProps();
+      this.updateProps(dt, true);
     } else {
       this.mesh.rotation.x = -Math.min(this.deathT / 0.6, 1) * 1.45;
     }
@@ -625,7 +826,7 @@ export class PlayerController {
   /** Тик анимации вне геймплея (меню/пауза), чтобы модель не застывала в T-позе. */
   tickIdle(dt: number): void {
     this.mixer?.update(dt);
-    this.updateProps();
+    this.updateProps(dt);
   }
 
   reset(): void {
@@ -636,6 +837,8 @@ export class PlayerController {
     this.walkPhase = 0;
     this.deathT = 0;
     this.deathPlayed = false;
+    this.aimPitch = 0;
+    this.gripWeight = 1;
     this.mesh.rotation.x = 0;
     if (this.mixer) {
       this.mixer.stopAllAction();
