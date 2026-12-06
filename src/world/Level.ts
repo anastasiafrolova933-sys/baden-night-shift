@@ -20,6 +20,7 @@ import type { Passage } from './FlowField';
 import { mergeStatic } from './StaticMerge';
 import { LooseProps } from './LooseProps';
 import type { LooseSpot } from './LooseKinds';
+import { SceneLamp, addLamp, makeHalos, type Halo } from './SceneLight';
 
 // Уровень «Термы Баден-Баден, Уктус» — светлый декабрьский вечер (до 03.12.2026 была тёмная ночь).
 // Геометрия по референсам: главный корпус с вывеской на севере, лестница на террасу,
@@ -183,11 +184,13 @@ export class Level {
   /** Узкие двери (сауны): поиск пути их «прорезает», в проёме радиус меньше. */
   readonly passages: Passage[] = [];
   /**
-   * Тёплый свет интерьера — один точечный источник на все комнаты (каждый лишний стоит
-   * ~4 % кадра): по умолчанию в зале входной группы, а когда игрок в сауне или у её
-   * двери — переезжает туда. Число источников не меняется — шейдеры не пересобираются.
+   * Тёплый свет интерьера — одна лампа на все комнаты: по умолчанию в зале входной группы,
+   * а когда игрок в сауне или у её двери — переезжает туда. С 07.12.2026 это лампа в
+   * шейдере (SceneLight.ts), а не PointLight — тот стоил ~4 % кадра.
    */
-  private roomLight!: THREE.PointLight;
+  private roomLight!: SceneLamp;
+  /** Ореолы фонарей и лампочек гирлянд (SceneLight.makeHalos) — одним мешем в конце. */
+  private readonly halos: Halo[] = [];
   private roomSpots: BathResult['rooms'] = [];
   private hallSpot!: BathResult['rooms'][number];
   private roomAt = -1;
@@ -224,6 +227,8 @@ export class Level {
     // склейка неподвижного (StaticMerge.ts): сотни мешей → десятки вызовов отрисовки
     const st = mergeStatic(this.group, { skip: [this.doors.group], isShiny: (m) => this.surf.isShiny(m) });
     console.info(`[static] склеено: ${st.hidden} мешей → ${st.merged}`);
+    // ореолы фонарей и гирлянд — один вызов отрисовки (вместо bloom)
+    this.group.add(makeHalos(this.halos, ATMOSPHERE.fogNear, ATMOSPHERE.fogFar));
   }
 
   // ---------- примитивы ----------
@@ -819,20 +824,19 @@ export class Level {
       );
       bulb.position.set(x, 4.5, z);
       this.group.add(bulb);
-      const light = new THREE.PointLight(0xffa04d, 34, 22, 2);
-      light.position.set(x, 4.4, z);
-      this.group.add(light);
+      // свет фонаря — лампа в шейдере (SceneLight.ts): тот же спад, что у PointLight(34, 22, 2)
+      addLamp(new SceneLamp(0xffa04d, 34, 22)).position.set(x, 4.4, z);
+      this.halos.push({ x, y: 4.5, z, size: 1.7, color: 0xffb46e, strength: 0.55 });
     }
 
     // свечение воды теперь рисует сам шейдер воды (подводные фонари) — отдельные
     // точечные источники над бассейнами убраны: каждый стоил ~4 % кадра на всех поверхностях
 
-    // тёплый свет в зале входной группы — один источник (каждый стоит ~4 % кадра),
-    // остальное освещение интерьера — светящиеся светильники и полки
-    const hall = new THREE.PointLight(0xffd9b0, 30, 16, 2);
+    // тёплый свет в зале входной группы — одна лампа, остальное освещение интерьера —
+    // светящиеся светильники и полки
+    const hall = addLamp(new SceneLamp(0xffd9b0, 30, 16));
     hall.position.set(-4.5, FLOOR_Y + 3.0, -31.0); // между залом и гардеробной стойкой
-    this.group.add(hall);
-    // тот же источник переезжает в сауну, где игрок (updateRoomLight)
+    // та же лампа переезжает в сауну, где игрок (updateRoomLight)
     this.roomLight = hall;
     this.hallSpot = { zones: [], y: FLOOR_Y, light: hall.position.clone(), color: 0xffd9b0, intensity: 30, distance: 16 };
   }
@@ -892,6 +896,8 @@ export class Level {
       m.setPosition(p);
       if (idx < coldCount) coldInst.setMatrixAt(coldI++, m);
       else inst.setMatrixAt(warmI++, m);
+      const isCold = idx < coldCount;
+      this.halos.push({ x: p.x, y: p.y, z: p.z, size: 0.42, color: isCold ? 0xcfe4ff : 0xffb066, strength: isCold ? 0.5 : 0.6 });
     });
     inst.count = warmI;
     this.group.add(inst, coldInst);
@@ -1068,7 +1074,10 @@ export class Level {
       poles.push(new THREE.BoxGeometry(1.3, 0.07, 0.07).translate(x + dir * 0.6, y + 7.35, z));
       heads.push(new THREE.BoxGeometry(0.55, 0.08, 0.22).translate(x + dir * 1.15, y + 7.3, z));
       this.colliders.push({ minX: x - 0.15, maxX: x + 0.15, minY: y, maxY: y + 7.5, minZ: z - 0.15, maxZ: z + 0.15 });
-      this.lightPool(x + dir * 1.6, terrainHeight(x + dir * 1.6, z), z, 5.5);
+      // свет — лампа в шейдере (с 07.12.2026; раньше — пятно-наклейка на снегу): светит и на
+      // проходящих зомби, и на забор
+      addLamp(new SceneLamp(0xfff0d8, 80, 12)).position.set(x + dir * 1.15, y + 7.15, z);
+      this.halos.push({ x: x + dir * 1.15, y: y + 7.22, z, size: 1.9, color: 0xfff2dc, strength: 0.42 });
     }
     const poleMesh = new THREE.Mesh(mergeGeometries(poles)!, poleMat);
     poleMesh.castShadow = true;

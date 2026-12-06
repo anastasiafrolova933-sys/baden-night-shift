@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { sceneShader } from './SceneLight';
 
 // Склейка статики уровня (06.12.2026): после постройки уровня неподвижные меши сливаются
 // в общие по материалу и клетке CELL × CELL м — вызовов отрисовки в разы меньше (на телефоне
@@ -240,7 +241,7 @@ function signature(g: THREE.BufferGeometry): string {
 function paintedMaterial(side: THREE.Side): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, side });
   m.userData.staticPainted = true;
-  m.onBeforeCompile = (s) => {
+  m.onBeforeCompile = (s, r) => {
     s.vertexShader = s.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec3 emis;\nattribute vec2 rm;\nvarying vec3 vEmis;\nvarying vec2 vRm;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvEmis = emis;\n\tvRm = rm;');
@@ -249,6 +250,7 @@ function paintedMaterial(side: THREE.Side): THREE.MeshStandardMaterial {
       .replace('vec3 totalEmissiveRadiance = emissive;', 'vec3 totalEmissiveRadiance = vEmis;')
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vRm.x;')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vRm.y;');
+    sceneShader(m, s, r); // лампы и затенение углов (SceneLight.ts)
   };
   m.customProgramCacheKey = () => 'static-painted';
   return m;

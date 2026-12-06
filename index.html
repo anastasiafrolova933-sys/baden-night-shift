@@ -197,6 +197,8 @@
     #banner small { display: block; font-size: 15px; letter-spacing: .2em; opacity: .8; margin-top: 8px; font-weight: 400; }
 
     #vignette { position: absolute; inset: 0; box-shadow: inset 0 0 150px 60px rgba(180, 20, 10, .9); opacity: 0; }
+    /* мягкое затемнение краёв кадра (под всем интерфейсом) — «объектив», взгляд к центру */
+    #shade { position: absolute; inset: 0; background: radial-gradient(ellipse 75% 70% at 50% 48%, rgba(6, 8, 14, 0) 55%, rgba(6, 8, 14, .16) 80%, rgba(6, 8, 14, .38) 100%); }
 
     #overlay {
       position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -297,6 +299,7 @@
 <body>
   <div id="app"></div>
   <div id="hud">
+    <div id="shade"></div>
     <div id="scope" class="hidden"><i class="H"></i><i class="V"></i><i class="h"></i><i class="v"></i><b></b></div>
     <div id="crosshair" class="hidden"><span></span></div>
     <div id="door-hint" class="hidden"><kbd>E</kbd><span id="door-hint-text">закрыть дверь</span></div>

@@ -9,6 +9,7 @@ import { prepareOutfits } from '../enemies/ZombieKinds';
 import { CharacterSelect } from '../ui/CharacterSelect';
 import { events } from './EventBus';
 import { ATMOSPHERE, Level } from '../world/Level';
+import { buildAmbientVolume, installSceneLight, syncLamps } from '../world/SceneLight';
 import { MAIN_ONLY_LAYER } from '../world/layers';
 import { FlowField } from '../world/FlowField';
 import { Occlusion } from '../world/Occlusion';
@@ -161,8 +162,10 @@ export class Game {
     // карту теней перерисовываем сами — через кадр: статичные тени стоят на месте, а
     // при автообновлении её заново рисовал и вложенный рендер отражения воды (2 раза за кадр)
     this.renderer.shadowMap.autoUpdate = false;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = ATMOSPHERE.exposure;
+    // лампы и затенение углов — в шейдерах освещённых материалов, ACES + цветокоррекция
+    // (SceneLight.ts); до уровня — материалы компилируются уже с ними
+    installSceneLight(this.renderer);
     container.appendChild(this.renderer.domElement);
 
     // небо рисует купол уровня (Level.buildSky); фон — на случай щелей
@@ -185,7 +188,7 @@ export class Game {
     this.effects = new Effects(this.scene, this.touchMode ? 32 : 64);
     this.effects.groundAt = (x, z, y) => this.level.groundHeightAt(x, z, y);
     this.pickups = new Pickups(this.scene, this.sound);
-    this.weapon = new Weapon(this.effects, this.level, this.scene, this.sound);
+    this.weapon = new Weapon(this.effects, this.level, this.sound);
     this.surface = new SurfaceMap(this.level);
     this.shells = new Shells(this.scene, this.level, this.surface, this.sound, this.effects);
     // стекло бьётся (до прогрева шейдеров: осколки компилируются вместе с уровнем)
@@ -294,6 +297,9 @@ export class Game {
       requestAnimationFrame(() => setTimeout(done, 0));
       setTimeout(done, 1500);
     });
+    // затенение углов и свет неба под крышами — после первого кадра, кусками между кадрами
+    // (заставка не ждёт и не замирает), проявляется плавно
+    buildAmbientVolume(this.level).catch((e) => console.warn('[light]', e));
   }
 
   /** Шейдеры объекта заранее и без зависания (свет и туман — как в сцене). */
@@ -782,6 +788,7 @@ export class Game {
     this.input.endFrame();
     if ((this.shadowFrame++ & 1) === 0) this.renderer.shadowMap.needsUpdate = true;
     this.scene.updateMatrixWorld();
+    syncLamps(this.camera.camera.position); // фонари, свет зала, вспышка — в шейдеры
     this.renderer.render(this.scene, this.camera.camera);
   }
 

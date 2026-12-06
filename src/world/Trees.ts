@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MAIN_ONLY_LAYER } from './layers';
 import { WIND, WIND_GLSL } from './Wind';
+import { sceneShader } from './SceneLight';
 
 // Уральский лес вокруг терм: ели и сосны, процедурные, без скачанных моделей.
 //
@@ -251,7 +252,8 @@ function foliageMaterial(map: THREE.Texture, tint = 0xffffff): THREE.MeshLambert
     alphaTest: 0.4,
     side: THREE.DoubleSide,
   });
-  m.onBeforeCompile = (shader) => {
+  m.onBeforeCompile = (shader, renderer) => {
+    sceneShader(m, shader, renderer); // лампы и затенение углов (SceneLight.ts)
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float snowUp;\nvarying float vSnowUp;\nvarying vec3 vTreePos;')
       .replace('#include <project_vertex>', `#include <project_vertex>
@@ -294,6 +296,7 @@ function addSway(m: THREE.Material, kind: string, protoH: number, flutter: boole
   const prev = m.onBeforeCompile.bind(m);
   m.onBeforeCompile = (shader, renderer) => {
     prev(shader, renderer);
+    sceneShader(m, shader, renderer); // если prev — не свой шейдер (уже подмешано — пропустит)
     Object.assign(shader.uniforms, WIND.uniforms); // по ссылке: время и порывы обновляет updateWind
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${WIND_GLSL}`)

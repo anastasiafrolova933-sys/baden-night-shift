@@ -9,6 +9,7 @@ import type { Zombie } from '../enemies/Zombie';
 import type { ThirdPersonCamera } from './ThirdPersonCamera';
 import { surfaceOf, type SurfaceInfo } from '../world/surfaceKind';
 import type { DynamicTarget } from '../world/Loungers';
+import { SceneLamp, addLamp } from '../world/SceneLight';
 
 /** Смена оружия: опустить старое, поднять новое, с. */
 const SW_LOWER = 0.22;
@@ -68,7 +69,8 @@ export class Weapon {
   private cycleDone = true;
   private switchT = -1;
   private raycaster = new THREE.Raycaster();
-  private flash: THREE.PointLight;
+  /** Вспышка выстрела — лампа в шейдере (SceneLight.ts), не PointLight. */
+  private flash: SceneLamp;
   /** Выброс гильзы (Game рисует её от окна ствольной коробки). */
   onEject: ((kind: ShellKind) => void) | null = null;
   /** Бьющееся стекло (systems/Glass.ts): Game подключает после создания. */
@@ -76,10 +78,9 @@ export class Weapon {
   /** Номер луча для Glass.hit: две грани одного стекла — один урон. */
   private rayId = 0;
 
-  constructor(private effects: Effects, private level: Level, scene: THREE.Scene, private sound: Sound) {
+  constructor(private effects: Effects, private level: Level, private sound: Sound) {
     this.raycaster.layers.enableAll(); // попадания и в интерьер (слой «только основная камера»)
-    this.flash = new THREE.PointLight(0xffb066, 0, 9, 2);
-    scene.add(this.flash);
+    this.flash = addLamp(new SceneLamp(0xffb066, 0, 9));
   }
 
   /** Оружие в руках без смены (начало игры, сохранённый выбор). */
