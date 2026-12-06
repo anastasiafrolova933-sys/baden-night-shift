@@ -36,6 +36,7 @@
     #btn-reload { right: 40px; bottom: 166px; width: 48px; height: 48px; }
     #btn-look { right: 112px; bottom: 206px; width: 56px; height: 56px; font-size: 10px; }
     #btn-door { right: 36px; bottom: 236px; width: 58px; height: 58px; font-size: 10px; display: none; }
+    #btn-weapon { right: 200px; bottom: 150px; width: 58px; height: 58px; font-size: 9.5px; }
     body.near-door #btn-door { display: flex; }
 
     #hud { position: fixed; inset: 0; pointer-events: none; user-select: none; }
@@ -49,8 +50,75 @@
       position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px;
       background: #fff; border-radius: 50%;
     }
-    #crosshair.aiming { width: 14px; height: 14px; border-color: #ffd589; }
+    #crosshair.aiming { border-color: #ffd589; }
     #crosshair.hidden { display: none; }
+
+    /* оптика снайперской винтовки: чёрное кольцо, тонкое перекрестие с толстыми «пеньками» */
+    #scope { position: absolute; inset: 0; pointer-events: none; overflow: hidden; --d: min(88vh, 88vw); }
+    #scope.hidden { display: none; }
+    #scope::before {
+      content: ''; position: absolute; left: 50%; top: 50%; width: var(--d); height: var(--d);
+      transform: translate(-50%, -50%); border-radius: 50%;
+      box-shadow: 0 0 0 200vmax #020304, inset 0 0 60px 26px rgba(2, 3, 4, .9);
+    }
+    #scope i { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+    #scope i.h { width: var(--d); height: 1.5px; background: rgba(0, 0, 0, .9); }
+    #scope i.v { height: var(--d); width: 1.5px; background: rgba(0, 0, 0, .9); }
+    #scope i.H { width: var(--d); height: 5px; background: linear-gradient(90deg, #000 0 30%, transparent 30% 70%, #000 70%); }
+    #scope i.V { height: var(--d); width: 5px; background: linear-gradient(0deg, #000 0 30%, transparent 30% 70%, #000 70%); }
+    #scope b { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: #e0302a; box-shadow: 0 0 4px #ff4a3a; }
+
+    /* меню оружия: B (И), 1–5, на телефоне — кнопка ОРУЖИЕ */
+    #wmenu {
+      position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 16px; pointer-events: auto; cursor: default; z-index: 4;
+      background: radial-gradient(ellipse at center, rgba(6, 9, 14, .8) 0%, rgba(6, 9, 14, .94) 100%);
+      backdrop-filter: blur(5px);
+    }
+    #wmenu.hidden { display: none; }
+    #wmenu h2 { font-size: 22px; letter-spacing: .34em; font-weight: 800; }
+    #wmenu .wm-hint { font-size: 12px; color: #9fb2c8; letter-spacing: .08em; text-align: center; padding: 0 14px; }
+    #wm-grid { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; max-width: 1200px; padding: 0 16px; }
+    .wm-card {
+      width: 212px; border: 1.5px solid rgba(255, 255, 255, .16); border-radius: 12px; padding: 10px 12px 12px;
+      background: linear-gradient(180deg, rgba(30, 38, 52, .92), rgba(14, 19, 28, .92));
+      cursor: pointer; position: relative; transition: border-color .12s, transform .12s, background .12s;
+    }
+    .wm-card.hover { border-color: rgba(255, 213, 137, .75); transform: translateY(-3px); background: linear-gradient(180deg, rgba(52, 50, 44, .95), rgba(24, 24, 26, .95)); }
+    .wm-card.current { border-color: #ffd589; box-shadow: 0 0 22px rgba(255, 213, 137, .22); }
+    .wm-key {
+      position: absolute; top: 8px; left: 10px; min-width: 22px; padding: 1px 6px; text-align: center;
+      border: 1px solid rgba(255, 255, 255, .4); border-bottom-width: 2px; border-radius: 5px;
+      background: rgba(10, 14, 22, .5); font: 700 11px/1.5 'Segoe UI', system-ui, sans-serif;
+    }
+    .wm-card.current .wm-key { border-color: #ffd589; color: #ffd589; }
+    .wm-badge {
+      position: absolute; top: 9px; right: 10px; padding: 2px 8px; border-radius: 9px; display: none;
+      background: #ffd589; color: #1a1408; font-size: 9.5px; font-weight: 800; letter-spacing: .12em;
+    }
+    .wm-card.current .wm-badge { display: block; }
+    .wm-img {
+      height: 84px; margin: 16px -4px 0; border-radius: 8px; background: center / contain no-repeat;
+      background-color: rgba(255, 255, 255, .035); filter: drop-shadow(0 5px 8px rgba(0, 0, 0, .6));
+    }
+    .wm-name { margin-top: 6px; font-size: 12.5px; font-weight: 800; letter-spacing: .12em; }
+    .wm-desc { margin-top: 3px; font-size: 11px; color: #8fa2b8; line-height: 1.35; min-height: 30px; }
+    .wm-stats {
+      margin-top: 8px; display: grid; grid-template-columns: 76px 1fr; gap: 4px 8px; align-items: center;
+      font-size: 10.5px; color: #b7c4d3; letter-spacing: .03em;
+    }
+    .wm-bar { height: 5px; border-radius: 3px; background: rgba(255, 255, 255, .1); overflow: hidden; }
+    .wm-bar i { display: block; height: 100%; width: calc(var(--v) * 100%); background: linear-gradient(90deg, #b98f3e, #ffd589); }
+    .wm-foot { margin-top: 9px; font-size: 10.5px; color: #9fb2c8; display: flex; justify-content: space-between; gap: 8px; }
+    .wm-ammo { color: #dfe6ee; font-weight: 600; font-variant-numeric: tabular-nums; }
+    @media (max-height: 560px) {
+      #wmenu { gap: 8px; }
+      #wmenu h2 { font-size: 17px; }
+      .wm-desc, .wm-stats { display: none; }
+      .wm-card { width: 150px; padding: 8px 10px 9px; }
+      .wm-img { height: 50px; margin-top: 14px; }
+      .wm-name { font-size: 10.5px; letter-spacing: .06em; }
+    }
 
     /* подсказка у двери: E — закрыть / открыть (на телефоне — кнопка ДВЕРЬ) */
     #door-hint {
@@ -87,6 +155,8 @@
       position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
       font-size: 10px; font-weight: 600; color: #fff; text-shadow: 0 1px 2px #000;
     }
+    #ammo-box { text-align: right; }
+    #weapon-name { font-size: 11px; letter-spacing: .3em; color: #9fb2c8; margin-bottom: 3px; text-shadow: 0 1px 4px #000; }
     #ammo { font-size: 26px; font-weight: 600; text-shadow: 0 1px 8px #000; font-variant-numeric: tabular-nums; }
     #ammo.reloading { color: #ffd589; font-size: 18px; }
     /* в сенсорном режиме патроны уходят влево к HP — справа живут кнопки */
@@ -94,6 +164,8 @@
     body.touch #hp-wrap { width: 140px; }
     body.touch #ammo { font-size: 18px; }
     body.touch #ammo.reloading { font-size: 13px; }
+    body.touch #ammo-box { text-align: left; }
+    body.touch #weapon-name { font-size: 9.5px; letter-spacing: .18em; }
 
     /* подсказка клавиш внизу по центру; H — скрыть */
     #keys {
@@ -164,7 +236,7 @@
       #overlay.start::after { background: linear-gradient(0deg, rgba(6, 9, 14, .9) 0%, rgba(6, 9, 14, .6) 34%, rgba(6, 9, 14, 0) 58%); }
     }
     /* в меню интерфейс боя спрятан — виден только герой */
-    body.menu #topbar, body.menu #bottombar, body.menu #crosshair, body.menu #keys { visibility: hidden; }
+    body.menu #topbar, body.menu #bottombar, body.menu #crosshair, body.menu #keys, body.menu #scope { visibility: hidden; }
     #overlay > * { position: relative; z-index: 1; }
     #overlay h1 { font-size: 50px; letter-spacing: .26em; font-weight: 800; text-shadow: 0 0 30px rgba(120, 180, 255, .35); }
     #overlay-sub { color: #9fb2c8; letter-spacing: .1em; }
@@ -216,11 +288,12 @@
     #char-back { font-size: 14px; color: #ffd589; letter-spacing: .16em; cursor: pointer; }
     #char-back:hover { text-decoration: underline; }
   </style>
-  <script type="module" crossorigin src="./assets/index-DtexpBnP.js"></script>
+  <script type="module" crossorigin src="./assets/index-BEBbTv5a.js"></script>
 </head>
 <body>
   <div id="app"></div>
   <div id="hud">
+    <div id="scope" class="hidden"><i class="H"></i><i class="V"></i><i class="h"></i><i class="v"></i><b></b></div>
     <div id="crosshair" class="hidden"><span></span></div>
     <div id="door-hint" class="hidden"><kbd>E</kbd><span id="door-hint-text">закрыть дверь</span></div>
     <div id="topbar">
@@ -232,7 +305,10 @@
         <div id="player-name">АРТЁМ</div>
         <div id="hp-wrap"><div id="hp-fill"></div><div id="hp-text">100</div></div>
       </div>
-      <div id="ammo">30 / ∞</div>
+      <div id="ammo-box">
+        <div id="weapon-name">АВТОМАТ</div>
+        <div id="ammo">30 / ∞</div>
+      </div>
     </div>
     <div id="keys" class="hidden">
       <span><kbd>W A S D</kbd>ходьба</span>
@@ -241,6 +317,8 @@
       <span><kbd>ЛКМ</kbd>огонь</span>
       <span><kbd>ПКМ</kbd>прицел</span>
       <span><kbd>R</kbd>перезарядка</span>
+      <span><kbd class="hot">B</kbd>оружие</span>
+      <span><kbd>1–5</kbd>быстрый выбор</span>
       <span><kbd>E</kbd>дверь</span>
       <span><kbd class="hot">C</kbd>осмотреться (держать)</span>
       <span><kbd>Esc</kbd>пауза</span>
@@ -248,12 +326,18 @@
     </div>
     <div id="banner"></div>
     <div id="vignette"></div>
+    <div id="wmenu" class="hidden">
+      <h2>ОРУЖИЕ</h2>
+      <div id="wm-grid"></div>
+      <p class="wm-hint">1–5 или клик — взять · B — закрыть · в игре: 1–5 и колесо мыши — быстрая смена</p>
+    </div>
     <div id="overlay">
       <h1 id="overlay-title">НОЧНАЯ СМЕНА</h1>
       <p id="overlay-sub">Термы «Баден-Баден» · Уктус — прототип</p>
       <div id="overlay-controls">
         WASD — движение · SHIFT — бег · ПРОБЕЛ — прыжок<br />
         ЛКМ — огонь · ПКМ — прицел · R — перезарядка · E — дверь<br />
+        B (И) — меню оружия · 1–5 или колесо мыши — сменить оружие<br />
         C (держать) — осмотреться, облететь героя · ESC — пауза
       </div>
       <p id="overlay-hint">Кликните, чтобы начать</p>
@@ -282,6 +366,6 @@
       </div>
       <p id="char-back">← НАЗАД</p>
     </div>
-  </div>
+  </div>
 </body>
 </html>
