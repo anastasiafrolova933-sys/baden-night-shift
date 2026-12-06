@@ -8,6 +8,8 @@ import type { FlowField } from '../world/FlowField';
 const WV = CONFIG.waves;
 /** Больше стольких тел не лежит: лишние (самые старые) начинают таять раньше срока. */
 const MAX_BODIES = 12;
+/** Дольше стольких секунд первую волну модель зомби не ждёт (дальше — low-poly). */
+const MAX_MODEL_WAIT = 20;
 
 // Волны, спавн, счёт. Волна n = baseCount + n * perWave зомби,
 // спавн порциями с паузой, следующая волна — после зачистки.
@@ -21,6 +23,8 @@ export class GameManager {
   private spawnTimer = 0;
   private intermission = 0;
   private active = false;
+  /** Сколько первая волна уже ждёт модель зомби, с. */
+  private modelWait = 0;
 
   /** Где игрок был в последнем кадре — зомби появляются на разумном расстоянии от него. */
   private readonly lastPlayer = new THREE.Vector3(-10, 0, -16);
@@ -33,6 +37,7 @@ export class GameManager {
     this.score = 0;
     this.kills = 0;
     this.intermission = WV.firstDelay;
+    this.modelWait = 0;
   }
 
   /** Живые + ещё не заспавненные — для HUD. */
@@ -49,7 +54,12 @@ export class GameManager {
 
     if (this.intermission > 0) {
       this.intermission -= dt;
-      if (this.intermission <= 0) this.startWave();
+      // телефон: модель зомби качается после героя — первую волну придерживаем (до 20 с)
+      const hold = this.wave === 0 && Zombie.loading && (this.modelWait += dt) < MAX_MODEL_WAIT;
+      if (this.intermission <= 0) {
+        if (hold) this.intermission = 1e-3;
+        else this.startWave();
+      }
     } else if (this.toSpawn > 0) {
       this.spawnTimer -= dt;
       // предохранитель: не раздуваем толпу сверх лимита

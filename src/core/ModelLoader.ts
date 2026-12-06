@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 
-// Загрузка персонажей Mixamo: модель (FBX с мешем) + набор анимаций (FBX без меша).
+// Загрузка персонажей Mixamo: модель (FBX с мешем) + набор анимаций — компактный JSON
+// (tools/anim_json.mjs из FBX без меша рядом в public/models; с 06.12.2026) или сам FBX.
 // Скелеты Mixamo совпадают по именам костей, поэтому клипы применяются напрямую.
 // При любой ошибке возвращаем null — игра остаётся на low-poly персонажах.
 
@@ -11,10 +12,25 @@ export interface CharacterAsset {
 }
 
 const loader = new FBXLoader();
+const jsonLoader = new THREE.FileLoader().setResponseType('json');
 
-async function loadFbx(url: string): Promise<THREE.Group | null> {
+/** Клип и высота таза скелета, под который он снят (null — таза нет, рост не подгоняем). */
+interface AnimData {
+  clip: THREE.AnimationClip;
+  hipH: number | null;
+}
+type ClipJson = Parameters<typeof THREE.AnimationClip.parse>[0];
+
+/**
+ * Ход загрузки персонажа — по файлу модели (это ~95 % веса; клипы в JSON — десятки КБ
+ * и качаются параллельно). По всем файлам сразу процент прыгал бы назад: общий размер
+ * растёт, пока файлы по очереди сообщают свой вес.
+ */
+export type LoadProgress = (loaded: number, total: number) => void;
+
+async function loadFbx(url: string, onBytes?: (e: ProgressEvent) => void): Promise<THREE.Group | null> {
   try {
-    return await loader.loadAsync(url);
+    return await loader.loadAsync(url, onBytes);
   } catch (e) {
     console.warn(`[models] не удалось загрузить ${url}`, e);
     return null;
@@ -65,6 +81,24 @@ function hipsHeight(root: THREE.Object3D, hips: THREE.Object3D): number {
   return hips.position.y - feet.y;
 }
 
+/** Клип: JSON из tools/anim_json.mjs (высота таза — в файле) или FBX Mixamo без меша. */
+async function loadAnim(url: string, onBytes?: (e: ProgressEvent) => void): Promise<AnimData | null> {
+  if (url.endsWith('.json')) {
+    try {
+      const json = (await jsonLoader.loadAsync(url, onBytes)) as unknown as { hipH: number | null; clip: ClipJson };
+      return { clip: THREE.AnimationClip.parse(json.clip), hipH: json.hipH };
+    } catch (e) {
+      console.warn(`[models] не удалось загрузить ${url}`, e);
+      return null;
+    }
+  }
+  const fbx = await loadFbx(url, onBytes);
+  const clip = fbx?.animations?.[0];
+  if (!fbx || !clip) return null;
+  const hips = findHips(fbx);
+  return { clip, hipH: hips ? hipsHeight(fbx, hips) : null };
+}
+
 /**
  * Клипы скачаны под конкретный скелет (Remy), а играть их может другой
  * Mixamo-персонаж другого роста. Вращения костей переносятся как есть,
@@ -99,9 +133,16 @@ export function findBone(root: THREE.Object3D, name: string): THREE.Bone | null 
 
 export async function loadCharacter(
   modelUrl: string,
-  animUrls: Record<string, string>
+  animUrls: Record<string, string>,
+  onProgress?: LoadProgress
 ): Promise<CharacterAsset | null> {
-  const scene = await loadFbx(modelUrl);
+  // все файлы качаются сразу (на телефоне задержки запросов перекрываются),
+  // а клипы разбираются, когда готова модель: под её рост подгоняется таз
+  const animLoads = Object.entries(animUrls).map(([name, url]) => [name, loadAnim(url)] as const);
+  const scene = await loadFbx(
+    modelUrl,
+    onProgress && ((e) => onProgress(e.loaded, e.lengthComputable ? e.total : 0))
+  );
   if (!scene) return null;
   const modelHips = findHips(scene);
   // высота таза «стопы в нуле»: из T-позы, которую Mixamo кладёт в файл модели
@@ -115,16 +156,15 @@ export async function loadCharacter(
 
   const clips = new Map<string, THREE.AnimationClip>();
   await Promise.all(
-    Object.entries(animUrls).map(async ([name, url]) => {
-      const fbx = await loadFbx(url);
-      const clip = fbx?.animations?.[0];
-      if (!fbx || !clip) return;
+    animLoads.map(async ([name, load]) => {
+      const anim = await load;
+      if (!anim) return;
+      const { clip } = anim;
       clip.name = name;
       if (STRIP_XZ.has(name)) stripRootXZ(clip);
       // рост модели ≠ рост скелета, под который скачан клип → подгоняем таз
-      const animHips = findHips(fbx);
-      if (modelHips && animHips) {
-        const animHipH = hipsHeight(fbx, animHips);
+      if (modelHips && anim.hipH !== null) {
+        const animHipH = anim.hipH;
         const k = animHipH > 1e-6 ? modelHipH / animHipH : 1;
         if (Number.isFinite(k) && k > 0 && Math.abs(k - 1) > 0.02) {
           scaleHips(clip, k);

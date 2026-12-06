@@ -19,6 +19,8 @@ export interface HudState {
   threat: number;
   aiming: boolean;
   inGame: boolean;
+  /** Модель зомби ещё качается (телефон): первая волна ждёт её. */
+  zombiesLoading: boolean;
 }
 
 // HTML-оверлей поверх канваса: прицел, HP, патроны, волны, баннеры, экраны меню.
@@ -80,7 +82,10 @@ export class Hud {
     this.setText(this.el.ammo, s.ammo);
     this.el.ammo.classList.toggle('reloading', s.reloading);
     this.setText(this.el.weaponName, s.weaponName);
-    this.setText(this.el.wave, s.wave > 0 ? `ВОЛНА ${s.wave} · ЗОМБИ ${s.threat}` : 'ВОЛНА —');
+    this.setText(
+      this.el.wave,
+      s.wave > 0 ? `ВОЛНА ${s.wave} · ЗОМБИ ${s.threat}` : s.zombiesLoading && s.inGame ? 'ВОЛНА — · ЗОМБИ В ПУТИ…' : 'ВОЛНА —'
+    );
     this.setText(this.el.score, `СЧЁТ ${s.score}`);
     this.el.crosshair.classList.toggle('aiming', s.aiming);
     this.el.crosshair.classList.toggle('hidden', !s.inGame || s.scoped);

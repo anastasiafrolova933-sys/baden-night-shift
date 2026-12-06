@@ -296,23 +296,42 @@ export class Game {
     sync();
   }
 
-  /** Фоновая загрузка Mixamo-моделей выбранного героя; при неудаче остаёмся на low-poly. */
+  /**
+   * Фоновая загрузка Mixamo-моделей; при неудаче остаёмся на low-poly. Сначала герой,
+   * потом зомби: раньше герой ждал и модель зомби (Promise.all), и на телефоне до его
+   * появления качалось ~25 МБ. Ход загрузки — строкой на заставке.
+   */
   private async loadModels(): Promise<void> {
+    const status = document.getElementById('load-status');
+    const show = (text: string | null) => {
+      if (!status) return;
+      status.textContent = text ?? '';
+      status.classList.toggle('hidden', text === null);
+    };
+    const line = (what: string) => (loaded: number, total: number) =>
+      show(total > 0 ? `${what}… ${Math.min(99, Math.floor((100 * loaded) / total))} %` : `${what}…`);
     const heroDef = selectedCharacter();
-    const [hero, zombie] = await Promise.all([
-      loadCharacter(heroDef.model, heroDef.anims),
-      loadCharacter('models/zombie.fbx', {
-        z_idle: 'models/z_idle.fbx',
-        z_walk: 'models/z_walk.fbx',
-        z_run: 'models/z_run.fbx',
-        z_attack: 'models/z_attack.fbx',
-        z_death: 'models/z_death.fbx',
-        z_spawn: 'models/z_spawn.fbx',
-      }),
-    ]);
-    if (hero) this.player.attachModel(hero);
-    if (zombie) Zombie.asset = zombie;
-    console.log(`[models] герой: ${!!hero} · зомби: ${!!zombie}`);
+    Zombie.loading = true;
+    try {
+      show('Загрузка героя…');
+      const hero = await loadCharacter(heroDef.model, heroDef.anims, line('Загрузка героя'));
+      if (hero) this.player.attachModel(hero);
+      show('Загрузка зомби…');
+      const zombie = await loadCharacter('models/zombie.fbx', {
+        z_idle: 'models/z_idle.json',
+        z_walk: 'models/z_walk.json',
+        z_run: 'models/z_run.json',
+        z_attack: 'models/z_attack.json',
+        z_death: 'models/z_death.json',
+        z_spawn: 'models/z_spawn.json',
+      }, line('Загрузка зомби'));
+      if (zombie) Zombie.asset = zombie;
+      console.log(`[models] герой: ${!!hero} · зомби: ${!!zombie}`);
+    } finally {
+      // и при сбое разбора: строка не висит, первая волна не ждёт (останется low-poly)
+      Zombie.loading = false;
+      show(null);
+    }
   }
 
   private onOverlayClick(): void {
@@ -685,6 +704,7 @@ export class Game {
       threat: this.manager.remainingThreat,
       aiming: this.camera.isAiming,
       inGame: playing && !paused && !inMenu,
+      zombiesLoading: Zombie.loading,
     });
     this.input.endFrame();
     if ((this.shadowFrame++ & 1) === 0) this.renderer.shadowMap.needsUpdate = true;
