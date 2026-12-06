@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CONFIG } from '../core/config';
 import type { Level } from './Level';
 
 // Поиск пути «полем направлений»: сетка 0,5 м на всю арену (вместе с задворками
@@ -13,12 +14,22 @@ import type { Level } from './Level';
 // Переход между соседними узлами разрешён, только если перепад ≤ шага (0,31 м) —
 // так зомби поднимаются по лестнице на террасу и антресоль, но не «влезают» сбоку.
 // Препятствие — коллайдер выше пола узла больше чем на шаг и не выше головы.
+//
+// Связные области (с 06.12.2026): главная — вся территория; остальные — «островки»: стойки
+// баров, столы, скамьи, на которые игрок запрыгивает (прыжок ~1,2 м), а зомби не шагнуть.
+// Игрок на островке — поиск идёт и от узлов главной области вокруг: зомби обступают его и
+// бьют снизу (раньше поле строилось по одному островку, и зомби теряли дорогу).
 const CELL = 0.5;
 const STEP = 0.31;   // ступень 0,28 — проходима, бортик бассейна 0,26 — тоже
 const CLEAR = 1.7;   // высота свободного пространства над полом
 const R = 0.45;      // радиус зомби с запасом
 const LEVELS = 2;
 const NONE = -1e9;   // яруса нет
+const BK = 4;        // корзины коллайдеров 4 × 4 м: клетка и луч проверяют только ближние
+/** Насколько ниже ног игрока может стоять зомби и всё равно достать его (с запасом). */
+const REACH_DOWN = CONFIG.zombie.maxHitHeight - 0.1;
+/** Игрок на островке: зомби обступают его в этом радиусе, м. */
+const SEED_R = 1.5;
 
 interface AABBLike { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; noFloor?: boolean; }
 
@@ -62,6 +73,15 @@ export class FlowField {
   private readonly passages: ReadonlyArray<Passage>;
   /** Полки и печи саун (noFloor): кто стоит на них, для поиска стоит на полу под ними. */
   private readonly perches: ReadonlyArray<AABBLike>;
+  /** Коллайдеры по корзинам BK × BK м (с запасом на радиус зомби). */
+  private readonly buckets: AABBLike[][];
+  private readonly bnx: number;
+  private readonly bnz: number;
+  /** Связная область узла (−1 — узел занят) и номер главной — самой большой. */
+  private readonly comp: Int32Array;
+  private readonly main: number;
+  /** Узлы главной области вокруг игрока на островке — дополнительные старты поиска. */
+  private readonly seedBuf = new Int32Array(128);
 
   constructor(level: Level) {
     const b = level.bounds;
@@ -80,10 +100,9 @@ export class FlowField {
     const cols = level.allColliders();
     this.perches = cols.filter((c) => c.noFloor);
     // корзины 4 × 4 м: клетка проверяет только коллайдеры рядом (арена ~100 м, коллайдеров ~1500)
-    const BK = 4;
-    const bnx = Math.ceil((this.nx * CELL) / BK);
-    const bnz = Math.ceil((this.nz * CELL) / BK);
-    const buckets: AABBLike[][] = Array.from({ length: bnx * bnz }, () => []);
+    const bnx = (this.bnx = Math.ceil((this.nx * CELL) / BK));
+    const bnz = (this.bnz = Math.ceil((this.nz * CELL) / BK));
+    const buckets: AABBLike[][] = (this.buckets = Array.from({ length: bnx * bnz }, () => []));
     for (const c of cols) {
       const bx0 = Math.max(0, Math.floor((c.minX - R - this.x0) / BK));
       const bx1 = Math.min(bnx - 1, Math.floor((c.maxX + R - this.x0) / BK));
@@ -161,6 +180,77 @@ export class FlowField {
     // 3) узкие двери (сауны): полоса по оси проёма проходима
     this.passages = level.passages;
     for (const p of this.passages) this.carve(p);
+    // 4) связные области: главная и островки (стойки, столы, скамьи)
+    this.comp = new Int32Array(n * LEVELS).fill(-1);
+    this.main = this.label();
+  }
+
+  /**
+   * Разметить связные области свободных узлов — по тем же правилам перехода, что в `compute`
+   * (перепад ≤ STEP, диагональ не срезает угол). Вернуть номер самой большой области.
+   */
+  private label(): number {
+    const N = this.nx;
+    const n = this.n;
+    let id = 0;
+    let main = -1;
+    let mainSize = 0;
+    for (let s = 0; s < n * LEVELS; s++) {
+      if (this.blocked[s] || this.comp[s] !== -1) continue;
+      let head = 0;
+      let tail = 0;
+      this.queue[tail++] = s;
+      this.comp[s] = id;
+      while (head < tail) {
+        const cur = this.queue[head++];
+        const ci = cur % n;
+        const cx = ci % N;
+        const cz = (ci / N) | 0;
+        const h = this.floor[cur];
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dz === 0) continue;
+            const nx = cx + dx;
+            const nz = cz + dz;
+            if (nx < 0 || nz < 0 || nx >= N || nz >= this.nz) continue;
+            if (dx !== 0 && dz !== 0 && (!this.passable(cz * N + nx, h) || !this.passable(nz * N + cx, h))) continue;
+            const j = nz * N + nx;
+            for (let L = 0; L < LEVELS; L++) {
+              const m = L * n + j;
+              if (this.comp[m] !== -1 || this.blocked[m] || Math.abs(this.floor[m] - h) > STEP) continue;
+              this.comp[m] = id;
+              this.queue[tail++] = m;
+            }
+          }
+        }
+      }
+      if (tail > mainSize) {
+        mainSize = tail;
+        main = id;
+      }
+      id++;
+    }
+    return main;
+  }
+
+  /**
+   * Прямая a → b на уровне пола h свободна от препятствий (стен, мебели выше шага)?
+   * Створок дверей тут нет — как и во всём поиске.
+   */
+  private lineClear(ax: number, az: number, bx: number, bz: number, h: number): boolean {
+    const bx0 = Math.max(0, Math.floor((Math.min(ax, bx) - this.x0) / BK));
+    const bx1 = Math.min(this.bnx - 1, Math.floor((Math.max(ax, bx) - this.x0) / BK));
+    const bz0 = Math.max(0, Math.floor((Math.min(az, bz) - this.z0) / BK));
+    const bz1 = Math.min(this.bnz - 1, Math.floor((Math.max(az, bz) - this.z0) / BK));
+    for (let qz = bz0; qz <= bz1; qz++) {
+      for (let qx = bx0; qx <= bx1; qx++) {
+        for (const c of this.buckets[qz * this.bnx + qx]) {
+          if (c.maxY <= h + STEP || c.minY >= h + CLEAR) continue;
+          if (segHitsBox(ax, az, bx, bz, c)) return false;
+        }
+      }
+    }
+    return true;
   }
 
   /** Освободить клетки полосы проёма (только на уровне его пола). */
@@ -248,11 +338,30 @@ export class FlowField {
     if (!this.blocked[k] && this.dist[k] > 0) return out.set(this.dirX[k], 0, this.dirZ[k]).normalize();
     if (this.dist[k] === 0) return null; // узел игрока
     // зомби прижало к стене (узел «занят» по радиусу) или занесло в непройденный —
-    // тянем к ближайшему соседнему узлу своего уровня с маршрутом, иначе он упрётся в стену насовсем
+    // тянем к ближайшему узлу своего уровня с маршрутом, иначе он упрётся в стену насовсем.
+    // Сначала соседние клетки: свободная соседняя клетка всегда по эту сторону стены. Через
+    // клетку — только если по прямой нет препятствия: у тонкой стены узел «через клетку»
+    // оказывался по ту её сторону, ближе к игроку, и зомби вдавливало в стену навсегда
+    // (проход из крыла в зону 4, найдено 06.12.2026)
+    let best = this.routedNear(cx, cz, x, z, y, 1);
+    if (best < 0) best = this.routedNear(cx, cz, x, z, y, 2);
+    if (best < 0) return null;
+    const tx = this.x0 + ((best % this.nx) + 0.5) * CELL;
+    const tz = this.z0 + (((best / this.nx) | 0) + 0.5) * CELL;
+    out.set(tx - x, 0, tz - z);
+    return out.lengthSq() > 1e-6 ? out.normalize() : null;
+  }
+
+  /**
+   * Ближайшая (по шагам до игрока) клетка кольца ring вокруг (cx, cz) с узлом уровня y,
+   * у которого есть маршрут; для кольца 2 — только видимая по прямой. −1 — такой нет.
+   */
+  private routedNear(cx: number, cz: number, x: number, z: number, y: number, ring: number): number {
     let best = -1;
     let bestDist = Infinity;
-    for (let dz = -2; dz <= 2; dz++) {
-      for (let dx = -2; dx <= 2; dx++) {
+    for (let dz = -ring; dz <= ring; dz++) {
+      for (let dx = -ring; dx <= ring; dx++) {
+        if (ring > 1 && Math.abs(dx) < ring && Math.abs(dz) < ring) continue; // внутреннее кольцо уже смотрели
         const nx = cx + dx;
         const nz = cz + dz;
         if (nx < 0 || nz < 0 || nx >= this.nx || nz >= this.nz) continue;
@@ -261,18 +370,14 @@ export class FlowField {
           const m = L * this.n + j;
           if (this.blocked[m] || this.dist[m] < 0 || Math.abs(this.floor[m] - y) > 0.6) continue;
           const d = this.dist[m] + Math.hypot(dx, dz) * 0.5;
-          if (d < bestDist) {
-            bestDist = d;
-            best = j;
-          }
+          if (d >= bestDist) continue;
+          if (ring > 1 && !this.lineClear(x, z, this.x0 + (nx + 0.5) * CELL, this.z0 + (nz + 0.5) * CELL, this.floor[m])) continue;
+          bestDist = d;
+          best = j;
         }
       }
     }
-    if (best < 0) return null;
-    const tx = this.x0 + ((best % this.nx) + 0.5) * CELL;
-    const tz = this.z0 + (((best / this.nx) | 0) + 0.5) * CELL;
-    out.set(tx - x, 0, tz - z);
-    return out.lengthSq() > 1e-6 ? out.normalize() : null;
+    return best;
   }
 
   /** Высота пола узла под точкой на уровне y (для отладки и проверок). */
@@ -307,6 +412,47 @@ export class FlowField {
       if (!this.blocked[m] && Math.abs(this.floor[m] - h) <= STEP) return true;
     }
     return false;
+  }
+
+  /**
+   * Игрок на островке: узлы главной области, откуда зомби его достанет, — пол не выше ног
+   * игрока и не ниже досягаемости удара, по прямой без стены (стойка или стол под игроком
+   * не мешают: проверка на уровне его ног). Все такие в радиусе SEED_R — зомби обступают
+   * островок; если их нет — ближайший в 9 клетках. Номера — в seedBuf, вернуть количество.
+   */
+  private islandSeeds(tx: number, ty: number, tz: number, sx0: number, sz0: number): number {
+    const N = this.nx;
+    let count = 0;
+    let nearest = -1;
+    let nearestD2 = Infinity;
+    for (let dz = -9; dz <= 9; dz++) {
+      for (let dx = -9; dx <= 9; dx++) {
+        const nx = sx0 + dx;
+        const nz = sz0 + dz;
+        if (nx < 0 || nz < 0 || nx >= N || nz >= this.nz) continue;
+        const px = this.x0 + (nx + 0.5) * CELL;
+        const pz = this.z0 + (nz + 0.5) * CELL;
+        const d2 = (px - tx) * (px - tx) + (pz - tz) * (pz - tz);
+        const inside = d2 <= SEED_R * SEED_R;
+        if (!inside && d2 >= nearestD2) continue;
+        for (let L = 0; L < LEVELS; L++) {
+          const m = L * this.n + nz * N + nx;
+          if (this.comp[m] !== this.main) continue;
+          const f = this.floor[m];
+          if (f > ty + STEP || f < ty - REACH_DOWN) continue;
+          if (!this.lineClear(tx, tz, px, pz, ty)) continue;
+          if (inside) {
+            if (count < this.seedBuf.length) this.seedBuf[count++] = m;
+          } else if (d2 < nearestD2) {
+            nearestD2 = d2;
+            nearest = m;
+          }
+          break;
+        }
+      }
+    }
+    if (count === 0 && nearest >= 0) this.seedBuf[count++] = nearest;
+    return count;
   }
 
   private compute(tx: number, ty: number, tz: number): void {
@@ -356,6 +502,18 @@ export class FlowField {
     this.dirX[start] = 0;
     this.dirZ[start] = 0;
     this.queue[tail++] = start;
+    // игрок на островке (стойка бара, стол, скамья): зомби идут к узлам вокруг него
+    if (this.comp[start] !== this.main) {
+      const seeds = this.islandSeeds(tx, ty, tz, sx0, sz0);
+      for (let i = 0; i < seeds; i++) {
+        const m = this.seedBuf[i];
+        if (this.dist[m] !== -1) continue;
+        this.dist[m] = 0;
+        this.dirX[m] = 0;
+        this.dirZ[m] = 0;
+        this.queue[tail++] = m;
+      }
+    }
 
     while (head < tail) {
       const cur = this.queue[head++];
@@ -385,4 +543,27 @@ export class FlowField {
       }
     }
   }
+}
+
+/** Отрезок на плоскости xz пересекает прямоугольник коллайдера (отсечение по осям). */
+function segHitsBox(ax: number, az: number, bx: number, bz: number, c: AABBLike): boolean {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = bx - ax;
+  const dz = bz - az;
+  if (Math.abs(dx) < 1e-9) {
+    if (ax < c.minX || ax > c.maxX) return false;
+  } else {
+    let ta = (c.minX - ax) / dx;
+    let tb = (c.maxX - ax) / dx;
+    if (ta > tb) [ta, tb] = [tb, ta];
+    t0 = Math.max(t0, ta);
+    t1 = Math.min(t1, tb);
+    if (t0 > t1) return false;
+  }
+  if (Math.abs(dz) < 1e-9) return az >= c.minZ && az <= c.maxZ;
+  let ta = (c.minZ - az) / dz;
+  let tb = (c.maxZ - az) / dz;
+  if (ta > tb) [ta, tb] = [tb, ta];
+  return Math.max(t0, ta) <= Math.min(t1, tb);
 }
