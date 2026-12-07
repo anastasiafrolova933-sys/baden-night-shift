@@ -57,6 +57,11 @@ export class Footsteps {
   private readonly stepAt = new THREE.Vector3();
   /** Шаг в воде: круги (их рисует Ripples, если подключены). */
   onWaterStep: ((x: number, z: number, k: number) => void) | null = null;
+  /**
+   * Брызги шага в воде: n капель из точки, power — сила (с 07.12.2026 их рисует Wading — все
+   * капли одной отрисовкой; не подключено — частицы Effects, по мешу на каплю).
+   */
+  onWaterSpray: ((x: number, y: number, z: number, n: number, power: number) => void) | null = null;
 
   constructor(scene: THREE.Scene, private level: Level, private surface: SurfaceMap, private sound: Sound, private effects: Effects) {
     // след лежит на земле, носок — к −Z (поворот по ходу движения в print());
@@ -189,9 +194,13 @@ export class Footsteps {
     if (hero) this.sound.footstep(g, run ? 0.5 : 0.36, run);
     else if (dist < HEAR && this.budget-- > 0) this.sound.footstep(g, 0.42 * (1 - dist / HEAR), false, this.stepAt.set(fx, p.y + 0.05, fz));
     if (g === 'water') {
-      const wy = this.level.waterY;
-      this.effects.burst(this.tmp.set(fx, wy + 0.02, fz), 0x9fe8f2, { count: 3, speed: 0.6, size: 0.02, up: 1.2, ttl: 0.35 });
-      if (hero || dist < PRINT_R) this.onWaterStep?.(fx, fz, run ? 1.0 : 0.75);
+      // брызги и круг — у героя и у ближних зомби (дальше 32 м капли меньше пикселя)
+      if (hero || dist < PRINT_R) {
+        const wy = this.level.waterY;
+        if (this.onWaterSpray) this.onWaterSpray(fx, wy + 0.02, fz, 3, run ? 0.8 : 0.6);
+        else this.effects.burst(this.tmp.set(fx, wy + 0.02, fz), 0x9fe8f2, { count: 3, speed: 0.6, size: 0.02, up: 1.2, ttl: 0.35 });
+        this.onWaterStep?.(fx, fz, run ? 1.0 : 0.75);
+      }
     } else if (g === 'snow' && (hero || dist < PRINT_R)) {
       this.print(fx, fz, p.y, Math.atan2(-nx, -nz), t.foot, hero ? 0 : 1);
     }

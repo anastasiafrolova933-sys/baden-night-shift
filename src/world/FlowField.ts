@@ -3,8 +3,10 @@ import { CONFIG } from '../core/config';
 import type { Level } from './Level';
 
 // Поиск пути «полем направлений»: сетка 0,5 м на всю арену (вместе с задворками
-// за корпусом), BFS от игрока раз в ~0,3 с. Каждая клетка знает направление шага
-// к игроку — все зомби читают его за O(1).
+// за корпусом), поиск от игрока раз в ~0,3 с (с 07.12.2026 — Дейкстра с честной ценой
+// диагонали, раньше BFS). Каждая клетка знает направление шага к игроку — все зомби
+// читают его за O(1); путь по клеткам идёт ступеньками, зомби срезают его по прямой
+// (straight, lookahead).
 //
 // Сетка учитывает высоту и держит до ДВУХ ярусов на клетку:
 //   ярус 0 — «стопка» от земли: верх коллайдеров, на которые можно встать (земля,
@@ -34,6 +36,15 @@ const BK = 4;        // корзины коллайдеров 4 × 4 м: кле�
 const REACH_DOWN = CONFIG.zombie.maxHitHeight - 0.1;
 /** Игрок на островке: зомби обступают его в этом радиусе, м. */
 const SEED_R = 1.5;
+/** Прямая для зомби — полоса: по бокам от оси ещё две линии на столько, м (корпус не цепляет углы). */
+const LANE = 0.2;
+/** Срезка маршрута: на сколько шагов поля вперёд искать точку, видимую по прямой. */
+const LOOK = 36;
+/** Цена шага поиска: по прямой и по диагонали (7/5 ≈ √2). */
+const C1 = 5;
+const C2 = 7;
+/** Корзин в очереди поиска — больше самой дорогой цены шага. */
+const NB = 8;
 
 interface AABBLike { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; noFloor?: boolean; }
 
@@ -70,8 +81,13 @@ export class FlowField {
   private blocked: Uint8Array;
   private dirX: Int8Array;
   private dirZ: Int8Array;
+  /** Цена пути до игрока (шаг по прямой — C1, по диагонали — C2); −1 — не дойти. */
   private dist: Int32Array;
+  /** Очередь связных областей (label). */
   private queue: Int32Array;
+  /** Корзины поиска (compute) и сколько в каждой. */
+  private readonly bq: Int32Array[];
+  private readonly bn = new Int32Array(NB);
   private cooldown = 0;
   private lastTarget = new THREE.Vector3(1e9, 0, 1e9);
   private readonly passages: ReadonlyArray<Passage>;
@@ -104,6 +120,8 @@ export class FlowField {
     this.dirZ = new Int8Array(n * LEVELS);
     this.dist = new Int32Array(n * LEVELS);
     this.queue = new Int32Array(n * LEVELS);
+    // в корзине — узлы одной цены, каждый не больше раза: хватит числа узлов
+    this.bq = Array.from({ length: NB }, () => new Int32Array(n * LEVELS));
 
     const cols = this.fieldColliders();
     this.perches = cols.filter((c) => c.noFloor);
@@ -326,10 +344,159 @@ export class FlowField {
     }
   }
 
-  /** Шагов до игрока от точки (−1 — оттуда пути нет). */
+  /** Цена пути до игрока от точки (шаг по прямой — C1; −1 — оттуда пути нет). */
   distAt(x: number, z: number, y: number): number {
     const k = this.node(this.cellZ(z) * this.nx + this.cellX(x), y);
     return this.blocked[k] ? -1 : this.dist[k];
+  }
+
+  /**
+   * Длина пути до игрока от точки по клеткам, м (для выбора точки появления). −1 — пути нет,
+   * 0 — узел игрока или поле ещё не считалось.
+   */
+  pathMeters(x: number, z: number, y: number): number {
+    const s = this.distAt(x, z, y);
+    return s < 0 ? -1 : (s / C1) * CELL;
+  }
+
+  /**
+   * Зомби (ноги на высоте y) дойдёт из (x, z) до (tx, tz) по прямой: клетки вдоль неё и по
+   * бокам (±LANE) свободны, пол без уступов — те же правила шага, что в поиске; в конце —
+   * пол на уровне ty (±0,6). Для прямого хода к игроку (с 07.12.2026).
+   */
+  straight(x: number, z: number, y: number, tx: number, tz: number, ty: number): boolean {
+    const k = this.node(this.cellZ(z) * this.nx + this.cellX(x), y);
+    return !this.blocked[k] && this.lane(x, z, this.floor[k], tx, tz, ty);
+  }
+
+  /**
+   * Срезка маршрута (с 07.12.2026): пройти по полю от точки вперёд до LOOK шагов и взять самый
+   * дальний узел пути, до которого зомби дойдёт по прямой (как натянутая нить). Путь по сетке
+   * идёт ступеньками, а шаг по диагонали в поиске «стоит» как прямой — направления клеток
+   * перекошены к диагоналям, и по одному полю зомби уходили от прямой на 7 м и шли на треть
+   * дольше. В out — точка (пол — в y); false — такой нет (тогда — по полю).
+   */
+  lookahead(x: number, z: number, y: number, out: THREE.Vector3): boolean {
+    let k = this.node(this.cellZ(z) * this.nx + this.cellX(x), y);
+    if (this.blocked[k] || this.dist[k] <= 0) return false;
+    const h = this.floor[k];
+    let best = -1;
+    for (let s = 1; s <= LOOK && this.dist[k] > 0; s++) {
+      // шаг по полю: узел-«родитель» в соседней клетке — ближе к игроку, пол в пределах шага
+      const i = k % this.n;
+      const j = i + this.dirZ[k] * this.nx + this.dirX[k];
+      const d = this.dist[k];
+      const f = this.floor[k];
+      let next = -1;
+      for (let L = 0; L < LEVELS; L++) {
+        const m = L * this.n + j;
+        if (this.dist[m] >= 0 && this.dist[m] < d && !this.blocked[m] && Math.abs(this.floor[m] - f) <= STEP) {
+          next = m;
+          break;
+        }
+      }
+      if (next < 0) break;
+      k = next;
+      // видимость проверяем через два узла на третий и в конце пути; первая невидимая — стоп
+      if (s % 3 !== 0 && s !== LOOK && this.dist[k] !== 0) continue;
+      if (!this.lane(x, z, h, this.cx(j), this.cz(j), this.floor[k])) break;
+      best = k;
+    }
+    if (best < 0) return false;
+    const j = best % this.n;
+    out.set(this.cx(j), this.floor[best], this.cz(j));
+    return true;
+  }
+
+  /** Середина клетки j по x и по z. */
+  private cx(j: number): number {
+    return this.x0 + ((j % this.nx) + 0.5) * CELL;
+  }
+
+  private cz(j: number): number {
+    return this.z0 + (((j / this.nx) | 0) + 0.5) * CELL;
+  }
+
+  /** Полоса от (x, z) с пола h до (tx, tz): ось — целиком, боковые линии — без начала и конца. */
+  private lane(x: number, z: number, h: number, tx: number, tz: number, ty: number): boolean {
+    const end = this.walk(x, z, h, tx, tz);
+    if (end === NONE || Math.abs(end - ty) > 0.6) return false;
+    const dx = tx - x;
+    const dz = tz - z;
+    const len = Math.hypot(dx, dz);
+    if (len < 1.2) return true;
+    const ux = dx / len;
+    const uz = dz / len;
+    // боковые линии — с 0,3 м от зомби и до 0,6 м от цели: у стены оба стоят вплотную
+    const ax = x + ux * 0.3;
+    const az = z + uz * 0.3;
+    const bx = tx - ux * 0.6;
+    const bz = tz - uz * 0.6;
+    const ox = -uz * LANE;
+    const oz = ux * LANE;
+    return this.walk(ax + ox, az + oz, h, bx + ox, bz + oz) !== NONE
+      && this.walk(ax - ox, az - oz, h, bx - ox, bz - oz) !== NONE;
+  }
+
+  /**
+   * Пройти по всем клеткам, которые задевает отрезок a → b (обход Амантидеса — Ву), начиная с
+   * пола h: в каждой следующей — свободный узел с полом в пределах шага от предыдущего (через
+   * угол клеток — как диагональ в поиске: пропускать должны обе соседние). Вернуть пол в конце
+   * или NONE — на пути препятствие или уступ.
+   */
+  private walk(ax: number, az: number, h: number, bx: number, bz: number): number {
+    const gx = (ax - this.x0) / CELL;
+    const gz = (az - this.z0) / CELL;
+    let ix = Math.floor(gx);
+    let iz = Math.floor(gz);
+    const ex = Math.floor((bx - this.x0) / CELL);
+    const ez = Math.floor((bz - this.z0) / CELL);
+    const dx = bx - ax;
+    const dz = bz - az;
+    const sx = dx > 0 ? 1 : -1;
+    const sz = dz > 0 ? 1 : -1;
+    const tdx = dx !== 0 ? CELL / Math.abs(dx) : Infinity;
+    const tdz = dz !== 0 ? CELL / Math.abs(dz) : Infinity;
+    let tmx = dx !== 0 ? (sx > 0 ? ix + 1 - gx : gx - ix) * tdx : Infinity;
+    let tmz = dz !== 0 ? (sz > 0 ? iz + 1 - gz : gz - iz) * tdz : Infinity;
+    const steps = Math.abs(ex - ix) + Math.abs(ez - iz) + 2;
+    for (let s = 0; ix !== ex || iz !== ez; s++) {
+      if (s > steps) return NONE;
+      if (Math.abs(tmx - tmz) < 1e-9) {
+        if (this.stepFloor(ix + sx, iz, h) === NONE || this.stepFloor(ix, iz + sz, h) === NONE) return NONE;
+        ix += sx;
+        iz += sz;
+        tmx += tdx;
+        tmz += tdz;
+      } else if (tmx < tmz) {
+        ix += sx;
+        tmx += tdx;
+      } else {
+        iz += sz;
+        tmz += tdz;
+      }
+      h = this.stepFloor(ix, iz, h);
+      if (h === NONE) return NONE;
+    }
+    return h;
+  }
+
+  /** Пол свободного узла клетки (ix, iz) в пределах шага от h (ближайший к h); NONE — нет такого. */
+  private stepFloor(ix: number, iz: number, h: number): number {
+    if (ix < 0 || iz < 0 || ix >= this.nx || iz >= this.nz) return NONE;
+    const j = iz * this.nx + ix;
+    let best = NONE;
+    let bd = STEP;
+    for (let L = 0; L < LEVELS; L++) {
+      const m = L * this.n + j;
+      if (this.blocked[m]) continue;
+      const d = Math.abs(this.floor[m] - h);
+      if (d <= bd) {
+        bd = d;
+        best = this.floor[m];
+      }
+    }
+    return best;
   }
 
   /**
@@ -424,7 +591,7 @@ export class FlowField {
         for (let L = 0; L < LEVELS; L++) {
           const m = L * this.n + j;
           if (this.blocked[m] || this.dist[m] < 0 || Math.abs(this.floor[m] - y) > 0.6) continue;
-          const d = this.dist[m] + Math.hypot(dx, dz) * 0.5;
+          const d = this.dist[m] + Math.hypot(dx, dz) * C1 * 0.5;
           if (d >= bestDist) continue;
           if (ring > 1 && !this.lineClear(x, z, this.x0 + (nx + 0.5) * CELL, this.z0 + (nz + 0.5) * CELL, this.floor[m])) continue;
           bestDist = d;
@@ -551,48 +718,68 @@ export class FlowField {
       }
     }
 
-    let head = 0;
-    let tail = 0;
-    this.dist[start] = 0;
+    // Дейкстра с корзинами (Dial): шаг по прямой стоит C1, по диагонали — C2 ≈ C1·√2 (до
+    // 07.12.2026 был BFS, где диагональ «стоила» как прямой шаг: из равных по числу шагов путей
+    // поле брало первый попавшийся, и зомби обходили препятствие с дальней стороны и шли под
+    // 45°). В корзине b — узлы цены cur, где cur mod NB = b; новые цены — cur + C1 или cur + C2,
+    // в другие корзины. Устаревшие записи (цена узла с тех пор уменьшилась) пропускаются.
+    const dist = this.dist;
+    const bq = this.bq;
+    const bn = this.bn;
+    bn.fill(0);
+    let pending = 0;
+    dist[start] = 0;
     this.dirX[start] = 0;
     this.dirZ[start] = 0;
-    this.queue[tail++] = start;
+    bq[0][bn[0]++] = start;
+    pending++;
     // игрок на островке (стойка бара, стол, скамья): зомби идут к узлам вокруг него
     if (this.comp[start] !== this.main) {
       const seeds = this.islandSeeds(tx, ty, tz, sx0, sz0);
       for (let i = 0; i < seeds; i++) {
         const m = this.seedBuf[i];
-        if (this.dist[m] !== -1) continue;
-        this.dist[m] = 0;
+        if (dist[m] !== -1) continue;
+        dist[m] = 0;
         this.dirX[m] = 0;
         this.dirZ[m] = 0;
-        this.queue[tail++] = m;
+        bq[0][bn[0]++] = m;
+        pending++;
       }
     }
 
-    while (head < tail) {
-      const cur = this.queue[head++];
-      const ci = cur % n;
-      const cx = ci % N;
-      const cz = (ci / N) | 0;
-      const h = this.floor[cur];
-      for (let dz = -1; dz <= 1; dz++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dz === 0) continue;
-          const nx = cx + dx;
-          const nz = cz + dz;
-          if (nx < 0 || nz < 0 || nx >= N || nz >= this.nz) continue;
-          const j = nz * N + nx;
-          // диагональ не срезает угол препятствия или уступа
-          if (dx !== 0 && dz !== 0 && (!this.passable(cz * N + nx, h) || !this.passable(nz * N + cx, h))) continue;
-          for (let L = 0; L < LEVELS; L++) {
-            const m = L * n + j;
-            if (this.dist[m] !== -1 || this.blocked[m]) continue;
-            if (Math.abs(this.floor[m] - h) > STEP) continue; // уступ — не шагнуть
-            this.dist[m] = this.dist[cur] + 1;
-            this.dirX[m] = -dx; // шаг обратно — к игроку
-            this.dirZ[m] = -dz;
-            this.queue[tail++] = m;
+    for (let cur = 0; pending > 0; cur++) {
+      const b = cur % NB;
+      const q = bq[b];
+      while (bn[b] > 0) {
+        const u = q[--bn[b]];
+        pending--;
+        if (dist[u] !== cur) continue;
+        const ci = u % n;
+        const cx = ci % N;
+        const cz = (ci / N) | 0;
+        const h = this.floor[u];
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dz === 0) continue;
+            const nx = cx + dx;
+            const nz = cz + dz;
+            if (nx < 0 || nz < 0 || nx >= N || nz >= this.nz) continue;
+            const j = nz * N + nx;
+            const diag = dx !== 0 && dz !== 0;
+            // диагональ не срезает угол препятствия или уступа
+            if (diag && (!this.passable(cz * N + nx, h) || !this.passable(nz * N + cx, h))) continue;
+            const nd = cur + (diag ? C2 : C1);
+            for (let L = 0; L < LEVELS; L++) {
+              const m = L * n + j;
+              if (this.blocked[m] || (dist[m] !== -1 && dist[m] <= nd)) continue;
+              if (Math.abs(this.floor[m] - h) > STEP) continue; // уступ — не шагнуть
+              dist[m] = nd;
+              this.dirX[m] = -dx; // шаг обратно — к игроку
+              this.dirZ[m] = -dz;
+              const bb = nd % NB;
+              bq[bb][bn[bb]++] = m;
+              pending++;
+            }
           }
         }
       }

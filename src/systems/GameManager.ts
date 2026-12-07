@@ -29,6 +29,8 @@ export class GameManager {
 
   /** Где игрок был в последнем кадре — зомби появляются на разумном расстоянии от него. */
   private readonly lastPlayer = new THREE.Vector3(-10, 0, -16);
+  /** Длина пути от точки до игрока по полю путей, м (−1 — оттуда не дойти): по ней выбирается точка появления. */
+  private readonly pathLen = (p: THREE.Vector3): number => this.flow.pathMeters(p.x, p.z, p.y);
 
   constructor(private scene: THREE.Scene, private level: Level, private flow: FlowField) {}
 
@@ -108,7 +110,7 @@ export class GameManager {
 
   /** Выпустить зомби (kind — типаж для отладки; по умолчанию — по составу волны). */
   spawnZombie(kind?: ZombieKind): Zombie {
-    const z = new Zombie(this.level.randomSpawnPoint(this.lastPlayer), this.wave, this.level, this.flow, kind);
+    const z = new Zombie(this.level.randomSpawnPoint(this.lastPlayer, this.pathLen), this.wave, this.level, this.flow, kind);
     z.health.onDeath(() => {
       this.kills++;
       this.score += WV.killScore + this.wave * 2; // поздние волны ценнее

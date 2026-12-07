@@ -24,6 +24,7 @@ import { Glass } from '../systems/Glass';
 import { Footsteps, type HeroStep } from '../systems/Footsteps';
 import { Vapor } from '../systems/Vapor';
 import { Ripples } from '../systems/Ripples';
+import { Wading } from '../systems/Wading';
 import { SurfaceMap } from '../world/SurfaceMap';
 import { updateWind } from '../world/Wind';
 import type { LoungerSet, Pusher } from '../world/Loungers';
@@ -91,6 +92,8 @@ export class Game {
   private vapor: Vapor;
   /** Круги на воде: шаги вброд, плывущий герой, всплески, гильзы. */
   private ripples: Ripples;
+  /** Вброд: бурун у пояса и усы волн за бредущими зомби и плывущим героем, брызги, плюх. */
+  private wading: Wading;
   /** Сколько ещё парит тело после горячей воды, с (WET_STEAM — только что вылез). */
   private wetTime = 0;
   /** Плывущий герой: путь и время с последнего круга на воде. */
@@ -206,6 +209,8 @@ export class Game {
     this.vapor = new Vapor(this.scene, this.touchMode);
     this.ripples = new Ripples(this.scene, this.level.pools, this.level.waterY, this.touchMode);
     this.steps.onWaterStep = (x, z, k) => this.ripples.add(x, z, k);
+    this.wading = new Wading(this.scene, this.level, this.sound, this.ripples, this.touchMode);
+    this.steps.onWaterSpray = (x, y, z, n, k) => this.wading.spray(x, y, z, n, k);
     this.shells.onPlop = (x, z) => this.ripples.add(x, z, 0.35);
     this.effects.onSplash = (at, big) => this.ripples.add(at.x, at.z, big ? 1.5 : 0.8);
     // шезлонги: толкаются героем и зомби, дёргаются от пуль (Loungers.ts)
@@ -477,6 +482,7 @@ export class Game {
     this.steps.clear();
     this.vapor.clear();
     this.ripples.clear();
+    this.wading.clear();
     this.wetTime = 0;
     this.breathHeld = 0;
     this.exhaleBoost = false;
@@ -746,6 +752,7 @@ export class Game {
         this.heroStep.grounded = this.player.grounded && !this.level.isSwimming(this.player.position);
         this.heroStep.run = this.input.isDown('ShiftLeft') && !this.camera.isAiming;
         this.steps.update(dt, alive ? this.heroStep : null, this.zpos, this.player.position);
+        this.wading.update(dt, this.manager.zombies, this.player.position, alive && this.wasSwimming, this.player.position);
       }
       this.updateVapor(dt, playing);
       this.ripples.update(dt);

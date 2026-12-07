@@ -25,12 +25,17 @@ export interface KindSpec {
   pitch: number;
   /** Пар от тела 0…1 (разогрет после парной). */
   steam: number;
+  /**
+   * Скорость по пояс в воде, доля сухопутной (с 07.12.2026; мельче — замедление меньше).
+   * Пловца держит круг — он бредёт почти как по суше: бассейн от него не укрытие.
+   */
+  waterMul: number;
 }
 
 export const KINDS: Record<ZombieKind, KindSpec> = {
-  robe: { label: 'в халате', speedMul: 1, hpMul: 1, dmgMul: 1, scale: [0.95, 1.15], pitch: 1, steam: 0 },
-  swimmer: { label: 'пловец с кругом', speedMul: 1.3, hpMul: 0.7, dmgMul: 0.85, scale: [0.9, 1.05], pitch: 1.16, steam: 0 },
-  steamed: { label: 'после парной', speedMul: 0.72, hpMul: 1.7, dmgMul: 1.35, scale: [1.08, 1.28], pitch: 0.8, steam: 0.3 },
+  robe: { label: 'в халате', speedMul: 1, hpMul: 1, dmgMul: 1, scale: [0.95, 1.15], pitch: 1, steam: 0, waterMul: 0.55 },
+  swimmer: { label: 'пловец с кругом', speedMul: 1.3, hpMul: 0.7, dmgMul: 0.85, scale: [0.9, 1.05], pitch: 1.16, steam: 0, waterMul: 0.8 },
+  steamed: { label: 'после парной', speedMul: 0.72, hpMul: 1.7, dmgMul: 1.35, scale: [1.08, 1.28], pitch: 0.8, steam: 0.3, waterMul: 0.55 },
 };
 
 /** Состав волны: в первой — халаты и немного пловцов, «после парной» — со второй, доля растёт. */

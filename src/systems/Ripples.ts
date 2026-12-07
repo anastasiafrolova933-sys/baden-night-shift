@@ -173,17 +173,22 @@ export class Ripples {
 
   /** Чаша, над зеркалом которой точка (с запасом 5 см на край). */
   private poolAt(x: number, z: number): PoolSpec | null {
-    for (const p of this.pools) {
-      const rot = p.rot ?? 0;
-      const c = Math.cos(rot);
-      const s = Math.sin(rot);
-      const dx = x - p.x;
-      const dz = z - p.z;
-      const r = Math.min(p.radius, p.w / 2, p.d / 2);
-      const qx = Math.abs(dx * c + dz * s) - (p.w / 2 - r);
-      const qz = Math.abs(-dx * s + dz * c) - (p.d / 2 - r);
-      if (Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0) - r < 0.05) return p;
-    }
-    return null;
+    return poolUnder(this.pools, x, z);
   }
+}
+
+/** Чаша, над зеркалом которой точка (с запасом margin на край), или null. Круги и бурун (Wading). */
+export function poolUnder(pools: ReadonlyArray<PoolSpec>, x: number, z: number, margin = 0.05): PoolSpec | null {
+  for (const p of pools) {
+    const rot = p.rot ?? 0;
+    const c = Math.cos(rot);
+    const s = Math.sin(rot);
+    const dx = x - p.x;
+    const dz = z - p.z;
+    const r = Math.min(p.radius, p.w / 2, p.d / 2);
+    const qx = Math.abs(dx * c + dz * s) - (p.w / 2 - r);
+    const qz = Math.abs(-dx * s + dz * c) - (p.d / 2 - r);
+    if (Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0) - r < margin) return p;
+  }
+  return null;
 }

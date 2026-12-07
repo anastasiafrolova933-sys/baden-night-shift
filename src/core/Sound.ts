@@ -564,24 +564,30 @@ export class Sound {
     });
   }
 
-  /** Прыжок в воду / выход из воды: шумовой всплеск. */
-  splash(big = true): void {
-    if (!this.ready || !this.ctx) return;
-    const t = this.ctx.currentTime;
-    const dur = big ? 0.5 : 0.25;
-    const n = this.noise();
-    const g = this.env(dur, big ? 0.45 : 0.2);
-    if (n && g) {
-      const f = this.ctx.createBiquadFilter();
-      f.type = 'bandpass';
-      f.frequency.setValueAtTime(1600, t);
-      f.frequency.exponentialRampToValueAtTime(500, t + (big ? 0.45 : 0.2));
-      f.Q.value = 0.7;
-      n.connect(f);
-      f.connect(g);
-      this.playNoise(n, t, dur);
-    }
-    this.osc('sine', 300, 120, 0.2, 0.15);
+  /**
+   * Прыжок в воду / выход из воды: шумовой всплеск. Без at — герой («в голове»); с at —
+   * из точки мира (зомби спрыгнул в бассейн, упал в воду), vol — по дистанции.
+   */
+  splash(big = true, at?: At, vol = 1): void {
+    if (!this.ready || !this.ctx || vol <= 0.02) return;
+    this.spatial(at, () => {
+      const ctx = this.ctx!;
+      const t = ctx.currentTime;
+      const dur = big ? 0.5 : 0.25;
+      const n = this.noise();
+      const g = this.env(dur, (big ? 0.45 : 0.2) * vol);
+      if (n && g) {
+        const f = ctx.createBiquadFilter();
+        f.type = 'bandpass';
+        f.frequency.setValueAtTime(1600, t);
+        f.frequency.exponentialRampToValueAtTime(500, t + (big ? 0.45 : 0.2));
+        f.Q.value = 0.7;
+        n.connect(f);
+        f.connect(g);
+        this.playNoise(n, t, dur);
+      }
+      this.osc('sine', 300, 120, 0.2, 0.15 * vol);
+    });
   }
 
   /** Смерть игрока. */

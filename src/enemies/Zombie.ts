@@ -16,6 +16,15 @@ const BODY_TIME = 10;
 const DECAY_TIME = 2.4;
 /** Тело в бассейне: насколько ниже зеркала воды держится (лежит у поверхности). */
 const FLOAT_DEPTH = 0.22;
+/**
+ * Вброд (с 07.12.2026): в чаше зомби бредут по пояс — ноги на WADE роста под зеркалом
+ * (раньше уходили, как плывущий герой, на 1,25 м — из воды торчала одна голова). Рост — в
+ * T-позе; шаг и бросок у зомби сутулые, таз в них на ~0,44 роста — вода на ладонь выше
+ * таза. Глубже WADE_DEEP — уже вброд: не бегут, шагают реже; бурун, брызги и круги
+ * рисует Wading.ts.
+ */
+const WADE = 0.5;
+const WADE_DEEP = 0.3;
 
 const _dir = new THREE.Vector3();
 const _flowDir = new THREE.Vector3();
@@ -112,6 +121,18 @@ export class Zombie {
   private wobble = Math.random() * Math.PI * 2;
   private speed: number;
   private scaleK: number;
+  /** На сколько ноги уходят под зеркало в чаше (по пояс — WADE роста), м. */
+  private readonly wade: number;
+  /** Множитель скорости в воде в этом кадре (1 — на суше). */
+  private waterK = 1;
+  /**
+   * Куда идти (с 07.12.2026): 1 — к игроку по прямой (дойдёт, не упираясь), 2 — к дальней
+   * видимой точке маршрута navPt (FlowField.lookahead), 0 — по полю. Пересчёт раз в ~0,3 с,
+   * раньше — если дошёл до точки или игрок сместился от того места, где его видели.
+   */
+  private navMode = 0;
+  private navT = Math.random() * 0.3;
+  private readonly navPt = new THREE.Vector3();
   private attackDidHit = false;
 
   private model: THREE.Group | null = null;
@@ -157,6 +178,7 @@ export class Zombie {
     this.voice = K.pitch * (0.94 + Math.random() * 0.12);
     this.speed = (Z.baseSpeedMin + Math.random() * (Z.baseSpeedMax - Z.baseSpeedMin) + wave * Z.speedPerWave) * K.speedMul;
     this.scaleK = K.scale[0] + Math.random() * (K.scale[1] - K.scale[0]);
+    this.wade = WADE * 1.62 * this.scaleK;
     this.health = new Health(Math.round((Z.baseHp + wave * Z.hpPerWave) * K.hpMul));
     this.buildMesh();
     if (Zombie.asset) this.attachModel(Zombie.asset);
@@ -233,8 +255,52 @@ export class Zombie {
     // (клипы рассчитаны примерно на 2,0 м/с шагом и 2,9 м/с бегом)
     const walk = this.actions.get('z_walk');
     const run = this.actions.get('z_run');
-    if (walk) walk.timeScale = THREE.MathUtils.clamp(this.speed / (2.0 * this.scaleK), 0.6, 1.3);
+    if (walk) walk.timeScale = this.walkPace(1);
     if (run) run.timeScale = THREE.MathUtils.clamp(this.speed / (2.9 * this.scaleK), 0.8, 1.3);
+  }
+
+  /** Темп клипа шага; k — множитель скорости в воде (вброд шагает ещё реже). */
+  private walkPace(k: number): number {
+    return THREE.MathUtils.clamp((this.speed * k) / (2.0 * this.scaleK), k < 1 ? 0.45 : 0.6, 1.3);
+  }
+
+  /** Насколько ноги ниже зеркала воды, м (0 — не в чаше или мёртв): бурун и брызги (Wading.ts). */
+  get wadeDepth(): number {
+    if (this.state === 'dead') return 0;
+    const s = this.level.waterY - this.position.y;
+    return s > 0.02 && this.level.swimFloorAt(this.position.x, this.position.z) !== null ? s : 0;
+  }
+
+  /** Комплекция (множитель роста и ширины): бурун вокруг пояса — по ней. */
+  get bodyScale(): number { return this.scaleK; }
+
+  /** Высота уровня точки (для «игрок на другом уровне»): в чаше под водой — зеркало воды. */
+  private levelY(p: THREE.Vector3): number {
+    const wy = this.level.waterY;
+    return p.y < wy && this.level.swimFloorAt(p.x, p.z) !== null ? wy : p.y;
+  }
+
+  /** Пересчитать, куда идти (navMode, navPt): по таймеру, у точки маршрута, или игрок ушёл. */
+  private navigate(dt: number, playerPos: THREE.Vector3, otherLevel: boolean): void {
+    const p = this.position;
+    this.navT -= dt;
+    const due = this.navT <= 0
+      || (this.navMode === 2 && Math.hypot(this.navPt.x - p.x, this.navPt.z - p.z) < 0.7)
+      || (this.navMode === 1 && Math.hypot(this.navPt.x - playerPos.x, this.navPt.z - playerPos.z) > 1.2);
+    if (!due) return;
+    this.navT = 0.25 + Math.random() * 0.1;
+    if (!otherLevel && this.flow.straight(p.x, p.z, p.y, playerPos.x, playerPos.z, this.levelY(playerPos))) {
+      this.navMode = 1;
+      this.navPt.copy(playerPos);
+    } else {
+      this.navMode = this.flow.lookahead(p.x, p.z, p.y, this.navPt) ? 2 : 0;
+    }
+  }
+
+  /** Где голова (мир): у модели — кость (и в клипе смерти), у запасной фигуры — по росту. */
+  headWorld(out: THREE.Vector3): THREE.Vector3 {
+    if (this.headBone) return this.headBone.getWorldPosition(out);
+    return out.set(this.position.x, this.position.y + 1.6 * this.scaleK, this.position.z);
   }
 
   private play(name: string, fade = 0.2, once = false): void {
@@ -260,7 +326,7 @@ export class Zombie {
   get panting(): boolean { return this.state === 'attack' || this.speed > 2.4 || this.kind === 'steamed'; }
 
   /** Скорость шага, м/с: идёт к игроку — своя, стоит или бьёт — 0 (клубы пара её подхватывают). */
-  get pace(): number { return this.state === 'chase' ? this.speed * (1 - 0.75 * this.flinch) : 0; }
+  get pace(): number { return this.state === 'chase' ? this.speed * (1 - 0.75 * this.flinch) * this.waterK : 0; }
 
   /** Пар от тела 0…1 (после парной), пока жив и уже поднялся. */
   get steam(): number { return this.state === 'chase' || this.state === 'attack' ? this.spec.steam : 0; }
@@ -330,7 +396,7 @@ export class Zombie {
     this.position.addScaledVector(this.knockVel, dt);
     this.knockVel.multiplyScalar(Math.exp(-7 * dt));
     this.level.resolveCapsule(this.position, Z.radius * this.scaleK, 1.7);
-    const gh = this.level.groundHeightAt(this.position.x, this.position.z, this.position.y);
+    const gh = this.level.groundHeightAt(this.position.x, this.position.z, this.position.y, this.wade);
     this.position.y = gh >= this.position.y ? gh : Math.max(gh, this.position.y - 7 * dt);
   }
 
@@ -558,17 +624,27 @@ export class Zombie {
       if (playerAlive) {
         const inv = dist > 1e-3 ? 1 / dist : 0;
         _dir.set(dx * inv, 0, dz * inv);
-        // идём по полю направлений (огибает здание, заходит в двери, поднимается по
-        // лестнице) с примесью прямого вектора для сглаживания сеточных углов; напрямую —
-        // только вплотную и на одном уровне (иначе липнут к стене между ним и игроком)
-        const otherLevel = Math.abs(playerPos.y - this.position.y) > 0.5;
+        // Маршрут (с 07.12.2026): игрок виден по прямой, и путь до него ровный — прямо к нему;
+        // иначе — к самой дальней точке пути, до которой видно (поле направлений огибает
+        // здание, заходит в двери, поднимается по лестнице; срезка выпрямляет его ступеньки).
+        // Не нашлось ни того, ни другого (прижало к стене) — по полю, как раньше: с примесью
+        // прямого вектора, а к игроку на другом уровне — только по полю (прямая тяга вдавливала
+        // в угол лестничного марша). Вплотную на одном уровне — напрямую.
+        // Вода — не уровень: бредущий и плывущий — «на зеркале» (иначе зомби в бассейне шёл
+        // к герою на бортике только по полю — а у него перекос к диагоналям, брели под 45°)
+        const otherLevel = Math.abs(this.levelY(playerPos) - this.levelY(this.position)) > 0.5;
         if (dist > 2.2 || otherLevel) {
-          const fd = this.flow.direction(this.position.x, this.position.z, this.position.y, _flowDir);
-          if (fd) {
-            // игрок на другом уровне (терраса, здание) — только по полю: прямая тяга
-            // вдавливала зомби в угол лестничного марша
-            if (otherLevel) _dir.copy(fd);
-            else _dir.multiplyScalar(0.3).addScaledVector(fd, 0.7).normalize();
+          this.navigate(dt, playerPos, otherLevel);
+          if (this.navMode === 2) {
+            _dir.set(this.navPt.x - this.position.x, 0, this.navPt.z - this.position.z);
+            if (_dir.lengthSq() > 1e-6) _dir.normalize();
+            else _dir.set(dx * inv, 0, dz * inv);
+          } else if (this.navMode === 0) {
+            const fd = this.flow.direction(this.position.x, this.position.z, this.position.y, _flowDir);
+            if (fd) {
+              if (otherLevel) _dir.copy(fd);
+              else _dir.multiplyScalar(0.3).addScaledVector(fd, 0.7).normalize();
+            }
           }
         }
         // узкая дверь (сауна) рядом, и путь к игроку — сквозь неё: на ось проёма,
@@ -588,9 +664,11 @@ export class Zombie {
           }
         }
         _dir.normalize();
-        // попадание сбивает шаг: пока корпус откинут — почти стоит
-        let speed = this.speed * (1 - 0.75 * this.flinch);
-        if (this.level.isInWater(this.position.x, this.position.z)) speed *= CONFIG.player.waterSlow;
+        // попадание сбивает шаг: пока корпус откинут — почти стоит; в воде — тем медленнее,
+        // чем глубже (по колено почти как по суше, по пояс — waterMul типажа)
+        const sub = this.wadeDepth;
+        this.waterK = sub > 0 ? 1 - (1 - this.spec.waterMul) * Math.min(sub / this.wade, 1) : 1;
+        const speed = this.speed * (1 - 0.75 * this.flinch) * this.waterK;
         this.position.x += _dir.x * speed * dt;
         this.position.z += _dir.z * speed * dt;
 
@@ -602,12 +680,16 @@ export class Zombie {
           this.position.z = playerPos.z - (playerPos.z - this.position.z) * k;
         }
         this.level.resolveCapsule(this.position, Z.radius * this.scaleK, 1.7);
-        // высота: ступени до 0,3 м — шагом вверх, с уступа — падение (терраса, лестница, пол здания)
-        const gh = this.level.groundHeightAt(this.position.x, this.position.z, this.position.y);
+        // высота: ступени до 0,3 м — шагом вверх, с уступа — падение (терраса, лестница, пол
+        // здания); в чаше — «дно» по пояс, из воды выбираются на бортик
+        const gh = this.level.groundHeightAt(this.position.x, this.position.z, this.position.y, this.wade);
         this.position.y = gh >= this.position.y ? gh : Math.max(gh, this.position.y - 7 * dt);
 
         if (this.model && this.mixer) {
-          this.play(this.speed > 2.4 ? 'z_run' : 'z_walk', 0.25);
+          // вброд не бегут: шагом, и шаг реже — по скорости в воде
+          this.play(this.speed > 2.4 && sub < WADE_DEEP ? 'z_run' : 'z_walk', 0.25);
+          const walk = this.actions.get('z_walk');
+          if (walk) walk.timeScale = this.walkPace(this.waterK);
           this.mixer.update(dt);
           this.applyPoseOffsets(dt);
           this.mesh.position.set(this.position.x, this.position.y, this.position.z);

@@ -180,7 +180,7 @@ export class Level {
   private colliders: AABB[] = [];
   private waterZones: Rect[] = [];
   /** Чаши, где плавают: точный контур зеркала воды (со скруглением) и пол под водой. */
-  private swimZones: Array<Rect & { r: number; floor: number }> = [];
+  private swimZones: Array<Rect & { r: number; depth: number }> = [];
   private poolSpecs: PoolSpec[] = [];
   private water: PoolWater | null = null;
   private steam: Steam | null = null;
@@ -642,7 +642,7 @@ export class Level {
   }
 
   private addSwimZone(x: number, z: number, w: number, d: number, depth: number, radius: number, rot = 0): void {
-    this.swimZones.push({ x, z, w, d, rot, r: Math.min(radius, w / 2, d / 2), floor: WATER_Y - Math.min(depth, SWIM_SINK) });
+    this.swimZones.push({ x, z, w, d, rot, r: Math.min(radius, w / 2, d / 2), depth });
   }
 
   private pool(x: number, z: number, w: number, d: number, depth: number, radius: number): void {
@@ -1206,10 +1206,14 @@ export class Level {
     return terrainHeight(x, z);
   }
 
-  /** Высота опоры под точкой (пол, ступени, ящики). feetY — текущая высота ног. */
-  groundHeightAt(x: number, z: number, feetY: number): number {
+  /**
+   * Высота опоры под точкой (пол, ступени, ящики). feetY — текущая высота ног. sink — на
+   * сколько ноги уходят под зеркало в чаше: герой плывёт (SWIM_SINK), зомби бредут по пояс
+   * (своя глубина, с 07.12.2026); в мелкой чаше и те и другие стоят на дне.
+   */
+  groundHeightAt(x: number, z: number, feetY: number, sink = SWIM_SINK): number {
     // в чаше — «пол» под водой (плывём); у края в воде — выбираемся на бортик
-    const sf = this.swimFloorAt(x, z);
+    const sf = this.swimFloorAt(x, z, 0, sink);
     let h = sf ?? this.baseHeightAt(x, z);
     const step = feetY < WATER_Y - 0.3 && (sf !== null || this.swimFloorAt(x, z, WET_MARGIN) !== null) ? CLIMB_OUT : STEP_UP;
     for (const c of this.colliders) {
@@ -1223,9 +1227,10 @@ export class Level {
 
   /**
    * Пол под водой в точке (ноги плывущего) или null — точка не в чаше. margin расширяет
-   * контур чаши (полоса у бортика, откуда выбираются из воды).
+   * контур чаши (полоса у бортика, откуда выбираются из воды); sink — как глубоко уходят
+   * ноги (см. groundHeightAt), но не ниже дна.
    */
-  swimFloorAt(x: number, z: number, margin = 0): number | null {
+  swimFloorAt(x: number, z: number, margin = 0, sink = SWIM_SINK): number | null {
     for (const r of this.swimZones) {
       const c = Math.cos(r.rot ?? 0);
       const s = Math.sin(r.rot ?? 0);
@@ -1234,7 +1239,7 @@ export class Level {
       const qx = Math.abs(dx * c + dz * s) - (r.w / 2 - r.r);
       const qz = Math.abs(-dx * s + dz * c) - (r.d / 2 - r.r);
       // скруглённый прямоугольник (как зеркало воды), расширенный на margin
-      if (Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0) < r.r + margin) return r.floor;
+      if (Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0) < r.r + margin) return WATER_Y - Math.min(r.depth, sink);
     }
     return null;
   }
@@ -1436,8 +1441,11 @@ export class Level {
    * Точка появления зомби — на отрезке у забора или на задворках. Если известен игрок,
    * из нескольких случайных берём ту, что ближе к ~spawnRadius от него: арена большая,
    * зомби не должны появляться ни вплотную, ни на другом её конце.
+   * С 07.12.2026 «расстояние» — длина пути (pathLen, м; −1 — пути нет, 0 — неизвестна):
+   * по прямой 28 м сквозь корпус оборачивались обходом в 80–90 м, и зомби шёл минуту-две.
+   * Ближе 14 м по прямой по-прежнему не появляются (за тонкой стеной их было бы видно).
    */
-  randomSpawnPoint(near?: THREE.Vector3): THREE.Vector3 {
+  randomSpawnPoint(near?: THREE.Vector3, pathLen?: (p: THREE.Vector3) => number): THREE.Vector3 {
     const total = SPAWN_LINES.reduce((acc, [x0, z0, x1, z1]) => acc + Math.hypot(x1 - x0, z1 - z0), 0);
     const pick = (): THREE.Vector3 => {
       let k = Math.random() * total;
@@ -1456,10 +1464,16 @@ export class Level {
     const want = CONFIG.waves.spawnRadius;
     let best = pick();
     let bestScore = Infinity;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0, tries = pathLen ? 10 : 4; i < tries; i++) {
       const p = i === 0 ? best : pick();
       const d = Math.hypot(p.x - near.x, p.z - near.z);
-      const score = d < 14 ? 1000 - d : Math.abs(d - want);
+      let score: number;
+      if (d < 14) score = 1000 - d;
+      else {
+        const len = pathLen ? pathLen(p) : 0;
+        // путь не короче прямой; оттуда пути нет — только если иначе никак (зомби не дойдёт)
+        score = len < 0 ? 500 + d : Math.abs(Math.max(len, d) - want);
+      }
       if (score < bestScore) {
         bestScore = score;
         best = p;
