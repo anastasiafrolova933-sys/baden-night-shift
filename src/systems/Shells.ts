@@ -109,7 +109,9 @@ export class Shells {
   private readonly listener = new THREE.Vector3();
   private readonly tmp = new THREE.Vector3();
   /** Неподвижные коллайдеры уровня (без створок дверей) по корзинам BIN × BIN м. */
-  private readonly cols: ReadonlyArray<AABB>;
+  private cols: ReadonlyArray<AABB> = [];
+  /** Версия стен уровня, по которой собраны корзины (разбитое стекло — проём). */
+  private ver = -1;
   private readonly bins = new Map<number, number[]>();
   private stamp = new Uint32Array(0);
   private stampId = 0;
@@ -142,7 +144,14 @@ export class Shells {
       scene.add(mesh);
       this.sets.set(kind, { mesh, slots: new Array(CAP).fill(null), dirty: false });
     }
-    this.cols = level.allColliders();
+    this.index();
+  }
+
+  /** Корзины по коллайдерам; заново — когда в стене открылся проём или закрылся. */
+  private index(): void {
+    this.ver = this.level.wallsVersion;
+    this.cols = this.level.allColliders().filter((c) => !c.off);
+    this.bins.clear();
     this.stamp = new Uint32Array(this.cols.length);
     this.cols.forEach((c, i) => {
       for (let bx = Math.floor(c.minX / BIN); bx <= Math.floor(c.maxX / BIN); bx++) {
@@ -158,6 +167,7 @@ export class Shells {
 
   /** Коллайдеры в квадрате ±NEAR м вокруг точки (без повторов). */
   private gather(p: THREE.Vector3): AABB[] {
+    if (this.ver !== this.level.wallsVersion) this.index();
     const out: AABB[] = [];
     const id = ++this.stampId;
     for (let bx = Math.floor((p.x - NEAR) / BIN); bx <= Math.floor((p.x + NEAR) / BIN); bx++) {

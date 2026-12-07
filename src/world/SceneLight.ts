@@ -432,6 +432,7 @@ export function installSceneLight(renderer: THREE.WebGLRenderer): void {
  * Однотонные после склейки — один общий материал с цветом в вершинах: что зелёное, решает
  * шейдер (FRAG_SAMPLE), а не цвет материала. Снег (Surfaces, hit = 'snow': рельеф, сугробы,
  * снежные крыши) — без снега поверх: «снег в швах» залил бы следы в его же текстуре.
+ * userData.noWear у материала — без износа (салон фургона: снег «в углах» лёг бы на сиденья).
  */
 export function markWear(root: THREE.Object3D): number {
   const seen = new Set<THREE.Material>();
@@ -442,7 +443,7 @@ export function markWear(root: THREE.Object3D): number {
     for (const m of list) {
       const a = m as THREE.Material & { isMeshStandardMaterial?: boolean; isMeshLambertMaterial?: boolean; isMeshPhongMaterial?: boolean };
       if (!a.isMeshStandardMaterial && !a.isMeshLambertMaterial && !a.isMeshPhongMaterial) continue;
-      if (seen.has(m)) continue;
+      if (seen.has(m) || m.userData.noWear === true) continue;
       seen.add(m);
       m.userData.slWear = true;
       if (m.userData.hit === 'snow') m.userData.slSnowField = true;

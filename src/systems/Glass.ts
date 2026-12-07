@@ -16,6 +16,12 @@ import { surfaceOf } from '../world/surfaceKind';
 // точку (его не видно, пули и камера проходят насквозь), осколки летят по ходу пули и
 // осыпаются вниз, на полу звенят и лежат ~12 с; в раме остаются острые зубцы. Новая игра —
 // всё стекло на месте (reset).
+//
+// С 07.12.2026 разбитое стёклышко стены — проём (Level.openPane): стену-коллайдер за ним
+// вырезает уровень, поле путей перестраивается на ходу — в разбитый витраж пролезают герой и
+// зомби (подоконник выше шага — только герой, прыжком). Стёкла дверей — нет: дверь и так
+// открывается. Закалённое стекло машины (userData.tempered у меша) рассыпается мелкой крошкой,
+// зубцов в раме не оставляет.
 
 const MAX_SHARDS = 320;
 const MAX_TEETH = 480;
@@ -48,8 +54,12 @@ interface Pane {
   moving: boolean;
   /** Прямоугольный брус (36 или 24 вершины): зубцы по краям рамы к месту. */
   box: boolean;
+  /** Закалённое (стёкла фургона): крошка вместо осколков, рама пустая. */
+  tempered: boolean;
   /** Номер луча, что бил последним (Glass.hit). */
   ray: number;
+  /** Разбито, и за ним открылся проём в стене (Level.openPane) — для проверок. */
+  opened: boolean;
 }
 
 const FREE = 0;
@@ -184,11 +194,13 @@ export class Glass {
     return 2;
   }
 
-  /** Новая игра: всё стекло целое, осколков нет. */
+  /** Новая игра: всё стекло целое, осколков нет, проёмы в стенах закрыты. */
   reset(): void {
+    this.level.closeOpenings();
     for (const p of this.panes) {
       p.hp = p.maxHp;
       p.ray = -1;
+      p.opened = false;
       if (!p.broken) continue;
       p.broken = false;
       const pos = p.mesh.geometry.attributes.position as THREE.BufferAttribute;
@@ -328,7 +340,9 @@ export class Glass {
     // пуля летит с той стороны, куда смотрит dir: осколки — по ходу, часть — назад к стрелку
     const side = dir.dot(N) >= 0 ? 1 : -1;
     const k = this.lowSpec ? 0.5 : 1;
-    const count = Math.round(THREE.MathUtils.clamp(pane.area * 9 * k, this.lowSpec ? 5 : 8, this.lowSpec ? 18 : 36));
+    const count = pane.tempered
+      ? Math.round(THREE.MathUtils.clamp(pane.area * 90 * k, this.lowSpec ? 10 : 18, this.lowSpec ? 16 : 32))
+      : Math.round(THREE.MathUtils.clamp(pane.area * 9 * k, this.lowSpec ? 5 : 8, this.lowSpec ? 18 : 36));
     const big = Math.min(1.4, Math.sqrt(pane.area) / 1.2);
     for (let i = 0; i < count; i++) {
       const si = this.alloc();
@@ -344,7 +358,7 @@ export class Glass {
         .addScaledVector(N, out * rnd(0.3, 0.9))
         .addScaledVector(U, rnd(-0.6, 0.6) * (0.3 + near))
         .addScaledVector(V, rnd(-0.2, 0.7) * near);
-      const size = rnd(0.06, 0.17) * (1 + (1 - near) * 0.7) * big;
+      const size = pane.tempered ? rnd(0.025, 0.05) : rnd(0.06, 0.17) * (1 + (1 - near) * 0.7) * big;
       s.s.set(size * rnd(0.6, 1.3) * (Math.random() < 0.5 ? -1 : 1), size * rnd(0.6, 1.4), 1);
       _m.makeBasis(U, V, _c.crossVectors(U, V));
       s.q.setFromRotationMatrix(_m).multiply(_q.setFromAxisAngle(_Z, rnd(0, Math.PI * 2)));
@@ -356,7 +370,12 @@ export class Glass {
       this.shardMesh.setColorAt(si, pane.tint);
     }
     if (this.shardMesh.instanceColor) this.shardMesh.instanceColor.needsUpdate = true;
-    if (!pane.moving && pane.box) this.addTeeth(pane, C, U, V);
+    if (!pane.moving && pane.box && !pane.tempered) this.addTeeth(pane, C, U, V);
+    // проём в стене: в разбитый витраж пролезают (Level.openPane решит, можно ли)
+    if (!pane.moving) {
+      const vy = Math.abs(V.y);
+      pane.opened = this.level.openPane(C, U, N, pane.hu, C.y - pane.hv * vy, C.y + pane.hv * vy);
+    }
 
     const d = C.distanceTo(this.listener);
     if (d < 45) this.sound.shatter(Math.min(1, pane.area / 4), 1 - d / 45, C.clone());
@@ -516,8 +535,9 @@ function makePane(mesh: THREE.Mesh, start: number, count: number, moving: boolea
   const maxHp = THREE.MathUtils.clamp(12 + 9 * area, 16, 50);
   return {
     mesh, start: s0, count, c, u, v, n: normal, hu, hv, area, maxHp, hp: maxHp,
-    broken: false, saved: null, moving, ray: -1,
+    broken: false, saved: null, moving, ray: -1, opened: false,
     box: count < 0 ? pos.count === 24 : n === 36,
+    tempered: !!mesh.userData.tempered,
     tint: mat.color.clone().lerp(_white, 0.4),
   };
 }

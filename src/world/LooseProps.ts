@@ -143,6 +143,8 @@ export class LooseProps {
   private effects: Effects | null = null;
   private listener: THREE.Vector3 | null = null;
   private walls: ReadonlyArray<AABB> = [];
+  /** Версия стен уровня, по которой собраны walls (разбитое стекло — проём). */
+  private wallsVer = -1;
   private time = 0;
   private awakeN = 0;
 
@@ -231,6 +233,7 @@ export class LooseProps {
     this.effects = effects;
     this.listener = listener;
     this.walls = level.allColliders().filter((c) => !c.off);
+    this.wallsVer = level.wallsVersion;
     let bad = 0;
     for (const b of this.bodies) {
       this.gatherNear(b);
@@ -265,6 +268,12 @@ export class LooseProps {
 
   update(dt: number, pushers: ReadonlyArray<Pusher>): void {
     if (!this.level || dt <= 0) return;
+    // в стене открылся или закрылся проём (разбитое стекло) — стены рядом с предметами заново
+    if (this.wallsVer !== this.level.wallsVersion) {
+      this.wallsVer = this.level.wallsVersion;
+      this.walls = this.level.allColliders().filter((c) => !c.off);
+      for (const b of this.bodies) this.gatherNear(b);
+    }
     dt = Math.min(dt, 1 / 30);
     this.time += dt;
     for (const b of this.bodies) {

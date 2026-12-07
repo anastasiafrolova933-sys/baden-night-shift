@@ -19,6 +19,10 @@ import type { Level } from './Level';
 // баров, столы, скамьи, на которые игрок запрыгивает (прыжок ~1,2 м), а зомби не шагнуть.
 // Игрок на островке — поиск идёт и от узлов главной области вокруг: зомби обступают его и
 // бьют снизу (раньше поле строилось по одному островку, и зомби теряли дорогу).
+//
+// Стены меняются на ходу (с 07.12.2026): разбитое стекло витража — проём (Level.openPane), на
+// новой игре стены снова целые. Клетки вокруг и связные области пересчитываются (refresh),
+// проём прорезается как узкая дверь (Passage).
 const CELL = 0.5;
 const STEP = 0.31;   // ступень 0,28 — проходима, бортик бассейна 0,26 — тоже
 const CLEAR = 1.7;   // высота свободного пространства над полом
@@ -74,16 +78,20 @@ export class FlowField {
   /** Полки и печи саун (noFloor): кто стоит на них, для поиска стоит на полу под ними. */
   private readonly perches: ReadonlyArray<AABBLike>;
   /** Коллайдеры по корзинам BK × BK м (с запасом на радиус зомби). */
-  private readonly buckets: AABBLike[][];
+  private buckets: AABBLike[][];
   private readonly bnx: number;
   private readonly bnz: number;
   /** Связная область узла (−1 — узел занят) и номер главной — самой большой. */
   private readonly comp: Int32Array;
-  private readonly main: number;
+  private main: number;
+  private readonly level: Level;
+  /** Коллайдеры над клеткой (для «стопки» пола) — общий буфер. */
+  private readonly under: AABBLike[] = [];
   /** Узлы главной области вокруг игрока на островке — дополнительные старты поиска. */
   private readonly seedBuf = new Int32Array(128);
 
   constructor(level: Level) {
+    this.level = level;
     const b = level.bounds;
     this.x0 = b.minX;
     this.z0 = b.minZ;
@@ -97,12 +105,34 @@ export class FlowField {
     this.dist = new Int32Array(n * LEVELS);
     this.queue = new Int32Array(n * LEVELS);
 
-    const cols = level.allColliders();
+    const cols = this.fieldColliders();
     this.perches = cols.filter((c) => c.noFloor);
     // корзины 4 × 4 м: клетка проверяет только коллайдеры рядом (арена ~100 м, коллайдеров ~1500)
-    const bnx = (this.bnx = Math.ceil((this.nx * CELL) / BK));
-    const bnz = (this.bnz = Math.ceil((this.nz * CELL) / BK));
-    const buckets: AABBLike[][] = (this.buckets = Array.from({ length: bnx * bnz }, () => []));
+    this.bnx = Math.ceil((this.nx * CELL) / BK);
+    this.bnz = Math.ceil((this.nz * CELL) / BK);
+    this.buckets = this.bucketize(cols);
+    // 1–2) полы ярусов и занятые узлы — на всю арену
+    this.evalCells(0, 0, this.nx - 1, this.nz - 1);
+    // 3) узкие двери (сауны) и проёмы разбитых стёкол: полоса по оси проёма проходима
+    this.passages = level.passages;
+    for (const p of this.passages) this.carve(p);
+    // 4) связные области: главная и островки (стойки, столы, скамьи)
+    this.comp = new Int32Array(n * LEVELS).fill(-1);
+    this.main = this.label();
+  }
+
+  /**
+   * Коллайдеры для поиска: без створок и подвижного (Level.allColliders) и без выключенных —
+   * стена, вырезанная проёмом разбитого стекла (Level.openPane), заменена кусками.
+   */
+  private fieldColliders(): AABBLike[] {
+    return this.level.allColliders().filter((c) => !c.off);
+  }
+
+  private bucketize(cols: ReadonlyArray<AABBLike>): AABBLike[][] {
+    const bnx = this.bnx;
+    const bnz = this.bnz;
+    const buckets: AABBLike[][] = Array.from({ length: bnx * bnz }, () => []);
     for (const c of cols) {
       const bx0 = Math.max(0, Math.floor((c.minX - R - this.x0) / BK));
       const bx1 = Math.min(bnx - 1, Math.floor((c.maxX + R - this.x0) / BK));
@@ -110,38 +140,47 @@ export class FlowField {
       const bz1 = Math.min(bnz - 1, Math.floor((c.maxZ + R - this.z0) / BK));
       for (let bz = bz0; bz <= bz1; bz++) for (let bx = bx0; bx <= bx1; bx++) buckets[bz * bnx + bx].push(c);
     }
-    const near = (x: number, z: number): AABBLike[] =>
-      buckets[Math.min(bnz - 1, Math.floor((z - this.z0) / BK)) * bnx + Math.min(bnx - 1, Math.floor((x - this.x0) / BK))];
-    // «стопка»: от высоты h вверх по коллайдерам, на которые можно заступить
-    const under: AABBLike[] = [];
-    const stack = (h: number): number => {
-      for (let changed = true; changed; ) {
-        changed = false;
-        for (const c of under) {
-          // полки и печь саун — только препятствие: если игрок залез на полок, поиск идёт
-          // от пола под ним (иначе полок — «остров», и зомби снаружи не нашли бы дверь)
-          if (c.noFloor) continue;
-          if (c.minY <= h + STEP && c.maxY > h) {
-            h = c.maxY;
-            changed = true;
-          }
+    return buckets;
+  }
+
+  private near(x: number, z: number): AABBLike[] {
+    return this.buckets[Math.min(this.bnz - 1, Math.floor((z - this.z0) / BK)) * this.bnx + Math.min(this.bnx - 1, Math.floor((x - this.x0) / BK))];
+  }
+
+  /** «Стопка»: от высоты h вверх по коллайдерам клетки (under), на которые можно заступить. */
+  private stack(h: number): number {
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const c of this.under) {
+        // полки и печь саун — только препятствие: если игрок залез на полок, поиск идёт
+        // от пола под ним (иначе полок — «остров», и зомби снаружи не нашли бы дверь)
+        if (c.noFloor) continue;
+        if (c.minY <= h + STEP && c.maxY > h) {
+          h = c.maxY;
+          changed = true;
         }
       }
-      return h;
-    };
+    }
+    return h;
+  }
+
+  /** Полы ярусов и занятость узлов клеток [ix0..ix1] × [iz0..iz1]. */
+  private evalCells(ix0: number, iz0: number, ix1: number, iz1: number): void {
+    const n = this.n;
+    const under = this.under;
     // 1) полы ярусов. Навесы — притолоки дверей, верх башни над проёмом — в ярус 0 не
     //    попадают (их низ выше шага), иначе порог получал «пол» на высоте 9,5 м и путь рвался
-    for (let iz = 0; iz < this.nz; iz++) {
+    for (let iz = iz0; iz <= iz1; iz++) {
       const z = this.z0 + (iz + 0.5) * CELL;
-      for (let ix = 0; ix < this.nx; ix++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
         const x = this.x0 + (ix + 0.5) * CELL;
         under.length = 0;
-        for (const c of near(x, z)) {
+        for (const c of this.near(x, z)) {
           if (x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ) under.push(c);
         }
         const i = iz * this.nx + ix;
-        const base = level.baseHeightAt(x, z);
-        const h0 = stack(base);
+        const base = this.level.baseHeightAt(x, z);
+        const h0 = this.stack(base);
         this.floor[i] = h0;
         // ярус 1 — самая низкая опора, висящая над землёй на высоте головы и выше яруса 0.
         // От земли, а не от яруса 0: над высоким шкафом под галереей (душевая 2,3 м) «пол»
@@ -150,14 +189,14 @@ export class FlowField {
         for (const c of under) {
           if (c.minY >= base + CLEAR - 0.1 && c.maxY > h0 + STEP && c.maxY < top) top = c.maxY;
         }
-        if (top < Infinity) this.floor[n + i] = stack(top);
+        this.floor[n + i] = top < Infinity ? this.stack(top) : NONE;
       }
     }
     // 2) узел занят, если рядом (с запасом на радиус) препятствие относительно его пола
     for (let L = 0; L < LEVELS; L++) {
-      for (let iz = 0; iz < this.nz; iz++) {
+      for (let iz = iz0; iz <= iz1; iz++) {
         const z = this.z0 + (iz + 0.5) * CELL;
-        for (let ix = 0; ix < this.nx; ix++) {
+        for (let ix = ix0; ix <= ix1; ix++) {
           const x = this.x0 + (ix + 0.5) * CELL;
           const k = L * n + iz * this.nx + ix;
           const h = this.floor[k];
@@ -166,7 +205,7 @@ export class FlowField {
             continue;
           }
           let blocked = 0;
-          for (const c of near(x, z)) {
+          for (const c of this.near(x, z)) {
             if (c.maxY <= h + STEP || c.minY >= h + CLEAR) continue;
             if (x > c.minX - R && x < c.maxX + R && z > c.minZ - R && z < c.maxZ + R) {
               blocked = 1;
@@ -177,12 +216,27 @@ export class FlowField {
         }
       }
     }
-    // 3) узкие двери (сауны): полоса по оси проёма проходима
-    this.passages = level.passages;
-    for (const p of this.passages) this.carve(p);
-    // 4) связные области: главная и островки (стойки, столы, скамьи)
-    this.comp = new Int32Array(n * LEVELS).fill(-1);
+  }
+
+  /**
+   * Стены поменялись (с 07.12.2026: проём разбитого стекла открылся — Level.openPane — или
+   * закрылся на новой игре): клетки вокруг — заново, проёмы прорезать, связные области —
+   * заново, маршрут к игроку — на этом же кадре.
+   */
+  private refresh(): void {
+    const dirty = this.level.pathDirty;
+    this.buckets = this.bucketize(this.fieldColliders());
+    for (const r of dirty) {
+      this.evalCells(this.cellX(r.minX), this.cellZ(r.minZ), this.cellX(r.maxX), this.cellZ(r.maxZ));
+      for (const p of this.passages) {
+        if (p.x > r.minX - 3 && p.x < r.maxX + 3 && p.z > r.minZ - 3 && p.z < r.maxZ + 3) this.carve(p);
+      }
+    }
+    dirty.length = 0;
+    this.comp.fill(-1);
     this.main = this.label();
+    this.cooldown = 0;
+    this.lastTarget.set(1e9, 0, 1e9);
   }
 
   /**
@@ -321,6 +375,7 @@ export class FlowField {
 
   /** Пересчёт поля (внутри троттлинг по времени и сдвигу цели). */
   update(dt: number, target: THREE.Vector3): void {
+    if (this.level.pathDirty.length) this.refresh();
     this.cooldown -= dt;
     const moved = this.lastTarget.distanceToSquared(target) > 1;
     if (this.cooldown > 0 && !moved) return;

@@ -11,19 +11,29 @@ const MAX_HITS = 12;
  * Стены между слушателем и источником звука — для «глухо за стеной» (Sound.place).
  * Отрезок в 3D против высоких коллайдеров уровня (стены, перегородки, стекло фасадов) плюс
  * закрытые двери. Коллайдеры неподвижны (створки и шезлонги в allColliders не входят) —
- * корзины строятся один раз; запрос — обход клеток вдоль отрезка, десятки проверок коробок.
+ * корзины строятся один раз и заново, когда в стене открылся проём или закрылся (разбитое
+ * стекло, Level.wallsVersion); запрос — обход клеток вдоль отрезка, десятки проверок коробок.
  */
 export class Occlusion {
-  private readonly boxes: AABB[] = [];
+  private boxes: AABB[] = [];
   private readonly cells = new Map<number, number[]>();
-  private readonly seen: Uint32Array;
+  private seen = new Uint32Array(0);
+  /** Версия стен уровня, по которой собраны корзины. */
+  private ver = -1;
   private stamp = 0;
   /** Участки отрезка внутри коробок (доли t) — для склейки полосок одной стены. */
   private readonly hitLo = new Float64Array(MAX_HITS);
   private readonly hitHi = new Float64Array(MAX_HITS);
 
   constructor(private readonly level: Level) {
-    for (const c of level.allColliders()) {
+    this.build();
+  }
+
+  private build(): void {
+    this.ver = this.level.wallsVersion;
+    this.boxes = [];
+    this.cells.clear();
+    for (const c of this.level.allColliders()) {
       if (c.off || c.maxY - c.minY < MIN_H) continue;
       if (c.maxX - c.minX < MIN_W && c.maxZ - c.minZ < MIN_W) continue;
       const i = this.boxes.push(c) - 1;
@@ -41,6 +51,7 @@ export class Occlusion {
 
   /** Сколько стен на отрезке a → b (считаем до max): 0 — слышно напрямую. */
   walls(ax: number, ay: number, az: number, bx: number, by: number, bz: number, max = 2): number {
+    if (this.ver !== this.level.wallsVersion) this.build();
     const dx = bx - ax;
     const dy = by - ay;
     const dz = bz - az;

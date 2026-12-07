@@ -71,7 +71,20 @@ export interface AABB {
    * (зомби — нет, шаг 0,3 м); если игрок залез на полок, зомби идут к полку по полу.
    */
   noFloor?: boolean;
+  /** Кусок стены у проёма разбитого стекла (openPane): на новой игре убирается. */
+  piece?: boolean;
 }
+
+/** Прямоугольник на плане (x, z). */
+export interface PlanRect { minX: number; minZ: number; maxX: number; maxZ: number; }
+
+/** Проём разбитого стекла: какие коллайдеры выключены, какие куски добавлены, где менялось. */
+interface Opening { cut: AABB[]; pieces: AABB[]; passage: Passage | null; rect: PlanRect; }
+
+/** Стена у стекла — не толще (лесенка косого витража выступает от стекла до 0,43 м). */
+const WALL_T = 0.45;
+/** Подоконник проёма выше — не залезть и прыжком (прыжок героя ~1,2 м). */
+const OPEN_MAX_SILL = 1.1;
 
 /** Зона воды для замедления: прямоугольник (центр, размеры) с поворотом rot, как у PoolSpec. */
 interface Rect { x: number; z: number; w: number; d: number; rot?: number; }
@@ -181,8 +194,17 @@ export class Level {
   /** Двери входов: открыты по умолчанию, E — закрыть/открыть (Doors.ts). */
   doors!: DoorSystem;
   private doorSpecs: DoorSpec[] = [];
-  /** Узкие двери (сауны): поиск пути их «прорезает», в проёме радиус меньше. */
+  /** Узкие двери (сауны) и проёмы разбитых стёкол: поиск пути их «прорезает», в проёме радиус меньше. */
   readonly passages: Passage[] = [];
+  /** Проёмы разбитых стёкол (openPane) — до новой игры. */
+  private readonly openings: Opening[] = [];
+  /** Где стены поменялись (проём открылся или закрылся): поле путей пересчитает эти клетки. */
+  readonly pathDirty: PlanRect[] = [];
+  /**
+   * Растёт, когда стены поменялись (проём открылся или закрылся): копии списка стен — гильзы
+   * (Shells), предметы (LooseProps), «глухо за стеной» (Occlusion) — пересобираются.
+   */
+  wallsVersion = 0;
   /**
    * Тёплый свет интерьера — одна лампа на все комнаты: по умолчанию в зале входной группы,
    * а когда игрок в сауне или у её двери — переезжает туда. С 07.12.2026 это лампа в
@@ -934,6 +956,10 @@ export class Level {
   /**
    * Белый служебный фургон у витража западного торца (как на фото с дороги): кузов,
    * кабина с тёмными стёклами, колёса, фары, снег на крыше. Местные координаты: x — вдоль.
+   * С 07.12.2026 стёкла бьются (Glass.ts): по три окна с боков, лобовое и заднее — каждое
+   * своим брусом (userData.panes). Кузов над поясом — рамка (пояс, крыша, стойки, торцы), внутри салон:
+   * пол, потолок, спинки кресел — в разбитое боковое окно видно глубину; за лобовым и задним — тёмная панель.
+   * Стекло закалённое (userData.tempered): рассыпается крошкой, зубцов в раме не остаётся.
    */
   private buildCar(cx: number, cz: number, ang: number): void {
     const y = terrainHeight(cx, cz);
@@ -941,6 +967,7 @@ export class Level {
     const W = 1.75;
     const paint: THREE.BufferGeometry[] = [];
     const glass: THREE.BufferGeometry[] = [];
+    const cabin: THREE.BufferGeometry[] = [];
     const dark: THREE.BufferGeometry[] = [];
     const lamps: THREE.BufferGeometry[] = [];
     const red: THREE.BufferGeometry[] = [];
@@ -948,13 +975,42 @@ export class Level {
     const box = (list: THREE.BufferGeometry[], w: number, h: number, d: number, x: number, yy: number, z: number) =>
       list.push(new THREE.BoxGeometry(w, h, d).translate(x, yy, z));
     box(paint, L, 0.6, W, 0, 0.66, 0);                       // нижний кузов
-    box(paint, L - 1.0, 0.62, W - 0.08, -0.45, 1.27, 0);     // кабина и фургон (капот спереди)
-    box(glass, L - 1.12, 0.42, W - 0.06, -0.45, 1.27, 0);    // боковые стёкла поясом
-    const ws = new THREE.BoxGeometry(0.06, 0.5, W - 0.16);    // лобовое — с наклоном
-    ws.rotateZ(-0.55);
-    ws.translate(L / 2 - 0.88, 1.24, 0);
-    glass.push(ws);
-    box(glass, 0.04, 0.4, W - 0.3, -L / 2 + 0.03, 1.3, 0);   // заднее стекло
+    // кабина и фургон (капот спереди) x −2,175…1,275, бок — z ±0,835: пояс под окнами, крыша, стойки,
+    // торцы; полость между ними — салон
+    const X0 = -2.175;
+    const X1 = 1.275;
+    const ZB = 0.835;
+    box(paint, X1 - X0, 0.1, 2 * ZB, (X0 + X1) / 2, 1.01, 0);   // пояс 0,96…1,06
+    box(paint, X1 - X0, 0.1, 2 * ZB, (X0 + X1) / 2, 1.53, 0);   // крыша 1,48…1,58
+    for (const [a, b] of [[X0, -2.1], [-0.85, -0.75], [0.25, 0.35], [1.2, X1]]) {
+      for (const s of [-1, 1]) box(paint, b - a, 0.42, 0.06, (a + b) / 2, 1.27, s * (ZB - 0.03));
+    }
+    box(paint, 0.04, 0.42, 2 * ZB, X0 + 0.02, 1.27, 0);          // задний торец
+    box(paint, 0.04, 0.42, 2 * ZB, X1 - 0.02, 1.27, 0);          // передний — за лобовым
+    // салон: пол, потолок, кресла (спинки с подголовниками) и диван второго ряда
+    const seats: THREE.BufferGeometry[] = [];
+    box(cabin, X1 - X0 - 0.1, 0.01, 2 * ZB - 0.1, (X0 + X1) / 2, 1.066, 0);
+    box(cabin, X1 - X0 - 0.1, 0.01, 2 * ZB - 0.1, (X0 + X1) / 2, 1.474, 0);
+    for (const sz of [-0.4, 0.4]) {
+      box(seats, 0.12, 0.3, 0.5, 0.62, 1.21, sz);
+      box(seats, 0.1, 0.1, 0.26, 0.6, 1.41, sz);
+    }
+    box(seats, 0.12, 0.28, 1.5, -0.35, 1.2, 0);
+    for (const sz of [-0.5, 0, 0.5]) box(seats, 0.1, 0.09, 0.24, -0.37, 1.39, sz);
+    // боковые окна: заднее, среднее, дверь кабины; между ними — стойки
+    for (const [x0, x1] of [[-2.1, -0.85], [-0.75, 0.25], [0.35, 1.2]]) {
+      for (const s of [-1, 1]) box(glass, x1 - x0, 0.42, 0.016, (x0 + x1) / 2, 1.27, s * 0.85);
+    }
+    // лобовое — с наклоном; салон — сразу за ним
+    const tilt = (g: THREE.BufferGeometry, inset: number) => {
+      g.rotateZ(-0.55);
+      g.translate(L / 2 - 0.88 - Math.cos(0.55) * inset, 1.24 + Math.sin(0.55) * inset, 0);
+      return g;
+    };
+    glass.push(tilt(new THREE.BoxGeometry(0.03, 0.5, W - 0.16), 0));
+    cabin.push(tilt(new THREE.BoxGeometry(0.004, 0.48, W - 0.2), 0.022));
+    box(glass, 0.03, 0.4, W - 0.3, -L / 2 + 0.025, 1.3, 0);   // заднее стекло; торец кузова — x −2,175
+    box(cabin, 0.002, 0.38, W - 0.34, -L / 2 + 0.046, 1.3, 0);
     box(dark, 0.14, 0.24, W + 0.02, L / 2 - 0.02, 0.48, 0);  // бамперы
     box(dark, 0.14, 0.24, W + 0.02, -L / 2 + 0.02, 0.48, 0);
     for (const sx of [1.38, -1.32]) {
@@ -971,7 +1027,7 @@ export class Level {
     }
     box(snowG, L - 1.1, 0.1, W - 0.2, -0.5, 1.63, 0);
     box(snowG, 0.85, 0.05, W - 0.15, L / 2 - 0.45, 0.98, 0);  // на капоте
-    const place = (list: THREE.BufferGeometry[], mat: THREE.Material, shadow: boolean): void => {
+    const place = (list: THREE.BufferGeometry[], mat: THREE.Material, shadow: boolean, hit = shadow): THREE.Mesh => {
       const g = mergeGeometries(list)!;
       g.rotateY(-ang);
       g.translate(cx, y, cz);
@@ -979,10 +1035,26 @@ export class Level {
       m.castShadow = shadow;
       m.receiveShadow = true;
       this.group.add(m);
-      if (shadow) this.raycastTargets.push(m);
+      if (hit) this.raycastTargets.push(m);
+      return m;
     };
     place(paint, new THREE.MeshStandardMaterial({ color: 0xe9e9e4, roughness: 0.32, metalness: 0.25 }), true);
-    place(glass, this.surf.shine(new THREE.MeshStandardMaterial({ color: 0x1b222b, roughness: 0.08, metalness: 0.6 })), false);
+    // стёкла — без индекса, по 36 вершин на окно: каждое бьётся отдельно (Glass.ts)
+    const glassMat = this.surf.shine(new THREE.MeshStandardMaterial({ color: 0x1b222b, roughness: 0.08, metalness: 0.6 }));
+    glassMat.userData.hit = 'glass';
+    const windows = place(glass.map((g) => g.toNonIndexed()), glassMat, false, true);
+    windows.userData.panes = glass.flatMap((_, i) => [i * 36, 36]);
+    windows.userData.tempered = true;
+    // салон — без износа (SceneLight.markWear): снег и грязь «в углах» внутри машины ни к чему; и почти
+    // без отражений неба — карта окружения крышей не заслоняется, пол под скользящим взглядом светлел бы.
+    // Не в склейку статики (noMerge): там общий крашеный материал — с износом и полными отражениями
+    const inside = (list: THREE.BufferGeometry[], color: number, roughness: number) => {
+      const m = new THREE.MeshStandardMaterial({ color, roughness, envMapIntensity: 0.3 });
+      m.userData.noWear = true;
+      place(list, m, false, true).userData.noMerge = true;
+    };
+    inside(cabin, 0x0d0f12, 0.85);
+    inside(seats, 0x3a3d42, 0.8);
     place(dark, new THREE.MeshStandardMaterial({ color: 0x1c1d20, roughness: 0.7 }), true);
     place(lamps, new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff2d6, emissiveIntensity: 1.2 }), false);
     place(red, new THREE.MeshStandardMaterial({ color: 0x8a1010, emissive: 0x6a0808, emissiveIntensity: 1.0 }), false);
@@ -1185,6 +1257,106 @@ export class Level {
   /** Створки всех дверей (петля, ширина, куда открываются) — слякоть у входов (SceneLight.ts). */
   get doorList(): ReadonlyArray<DoorSpec> {
     return this.doorSpecs;
+  }
+
+  /**
+   * Разбитое стекло (Glass.ts) — проём в стене: коллайдер напротив стёклышка вырезан, ниже
+   * остаётся подоконник, выше — перемычка, по бокам — стена. Подоконник в пределах шага —
+   * проход для всех: поле путей прорезает проём, радиус в нём меньше (Passage), зомби
+   * подруливают на ось; выше — только герою, прыжком. c — центр стёклышка, u — вдоль него по
+   * горизонтали, n — нормаль, hu — полуширина, bottom / top — низ и верх стекла.
+   * false — проёма нет: ниже роста героя, высоко, узко или за стеклом нет стены.
+   */
+  openPane(c: THREE.Vector3, u: THREE.Vector3, n: THREE.Vector3, hu: number, bottom: number, top: number): boolean {
+    const ul = Math.hypot(u.x, u.z);
+    const nl = Math.hypot(n.x, n.z);
+    if (ul < 0.9 || nl < 0.9 || hu < 0.45) return false;
+    const ux = u.x / ul;
+    const uz = u.z / ul;
+    const nx = n.x / nl;
+    const nz = n.z / nl;
+    const floor = Math.max(
+      this.groundHeightAt(c.x + nx * 0.7, c.z + nz * 0.7, bottom + 0.05),
+      this.groundHeightAt(c.x - nx * 0.7, c.z - nz * 0.7, bottom + 0.05),
+    );
+    const sill = Math.max(0, bottom - floor);
+    if (sill > OPEN_MAX_SILL || top - (floor + sill) < CONFIG.player.height) return false;
+    const half = hu - 0.05; // импосты по краям стёклышка
+    const cut: AABB[] = [];
+    const pieces: AABB[] = [];
+    const piece = (minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number): void => {
+      if (maxX - minX > 0.01 && maxY - minY > 0.01 && maxZ - minZ > 0.01) pieces.push({ minX, maxX, minY, maxY, minZ, maxZ, piece: true });
+    };
+    for (const col of this.colliders) {
+      if (col.off || col.door || col.movable || col.noFloor) continue;
+      // стена — на всю высоту проёма (мебель у стекла не режем)
+      if (col.minY > floor + sill + 0.2 || col.maxY < top - 0.2) continue;
+      const ex = (col.maxX - col.minX) / 2;
+      const ez = (col.maxZ - col.minZ) / 2;
+      const dx = (col.minX + col.maxX) / 2 - c.x;
+      const dz = (col.minZ + col.maxZ) / 2 - c.z;
+      const a = dx * ux + dz * uz; // центр бокса вдоль стекла
+      const ra = ex * Math.abs(ux) + ez * Math.abs(uz);
+      const rd = ex * Math.abs(nx) + ez * Math.abs(nz);
+      if (rd > WALL_T) continue; // поперечная стена, стойка — не та стена
+      if (Math.abs(a) > half + ra || Math.abs(dx * nx + dz * nz) > WALL_T + rd) continue;
+      if (Math.abs(ux) > 0.97 && ex > half) {
+        // длинный брус вдоль x: по бокам — стена, в проёме — подоконник и перемычка
+        const o0 = Math.max(col.minX, c.x - half);
+        const o1 = Math.min(col.maxX, c.x + half);
+        piece(col.minX, o0, col.minY, col.maxY, col.minZ, col.maxZ);
+        piece(o1, col.maxX, col.minY, col.maxY, col.minZ, col.maxZ);
+        piece(o0, o1, col.minY, bottom, col.minZ, col.maxZ);
+        piece(o0, o1, top, col.maxY, col.minZ, col.maxZ);
+      } else if (Math.abs(uz) > 0.97 && ez > half) {
+        const o0 = Math.max(col.minZ, c.z - half);
+        const o1 = Math.min(col.maxZ, c.z + half);
+        piece(col.minX, col.maxX, col.minY, col.maxY, col.minZ, o0);
+        piece(col.minX, col.maxX, col.minY, col.maxY, o1, col.maxZ);
+        piece(col.minX, col.maxX, col.minY, bottom, o0, o1);
+        piece(col.minX, col.maxX, top, col.maxY, o0, o1);
+      } else if (ra < 0.6 && Math.abs(a) <= half - 0.12) {
+        // «ступенька» лесенки косой стены внутри проёма: остаются подоконник и перемычка
+        piece(col.minX, col.maxX, col.minY, bottom, col.minZ, col.maxZ);
+        piece(col.minX, col.maxX, top, col.maxY, col.minZ, col.maxZ);
+      } else {
+        continue; // косяк — стена у края стёклышка
+      }
+      col.off = true;
+      cut.push(col);
+    }
+    if (!cut.length) return false;
+    const passage: Passage | null = sill <= STEP_UP
+      ? { x: c.x, z: c.z, ux, uz, half: Math.max(0.3, half - 0.3), depth: WALL_T + 0.6, y: floor }
+      : null;
+    const rx = Math.abs(ux) * (hu + 1.5) + Math.abs(nx) * (WALL_T + 1.5);
+    const rz = Math.abs(uz) * (hu + 1.5) + Math.abs(nz) * (WALL_T + 1.5);
+    const rect = { minX: c.x - rx, maxX: c.x + rx, minZ: c.z - rz, maxZ: c.z + rz };
+    this.colliders.push(...pieces);
+    if (passage) this.passages.push(passage);
+    this.openings.push({ cut, pieces, passage, rect });
+    this.pathDirty.push(rect);
+    this.wallsVersion++;
+    return true;
+  }
+
+  /** Новая игра: стены снова целые (Glass.reset), поле путей пересчитает их клетки. */
+  closeOpenings(): void {
+    if (!this.openings.length) return;
+    for (const o of this.openings) {
+      for (const col of o.cut) col.off = false;
+      if (o.passage) {
+        const i = this.passages.indexOf(o.passage);
+        if (i >= 0) this.passages.splice(i, 1);
+      }
+      this.pathDirty.push(o.rect);
+    }
+    // куски — вон; массив общий с дверями (Doors.ts держит ссылку) — правим на месте
+    let w = 0;
+    for (const col of this.colliders) if (!col.piece) this.colliders[w++] = col;
+    this.colliders.length = w;
+    this.openings.length = 0;
+    this.wallsVersion++;
   }
 
   /** Горизонтальное выталкивание капсулы из препятствий + границы арены. */
