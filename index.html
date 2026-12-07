@@ -139,6 +139,13 @@
       position: absolute; top: 18px; left: 0; right: 0; display: flex; justify-content: center; gap: 46px;
       font-size: 15px; letter-spacing: .14em; text-shadow: 0 1px 6px #000;
     }
+    /* часы смены 22:00 → 06:00 и полоска до рассвета (с 07.12.2026) */
+    #clock { display: flex; flex-direction: column; align-items: center; gap: 5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    #clock i { display: block; width: 96px; height: 3px; border-radius: 2px; background: rgba(255,255,255,.16); overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
+    #clock b { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #4e64aa, #8fa4e2 70%, #ffd589); }
+    #clock.dawn { color: #ffd589; }
+    body.touch #topbar { gap: 26px; font-size: 13px; }
+    body.touch #clock i { width: 70px; }
 
     #bottombar {
       position: absolute; bottom: 22px; left: 26px; right: 26px;
@@ -244,6 +251,19 @@
     #overlay > * { position: relative; z-index: 1; }
     #overlay h1 { font-size: 50px; letter-spacing: .26em; font-weight: 800; text-shadow: 0 0 30px rgba(120, 180, 255, .35); }
     #overlay-sub { color: #9fb2c8; letter-spacing: .1em; }
+    /* итог смены: волны, убитые, счёт, рекорд */
+    #overlay-stats { color: #dfe6ee; font-size: 15px; letter-spacing: .08em; line-height: 1.85; }
+    #overlay-stats b { color: #ffd589; font-weight: 700; }
+    #overlay-stats .rec { color: #ffd589; letter-spacing: .2em; font-weight: 700; }
+    #overlay-stats.hidden { display: none; }
+    #overlay.start #overlay-stats { font-size: 13.5px; color: #b7c4d3; }
+    /* смена окончена: рассвет за полупрозрачной зарёй */
+    #overlay.victory {
+      background: linear-gradient(180deg, rgba(10, 16, 36, .62) 0%, rgba(34, 30, 52, .58) 55%, rgba(112, 66, 52, .55) 100%);
+      backdrop-filter: blur(2px);
+    }
+    #overlay.victory h1 { color: #ffe6c2; text-shadow: 0 0 34px rgba(255, 168, 110, .6); }
+    #overlay.victory #overlay-sub { color: #f3cfa8; }
     #overlay-controls { margin-top: 10px; color: #7b8ca0; font-size: 13.5px; line-height: 1.9; letter-spacing: .06em; }
     #overlay-hint { margin-top: 26px; font-size: 15px; color: #ffd589; letter-spacing: .18em; animation: pulse 1.6s infinite; }
     @keyframes pulse { 50% { opacity: .4; } }
@@ -305,6 +325,7 @@
     <div id="door-hint" class="hidden"><kbd>E</kbd><span id="door-hint-text">закрыть дверь</span></div>
     <div id="topbar">
       <div id="wave">ВОЛНА —</div>
+      <div id="clock" title="Смена 22:00 → 06:00: продержитесь до рассвета"><span id="clock-time">22:00</span><i><b id="clock-bar"></b></i></div>
       <div id="score">СЧЁТ 0</div>
     </div>
     <div id="bottombar">
@@ -341,6 +362,7 @@
     <div id="overlay">
       <h1 id="overlay-title">НОЧНАЯ СМЕНА</h1>
       <p id="overlay-sub">Термы «Баден-Баден» · Уктус — прототип</p>
+      <p id="overlay-stats" class="hidden"></p>
       <div id="overlay-controls">
         WASD — движение · SHIFT — бег · ПРОБЕЛ — прыжок<br />
         ЛКМ — огонь · ПКМ — прицел · R — перезарядка · E — дверь<br />

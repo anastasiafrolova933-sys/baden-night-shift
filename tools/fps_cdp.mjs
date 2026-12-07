@@ -11,6 +11,8 @@
 // CPU (замедление процессора «как на телефоне», по умолчанию 1 — без замедления),
 // BROWSER (путь к msedge.exe). Обе сборки должны отдавать window.__game (?debug=1);
 // режим телефона — добавить к адресу &touch=1.
+// NIGHT (с 07.12.2026) — час смены, на котором стоят часы в замере (4 — 02:00, глубокая ночь:
+// звёзды и луна в небе считаются только ночью); у сборок без смены (до 07.12.2026) ничего не меняет.
 // В замере ещё tick и render — средние мс на кадр: весь кадр игры и из него renderer.render.
 import os from 'node:os';
 import path from 'node:path';
@@ -28,6 +30,7 @@ const ROUNDS = +(process.env.ROUNDS ?? 3);
 const W = +(process.env.W ?? 1280);
 const H = +(process.env.H ?? 720);
 const CPU = +(process.env.CPU ?? 1);
+const NIGHT = process.env.NIGHT === undefined ? -1 : +process.env.NIGHT;
 const PORT = 9348;
 const BROWSER = process.env.BROWSER ?? 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -71,7 +74,7 @@ function connect(wsUrl) {
 }
 
 // Выполняется на странице. Возвращает замеры по видам.
-const bench = async () => {
+const bench = async (night) => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // с 06.12.2026 игра создаётся после запуска фонового потока загрузки (main.ts) — подождать
   for (let i = 0; i < 80 && !window.__game; i++) await sleep(250);
@@ -89,6 +92,11 @@ const bench = async () => {
   g.startGame();
   g.player.health.max = g.player.health.current = 1e9;
   g.manager.intermission = 1e9; // волны не начинаются: зомби только наши
+  if (night >= 0 && g.shift && g.night) {
+    g.shift.update = () => false; // часы стоят
+    g.shift.set(night);
+    g.night.apply(night, true);
+  }
   // одинаковые зомби в обеих сборках: случайность на время спавна — с зерном
   const rnd = Math.random;
   let s = 20261206;
@@ -202,7 +210,7 @@ for (const [i, b] of order.entries()) {
     const v = String(r.result?.result?.value ?? '');
     if (v.startsWith(b.url.split('?')[0]) && v.endsWith('|complete')) break;
   }
-  const r = await c.send('Runtime.evaluate', { expression: `(${bench.toString()})()`, awaitPromise: true, returnByValue: true });
+  const r = await c.send('Runtime.evaluate', { expression: `(${bench.toString()})(${NIGHT})`, awaitPromise: true, returnByValue: true });
   const val = r.result?.exceptionDetails ? { error: r.result.exceptionDetails.exception?.description } : r.result?.result?.value;
   results.push({ round: i + 1, build: b.name, ...val, errors: [...c.errors] });
   console.log(`#${i + 1} ${b.name}:`, JSON.stringify(val), c.errors.length ? `\n  ошибки: ${c.errors.slice(0, 5).join(' | ')}` : '');

@@ -382,6 +382,19 @@ export class Zombie {
     this.health.damage(dmg);
   }
 
+  /**
+   * Рассвет (с 07.12.2026, конец смены): валится с ног без попадания — навзничь от зари
+   * (away — куда падать, по горизонтали).
+   */
+  collapse(away: THREE.Vector3): void {
+    if (this.isDead) return;
+    this.lastHitDir.set(away.x, 0, away.z);
+    if (this.lastHitDir.lengthSq() < 1e-6) this.lastHitDir.set(0, 0, 1);
+    this.lastHitDir.normalize();
+    this.lastKnock = 0;
+    this.health.damage(this.health.current);
+  }
+
   /** Наклон корпуса и откинутая голова — поверх кадра анимации; затухают. */
   private applyPoseOffsets(dt: number): void {
     this.flinch *= Math.exp(-6 * dt);

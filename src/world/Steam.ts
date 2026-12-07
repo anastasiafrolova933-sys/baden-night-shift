@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WIND, WIND_GLSL } from './Wind';
+import { SKY_LIGHT } from './SkyLight';
 
 // Пар над термальной водой: декабрьский вечер, вода тёплая — над зеркалом стелется
 // дымка и поднимается клочьями. Частицы считает видеокарта (вершинный шейдер по
@@ -72,6 +73,7 @@ const fragmentShader = /* glsl */ `
   uniform vec3 glowTint;
   uniform float opacity;
   uniform float waterY;
+  uniform float uSkyLight;
   varying vec2 vUv;
   varying float vAlpha;
   varying float vWorldY;
@@ -82,8 +84,8 @@ const fragmentShader = /* glsl */ `
     float nearWater = smoothstep(waterY + 0.05, waterY + 0.75, vWorldY);
     float a = shape * vAlpha * opacity * nearWater;
     if (a < 0.002) discard;
-    // низ клубов подсвечен бирюзой из воды
-    vec3 col = mix(glowTint, steamColor, smoothstep(waterY + 0.2, waterY + 1.6, vWorldY));
+    // низ клубов подсвечен бирюзой из воды (фонари в чаше горят и ночью), верх — светом неба
+    vec3 col = mix(glowTint * (0.45 + 0.55 * uSkyLight), steamColor * uSkyLight, smoothstep(waterY + 0.2, waterY + 1.6, vWorldY));
     gl_FragColor = vec4(col, a);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -144,6 +146,7 @@ export class Steam {
           },
         ]),
         ...WIND.uniforms, // общий ветер (по ссылке — обновляет updateWind)
+        ...SKY_LIGHT.uniforms, // свет неба ночью (Night.ts, по ссылке)
       },
       vertexShader,
       fragmentShader,

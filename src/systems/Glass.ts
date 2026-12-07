@@ -133,14 +133,9 @@ export class Glass {
       depthWrite: false,
       envMapIntensity: 1.6,
     });
-    // отражения неба — как у самого стекла (карта окружения уже есть: Level.applyEnvironment)
-    for (const p of this.panes) {
-      const env = (p.mesh.material as THREE.MeshStandardMaterial).envMap;
-      if (env) {
-        mat.envMap = env;
-        break;
-      }
-    }
+    // отражения неба — как у самого стекла: карта окружения от Surfaces, и с 07.12.2026 ночью
+    // тускнеют вместе со стеклом (Surfaces.setNight)
+    level.atmosphere.surf.shine(mat);
     const geo = shardGeometry();
     const mk = (cap: number) => {
       const m = new THREE.InstancedMesh(geo, mat, cap);

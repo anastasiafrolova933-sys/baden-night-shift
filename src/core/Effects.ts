@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { MAIN_ONLY_LAYER } from '../world/layers';
+import { SKY_LIGHT } from '../world/SkyLight';
+
+/** Свет неба сейчас (ночью меньше): брызги, кровь, пыль и следы не светятся в темноте (Night.ts). */
+const skyLight = (): number => SKY_LIGHT.uniforms.uSkyLight.value;
 
 // Короткоживущие визуальные эффекты: трассеры, попадания, кровь, частицы, следы от пуль.
 //
@@ -140,6 +144,7 @@ export class Effects {
     const { count = 8, speed = 3, size = 0.055, up = 1.6, dir, ttl = 0.6, grav = 9.8, drag = 0, shape = [1, 1, 1], glow = false } = opts;
     const floor = Math.min(at.y, this.groundAt(at.x, at.z, at.y)) + 0.02;
     const mat = Effects.partMat(color, glow);
+    if (!glow) mat.color.setHex(color).multiplyScalar(skyLight());
     for (let i = 0; i < count; i++) {
       const mesh = new THREE.Mesh(Effects.unitBox, mat);
       const k = size * (0.6 + Math.random() * 0.8);
@@ -198,6 +203,7 @@ export class Effects {
   /** Вспышка или облачко (grow > 0): мягкий спрайт лицом к камере, гаснет прозрачностью. */
   private puff(at: THREE.Vector3, color: number, size: number, ttl: number, opacity: number, grow = 0, glow = false): void {
     const mat = new THREE.SpriteMaterial({ map: Effects.soft(), color, transparent: true, opacity, depthWrite: false, toneMapped: !glow });
+    if (!glow) mat.color.multiplyScalar(skyLight());
     const spr = new THREE.Sprite(mat);
     spr.position.copy(at);
     const k = size * 2.4; // радиус сферы → размер спрайта с мягким краем
@@ -377,8 +383,10 @@ export class Effects {
       p.mesh.scale.copy(p.scale).multiplyScalar(k);
     }
 
-    // следы: последние DECAL_FADE секунд — сжимаются, потом исчезают
+    // следы: последние DECAL_FADE секунд — сжимаются, потом исчезают; ночью темнее со всем вокруг
+    const light = skyLight();
     for (const set of this.decals.values()) {
+      set.mat.color.setScalar(light);
       let dirty = false;
       for (let i = 0; i < set.born.length; i++) {
         const b = set.born[i];

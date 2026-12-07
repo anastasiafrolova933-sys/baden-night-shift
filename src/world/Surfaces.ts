@@ -99,6 +99,22 @@ export class Surfaces {
     }
   }
 
+  /**
+   * Ночь (Night.ts, с 07.12.2026): стекло с освещённым интерьером светит ярче (glow), отражения
+   * вечернего неба в стали и стекле тускнеют (env) — карту отражений на ходу не пересчитываем.
+   */
+  setNight(glow: number, env: number): void {
+    for (const m of this.shiny) {
+      const u = m.userData;
+      if (u.envBase === undefined) {
+        u.envBase = m.envMapIntensity;
+        u.glowBase = m.emissiveIntensity;
+      }
+      m.envMapIntensity = u.envBase * env;
+      if (m.emissiveMap) m.emissiveIntensity = u.glowBase * glow;
+    }
+  }
+
   /** Свой вариант блестящего материала (клон): тоже получит карту окружения. */
   shine(m: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
     this.addShiny(m);

@@ -595,4 +595,27 @@ export class Sound {
     if (!this.ready) return;
     this.osc('sawtooth', 200, 55, 0.9, 0.35);
   }
+
+  /** Часы смены пробили полный час (с 07.12.2026): далёкий колокол, strokes ударов (не больше трёх). */
+  chime(strokes = 1): void {
+    if (!this.ready) return;
+    for (let i = 0; i < Math.min(3, strokes); i++) {
+      const d = i * 0.9;
+      // колокол: основной тон и негармоничные обертоны, долгий спад
+      this.osc('sine', 392, 390, 2.4, 0.11, d);
+      this.osc('sine', 392 * 2.76, 392 * 2.74, 1.2, 0.035, d);
+      this.osc('sine', 392 * 5.4, 392 * 5.38, 0.5, 0.018, d);
+      this.osc('triangle', 196, 195, 1.6, 0.05, d);
+    }
+  }
+
+  /** Рассвет — смена окончена: светлый восходящий аккорд. */
+  dawn(): void {
+    if (!this.ready) return;
+    const notes = [261.6, 329.6, 392, 523.3, 659.3];
+    notes.forEach((f, i) => {
+      this.osc('sine', f, f, 2.6 - i * 0.25, 0.12, i * 0.18);
+      this.osc('triangle', f * 2, f * 2, 1.2, 0.025, i * 0.18);
+    });
+  }
 }

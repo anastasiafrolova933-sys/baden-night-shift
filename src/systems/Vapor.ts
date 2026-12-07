@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { puffAtlas } from '../world/Steam';
 import { WIND, WIND_GLSL } from '../world/Wind';
+import { SKY_LIGHT } from '../world/SkyLight';
 import { MAIN_ONLY_LAYER } from '../world/layers';
 
 // Пар изо рта и от тела (с 05.12.2026). Декабрьский вечер: на морозе у героя и у зомби
@@ -66,6 +67,7 @@ const vertexShader = /* glsl */ `
 const fragmentShader = /* glsl */ `
   uniform sampler2D tPuff;
   uniform vec3 uColor;
+  uniform float uSkyLight;
   varying vec2 vUv;
   varying float vAlpha;
   #include <common>
@@ -73,7 +75,8 @@ const fragmentShader = /* glsl */ `
   void main() {
     float a = texture2D(tPuff, vUv).a * vAlpha;
     if (a < 0.003) discard;
-    gl_FragColor = vec4(uColor, a);
+    // ночью пар не светится: свет неба (Night.ts)
+    gl_FragColor = vec4(uColor * uSkyLight, a);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
     #include <fog_fragment>
@@ -128,6 +131,7 @@ export class Vapor {
         ]),
         // общие с деревьями и паром бассейнов — обновляет updateWind (по ссылке)
         ...WIND.uniforms,
+        ...SKY_LIGHT.uniforms, // свет неба ночью (Night.ts, по ссылке)
       },
       vertexShader,
       fragmentShader,

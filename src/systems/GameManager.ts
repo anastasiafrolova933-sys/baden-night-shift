@@ -24,6 +24,12 @@ export class GameManager {
   private spawnTimer = 0;
   private intermission = 0;
   private active = false;
+  /** Рассвет (конец смены): волн больше нет, оставшиеся зомби валятся с ног без очков. */
+  private ended = false;
+  /** Кто когда упадёт на рассвете (с от начала рассвета) — по очереди, не все разом. */
+  private readonly falls = new Map<Zombie, number>();
+  private dawnT = 0;
+  private readonly dawnAway = new THREE.Vector3();
   /** Сколько первая волна уже ждёт модель зомби, с. */
   private modelWait = 0;
 
@@ -36,12 +42,33 @@ export class GameManager {
 
   startGame(): void {
     this.active = true;
+    this.ended = false;
+    this.falls.clear();
     this.wave = 0;
     this.score = 0;
     this.kills = 0;
     this.intermission = WV.firstDelay;
     this.modelWait = 0;
   }
+
+  /**
+   * Рассвет — смена окончена: новых зомби нет, оставшиеся за ~2,5 с валятся с ног (ближние
+   * к герою первыми), падают навзничь от зари (away — направление от солнца).
+   */
+  dawn(playerPos: THREE.Vector3, away: THREE.Vector3): void {
+    this.ended = true;
+    this.toSpawn = 0;
+    this.dawnT = 0;
+    this.dawnAway.copy(away);
+    this.falls.clear();
+    for (const z of this.zombies) {
+      if (z.isDead) continue;
+      const d = z.position.distanceTo(playerPos);
+      this.falls.set(z, Math.min(2.4, 0.15 + d * 0.025) + Math.random() * 0.5);
+    }
+  }
+
+  get isEnded(): boolean { return this.ended; }
 
   /** Живые + ещё не заспавненные — для HUD. */
   get remainingThreat(): number {
@@ -55,7 +82,14 @@ export class GameManager {
     this.lastPlayer.copy(playerPos);
     if (playerAlive) this.flow.update(dt, playerPos);
 
-    if (this.intermission > 0) {
+    if (this.ended) {
+      this.dawnT += dt;
+      for (const [z, at] of this.falls) {
+        if (this.dawnT < at) continue;
+        z.collapse(this.dawnAway);
+        this.falls.delete(z);
+      }
+    } else if (this.intermission > 0) {
       this.intermission -= dt;
       // телефон: модель зомби качается после героя — первую волну придерживаем (до 20 с)
       const hold = this.wave === 0 && Zombie.loading && (this.modelWait += dt) < MAX_MODEL_WAIT;
@@ -92,7 +126,7 @@ export class GameManager {
 
     // волна зачищена — бонус и передышка
     if (
-      playerAlive && this.wave > 0 && this.toSpawn === 0 && this.intermission <= 0 &&
+      playerAlive && !this.ended && this.wave > 0 && this.toSpawn === 0 && this.intermission <= 0 &&
       this.zombies.every((z) => z.isDead)
     ) {
       this.score += WV.clearBonus;
@@ -112,6 +146,7 @@ export class GameManager {
   spawnZombie(kind?: ZombieKind): Zombie {
     const z = new Zombie(this.level.randomSpawnPoint(this.lastPlayer, this.pathLen), this.wave, this.level, this.flow, kind);
     z.health.onDeath(() => {
+      if (this.ended) return; // рассвет свалил — не в счёт и без добычи
       this.kills++;
       this.score += WV.killScore + this.wave * 2; // поздние волны ценнее
       events.emit('zombieKilled', z.position.x, z.position.y, z.position.z);
@@ -125,6 +160,8 @@ export class GameManager {
     for (const z of this.zombies) z.dispose(this.scene);
     this.zombies = [];
     this.active = false;
+    this.ended = false;
+    this.falls.clear();
     this.wave = 0;
     this.toSpawn = 0;
     this.intermission = 0;

@@ -3,6 +3,7 @@ import type { Sound } from '../core/Sound';
 import type { Zombie } from '../enemies/Zombie';
 import type { Level } from '../world/Level';
 import { MAIN_ONLY_LAYER } from '../world/layers';
+import { SKY_LIGHT } from '../world/SkyLight';
 import { poolUnder, type Ripples } from './Ripples';
 
 // Вброд (с 07.12.2026). Зомби в чаше бредут по пояс (Zombie: ноги на 0,5 роста под зеркалом), герой
@@ -69,6 +70,7 @@ const fragmentShader = /* glsl */ `
   uniform float uTime;
   uniform vec3 uFoam;    // пена — как у массажных пушек (Water.ts)
   uniform vec3 uCrest;   // гребень — светлее воды (в нём отражается небо)
+  uniform float uSkyLight; // ночью пена тускнеет вместе с небом (Night.ts)
   varying vec2 vL;
   varying vec2 vW;
   varying vec2 vPool;
@@ -148,7 +150,7 @@ const fragmentShader = /* glsl */ `
     col = uFoam * aF + col * (1.0 - aF);
     a = aF + a * (1.0 - aF);
     if (a < 0.004) discard;
-    vec3 c = col / a;
+    vec3 c = col / a * uSkyLight;
     // в дымке бурун тает вместе с водой
     #ifdef USE_FOG
       #ifdef FOG_EXP2
@@ -234,16 +236,19 @@ export class Wading {
 
     this.mat = new THREE.ShaderMaterial({
       name: 'Wading',
-      uniforms: THREE.UniformsUtils.merge([
-        THREE.UniformsLib.fog,
-        {
-          uTime: { value: 0 },
-          uWaterY: { value: level.waterY },
-          // = пена массажных пушек: (0,9; 0,96; 1) × (окружающий свет воды + 0,35)
-          uFoam: { value: new THREE.Color(0.6, 0.68, 0.77) },
-          uCrest: { value: new THREE.Color(0.4, 0.5, 0.58) },
-        },
-      ]),
+      uniforms: {
+        ...THREE.UniformsUtils.merge([
+          THREE.UniformsLib.fog,
+          {
+            uTime: { value: 0 },
+            uWaterY: { value: level.waterY },
+            // = пена массажных пушек: (0,9; 0,96; 1) × (окружающий свет воды + 0,35)
+            uFoam: { value: new THREE.Color(0.6, 0.68, 0.77) },
+            uCrest: { value: new THREE.Color(0.4, 0.5, 0.58) },
+          },
+        ]),
+        ...SKY_LIGHT.uniforms, // свет неба ночью (Night.ts, по ссылке)
+      },
       vertexShader,
       fragmentShader,
       defines: lowSpec ? { LOW_SPEC: '' } : {},
@@ -288,6 +293,7 @@ export class Wading {
   update(dt: number, zombies: ReadonlyArray<Zombie>, hero: THREE.Vector3 | null, heroSwim: boolean, listener: THREE.Vector3): void {
     this.time += dt;
     this.mat.uniforms.uTime.value = this.time;
+    (this.drops.material as THREE.MeshBasicMaterial).color.setHex(0x9fe8f2).multiplyScalar(SKY_LIGHT.uniforms.uSkyLight.value);
     const wy = this.level.waterY;
     this.nSlots = 0;
     for (const z of zombies) {

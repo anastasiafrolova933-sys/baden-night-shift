@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AABB } from './Level';
 import { LoungerSet } from './Loungers';
+import { SKY_LIGHT } from './SkyLight';
 
 // Предметы по фото терм: пластиковые шезлонги с поднятой спинкой, массажные
 // «гусаки» из нержавейки с падающей водой, геодезический купол-глэмпинг, шатёр,
@@ -178,8 +179,9 @@ export function buildJets(stations: JetStationSpec[], steel: THREE.Material, wat
   pipes.castShadow = true;
   pipes.receiveShadow = true;
 
+  // свет неба ночью (Night.ts) — общий uniform по ссылке, как у пара
   const streamMat = new THREE.ShaderMaterial({
-    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { time: { value: 0 } }]),
+    uniforms: { ...THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { time: { value: 0 } }]), ...SKY_LIGHT.uniforms },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
       #include <common>
@@ -192,6 +194,7 @@ export function buildJets(stations: JetStationSpec[], steel: THREE.Material, wat
       }`,
     fragmentShader: /* glsl */ `
       uniform float time;
+      uniform float uSkyLight;
       varying vec2 vUv;
       #include <common>
       #include <fog_pars_fragment>
@@ -205,7 +208,7 @@ export function buildJets(stations: JetStationSpec[], steel: THREE.Material, wat
         float n = vn(vec2(vUv.x * 14.0, vUv.y * 9.0 + time * 7.0)) * 0.65
                 + vn(vec2(vUv.x * 31.0, vUv.y * 21.0 + time * 12.0)) * 0.35;
         float a = mix(0.5, 0.95, smoothstep(0.25, 0.8, n)) * smoothstep(0.0, 0.05, vUv.y);
-        vec3 col = mix(vec3(0.7, 0.86, 0.9), vec3(1.0), smoothstep(0.35, 0.85, n));
+        vec3 col = mix(vec3(0.7, 0.86, 0.9), vec3(1.0), smoothstep(0.35, 0.85, n)) * uSkyLight;
         gl_FragColor = vec4(col, a);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -221,10 +224,11 @@ export function buildJets(stations: JetStationSpec[], steel: THREE.Material, wat
 
   // пенный круг под каждой струёй: рваная белая пена, бежит от центра
   const splashMat = new THREE.ShaderMaterial({
-    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { time: { value: 0 } }]),
+    uniforms: { ...THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { time: { value: 0 } }]), ...SKY_LIGHT.uniforms },
     vertexShader: streamMat.vertexShader,
     fragmentShader: /* glsl */ `
       uniform float time;
+      uniform float uSkyLight;
       varying vec2 vUv;
       #include <common>
       #include <fog_pars_fragment>
@@ -239,7 +243,7 @@ export function buildJets(stations: JetStationSpec[], steel: THREE.Material, wat
         vec2 flow = normalize(p + 1e-4) * time * 0.9;
         float n = vn(p * 11.0 - flow * 3.0) * 0.6 + vn(p * 23.0 + vec2(time * 0.7, -time)) * 0.4;
         float a = (1.0 - smoothstep(0.25, 1.0, r)) * smoothstep(0.32, 0.72, n + (1.0 - r) * 0.25);
-        gl_FragColor = vec4(vec3(0.95, 0.98, 1.0), a * 0.95);
+        gl_FragColor = vec4(vec3(0.95, 0.98, 1.0) * uSkyLight, a * 0.95);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
         #include <fog_fragment>

@@ -9,6 +9,8 @@ import { prepareOutfits } from '../enemies/ZombieKinds';
 import { CharacterSelect } from '../ui/CharacterSelect';
 import { events } from './EventBus';
 import { ATMOSPHERE, Level } from '../world/Level';
+import { Night } from '../world/Night';
+import { NightLights } from '../world/NightLights';
 import { buildAmbientVolume, installSceneLight, markWear, syncLamps } from '../world/SceneLight';
 import { MAIN_ONLY_LAYER } from '../world/layers';
 import { FlowField } from '../world/FlowField';
@@ -25,6 +27,7 @@ import { Footsteps, type HeroStep } from '../systems/Footsteps';
 import { Vapor } from '../systems/Vapor';
 import { Ripples } from '../systems/Ripples';
 import { Wading } from '../systems/Wading';
+import { Shift } from '../systems/Shift';
 import { SurfaceMap } from '../world/SurfaceMap';
 import { updateWind } from '../world/Wind';
 import type { LoungerSet, Pusher } from '../world/Loungers';
@@ -34,7 +37,11 @@ import { Hud } from '../ui/Hud';
 import { TouchControls } from '../ui/TouchControls';
 import { WeaponMenu } from '../ui/WeaponMenu';
 
-type GameState = 'menu' | 'playing' | 'gameover';
+/** victory — смена окончена (рассвет): зомби валятся, потом экран итога (с 07.12.2026). */
+type GameState = 'menu' | 'playing' | 'gameover' | 'victory';
+
+/** Через столько секунд после рассвета — экран «Смена окончена» (зомби успевают упасть). */
+const VICTORY_DELAY = 3.4;
 
 /** Доворот у края окна без захвата мыши: «мышь едет» со скоростью, пикс/с (≈2 рад/с). */
 const EDGE_TURN_PX = 900;
@@ -109,6 +116,13 @@ export class Game {
   readonly sound = new Sound();
   readonly hud = new Hud();
   readonly weaponMenu: WeaponMenu;
+  /** Смена 22:00 → 06:00 (часы идут, пока идёт бой) и ход ночи по этим часам. */
+  readonly shift = new Shift();
+  readonly night: Night;
+  /** Освещение комплекса ночью: бра, свет над входами, подсветка чаш (вечером погашено). */
+  readonly nightLights: NightLights;
+  /** С рассвета, с (−1 — смена ещё идёт). */
+  private victoryT = -1;
   state: GameState = 'menu';
   readonly debug = new URLSearchParams(location.search).has('debug');
   /** Сенсорный режим: без pointer lock, с виртуальным управлением. */
@@ -185,6 +199,13 @@ export class Game {
     this.level = new Level(this.touchMode);
     this.level.applyEnvironment(this.renderer); // блеск стали и стекла — отражение неба
     this.scene.add(this.level.group);
+    // свет по часам смены: в начале — тот же вечер (ATMOSPHERE), к ночи темнеет, к 06:00 — заря;
+    // к 23:00 зажигается освещение комплекса (до прогрева шейдеров — компилируется со всеми)
+    this.nightLights = new NightLights(this.level);
+    this.scene.add(this.nightLights.group);
+    this.night = new Night(this.renderer, this.scene, this.level.atmosphere, this.nightLights);
+    this.night.apply(0, true);
+    this.shift.onHour = (h) => this.onShiftHour(h);
     markWear(this.level.group); // снег, грязь, мокрое — только неподвижному уровню (SceneLight.ts)
     this.camera = new ThirdPersonCamera(cam, this.level);
     this.player = new PlayerController(this.input, this.camera, this.level);
@@ -280,7 +301,7 @@ export class Game {
     if (this.touchMode) this.touch = new TouchControls(this.input, () => this.weaponMenu.toggle());
     // ПК с тач-экраном стартует на мыши; коснулись экрана — включаем сенсорное управление
     else window.addEventListener('touchstart', () => this.switchToTouch(), { once: true, passive: true });
-    this.hud.showOverlay('start');
+    this.hud.showOverlay('start', { score: 0, wave: 0, best: Shift.best() });
     document.body.classList.add('menu');
     // байты моделей уже качаются (main.ts); разбор героя (~2 с на телефоне) — после первого
     // кадра, чтобы заставка со сценой не ждала его
@@ -336,7 +357,7 @@ export class Game {
     this.touch = new TouchControls(this.input, () => this.weaponMenu.toggle());
     if (this.hud.overlayMode === 'start') {
       this.hud.hideOverlay(); // перерисовать «Кликните» → «Коснитесь»
-      this.hud.showOverlay('start');
+      this.hud.showOverlay('start', { score: 0, wave: 0, best: Shift.best() });
     }
   }
 
@@ -401,7 +422,9 @@ export class Game {
     this.sound.ensure();
     if (this.state === 'menu') {
       this.startGame();
-    } else if (this.state === 'gameover') {
+    } else if (this.state === 'gameover' || this.state === 'victory') {
+      // после рассвета — пока не показан итог, клик не перезапускает (итог через VICTORY_DELAY)
+      if (this.state === 'victory' && this.hud.overlayMode !== 'victory') return;
       this.manager.reset();
       this.effects.clear();
       this.pickups.reset();
@@ -488,6 +511,9 @@ export class Game {
     this.exhaleBoost = false;
     this.heroPrev.copy(this.player.position);
     this.wasSwimming = false;
+    this.shift.reset(); // новая смена — снова 22:00 и вечерний свет
+    this.night.apply(0, true);
+    this.victoryT = -1;
     this.manager.startGame();
     this.touch?.resetToggles();
     this.hud.hideOverlay();
@@ -495,10 +521,65 @@ export class Game {
   }
 
   private onGameOver(): void {
+    if (this.state !== 'playing') return;
     this.state = 'gameover';
     this.sound.death();
     document.exitPointerLock();
-    this.hud.showOverlay('gameover', { score: this.manager.score, wave: this.manager.wave });
+    const m = this.manager;
+    const left = Math.max(0, CONFIG.shift.hours - this.shift.hours) * 60;
+    const h = Math.floor(left / 60);
+    const min = Math.floor(left % 60);
+    const record = Shift.saveBest(m.score);
+    this.hud.showOverlay('gameover', {
+      score: m.score, wave: m.wave, kills: m.kills, time: this.shift.clock(),
+      left: h > 0 ? `${h} ч ${min} мин` : `${Math.max(1, min)} мин`,
+      best: Shift.best(), record,
+    });
+  }
+
+  /** После боя: герой погиб или смена окончена — зомби, двери и пар ещё живут, ввода нет. */
+  private get afterShift(): boolean {
+    return this.state === 'gameover' || this.state === 'victory';
+  }
+
+  /** Часы смены пробили полный час: бой часов; в полночь и за час до рассвета — подпись. */
+  private onShiftHour(hour: number): void {
+    if (hour >= CONFIG.shift.hours) return; // 06:00 — рассвет (onDawn)
+    const clock = this.shift.clock(hour);
+    const midnight = clock === '00:00';
+    this.sound.chime(midnight ? 3 : 1);
+    const left = CONFIG.shift.hours - hour;
+    if (midnight) this.hud.showBanner('ПОЛНОЧЬ', `до рассвета ${left} ч`);
+    else if (left === 1) this.hud.showBanner('ЧАС ДО РАССВЕТА', 'держитесь');
+  }
+
+  /**
+   * 06:00 — рассвет, смена окончена: очки за смену, оставшиеся зомби валятся навзничь от
+   * зари, через VICTORY_DELAY — экран итога.
+   */
+  private onDawn(): void {
+    this.state = 'victory';
+    this.victoryT = 0;
+    this.input.fireHeld = false;
+    this.camera.setAiming(false);
+    this.camera.setOrbiting(false);
+    this.weaponMenu.close(false);
+    this.manager.score += CONFIG.shift.bonus;
+    const sun = this.level.atmosphere.sunDir;
+    this.manager.dawn(this.player.position, this.menuTmp.set(-sun.x, 0, -sun.z));
+    this.hud.setDoorHint(null);
+    this.hud.showBanner('РАССВЕТ', `смена окончена · +${CONFIG.shift.bonus}`);
+    this.sound.dawn();
+  }
+
+  /** Итог смены — когда зомби упали. */
+  private showVictory(): void {
+    document.exitPointerLock();
+    const m = this.manager;
+    const record = Shift.saveBest(m.score);
+    this.hud.showOverlay('victory', {
+      score: m.score, wave: m.wave, kills: m.kills, bonus: CONFIG.shift.bonus, best: Shift.best(), record,
+    });
   }
 
   /** Заставка: герой на месте MENU, лицом к камере (модель смотрит туда же, куда «рыскание»). */
@@ -582,7 +663,7 @@ export class Game {
         this.exhaleBoost = false;
       }
     }
-    if (playing || this.state === 'gameover') {
+    if (playing || this.afterShift) {
       const cam = this.camera.camera.position;
       const r = this.touchMode ? BREATH_R_LOW : BREATH_R;
       for (const z of this.manager.zombies) {
@@ -711,6 +792,8 @@ export class Game {
         this.manager.zombies,
         this.shotCtx
       );
+      // часы смены идут, пока герой жив; 06:00 — рассвет, смена окончена
+      if (!this.player.health.isDead && this.shift.update(dt)) this.onDawn();
       this.manager.update(dt, this.player.position, !this.player.health.isDead);
       this.pickups.update(dt, this.player.position, this.player.health);
       this.updateGroans(dt);
@@ -722,6 +805,12 @@ export class Game {
       // зомби добредают — камера смотрит на последствия
       this.player.updateDeath(dt);
       this.manager.update(dt, this.player.position, false);
+    } else if (this.state === 'victory') {
+      // рассвет: герой стоит, зомби валятся с ног; потом — итог смены
+      this.player.tickIdle(dt);
+      this.manager.update(dt, this.player.position, false);
+      this.victoryT += dt;
+      if (this.victoryT >= VICTORY_DELAY && this.hud.overlayMode !== 'victory') this.showVictory();
     } else if (inMenu) {
       this.player.tickIdle(dt);
     } else if (paused) {
@@ -730,6 +819,7 @@ export class Game {
         score: this.manager.score,
         wave: this.manager.wave,
         kills: this.manager.kills,
+        time: this.shift.clock(),
       });
     } else if (this.state === 'menu') {
       this.placeMenuHero(dt);
@@ -742,12 +832,12 @@ export class Game {
       this.zpos.length = 0;
       for (const z of this.manager.zombies) if (!z.isDead) this.zpos.push(z.position);
       this.level.doors.update(dt, this.zpos, this.clock.elapsedTime);
-      if (playing || this.state === 'gameover') {
+      if (playing || this.afterShift) {
         this.fillPushers();
         this.loungers?.update(dt, this.pushers);
         this.level.loose.update(dt, this.pushers);
       }
-      if (playing || this.state === 'gameover') {
+      if (playing || this.afterShift) {
         const alive = playing && !this.player.health.isDead;
         this.heroStep.grounded = this.player.grounded && !this.level.isSwimming(this.player.position);
         this.heroStep.run = this.input.isDown('ShiftLeft') && !this.camera.isAiming;
@@ -792,8 +882,12 @@ export class Game {
       aiming: this.camera.isAiming,
       inGame: playing && !paused && !inMenu,
       zombiesLoading: Zombie.loading,
+      clock: this.shift.clock(),
+      shiftK: this.shift.progress,
     });
     this.input.endFrame();
+    // свет — по часам смены (сам пересчитывается раз в ~0,15 с)
+    this.night.apply(this.shift.hours);
     if ((this.shadowFrame++ & 1) === 0) this.renderer.shadowMap.needsUpdate = true;
     this.scene.updateMatrixWorld();
     syncLamps(this.camera.camera.position); // фонари, свет зала, вспышка — в шейдеры

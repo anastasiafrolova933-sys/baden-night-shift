@@ -124,7 +124,15 @@ const U = {
   slSky: { value: new THREE.Vector2(INDOOR_SKY, INDOOR_ENV) },
   /** Износ: доля (0 — выкл., для проверок ?debug). */
   slWearK: { value: 1 },
+  /**
+   * Свет в помещениях ночью (с 07.12.2026, Night.ts): тёплая заливка под крышей вместо
+   * ушедшего света неба — внутри горит свет, а снаружи темно. Вечером — ноль.
+   */
+  slRoom: { value: new THREE.Color(0, 0, 0) },
 };
+
+/** Ночь (Night.ts): тёплая заливка помещений, линейный цвет × сила. */
+export const ROOM_LIGHT: THREE.Color = U.slRoom.value;
 
 const FRAG_DECL = /* glsl */ `
 #define SL_MAX ${SL_MAX}
@@ -137,6 +145,7 @@ uniform vec3 slVolMin;
 uniform vec3 slVolInv;
 uniform vec4 slAo;
 uniform vec2 slSky;
+uniform vec3 slRoom;
 #ifdef SL_WEAR
 uniform float slWearK;
 float slHash( vec2 p ) {
@@ -316,6 +325,8 @@ if ( slAo.x > 0.0 ) {
 	reflectedLight.indirectDiffuse *= slA * slS.x;
 	reflectedLight.indirectSpecular *= slA * slS.y;
 	reflectedLight.directDiffuse *= mix( 1.0, slA, 0.35 );
+	// ночью под крышей горит свет (вечером slRoom = 0)
+	reflectedLight.indirectDiffuse += slRoom * ( slA * slAo.x * ( 1.0 - slSee ) ) * BRDF_Lambert( material.diffuseColor );
 }`;
 
 const VERT_POS = /* glsl */ `
@@ -873,6 +884,7 @@ export interface Halo {
 const HALO_VS = /* glsl */ `
 uniform float fogNear;
 uniform float fogFar;
+uniform float gain;
 varying vec2 vUv;
 varying vec3 vColor;
 void main() {
@@ -885,7 +897,7 @@ void main() {
 	c.xy += position.xy * size;
 	gl_Position = projectionMatrix * c;
 	#ifdef USE_INSTANCING_COLOR
-		vColor = instanceColor * ( 1.0 - smoothstep( fogNear, fogFar, dist ) );
+		vColor = instanceColor * gain * ( 1.0 - smoothstep( fogNear, fogFar, dist ) );
 	#else
 		vColor = vec3( 0.0 );
 	#endif
@@ -904,10 +916,11 @@ void main() {
 /**
  * Ореолы ламп и гирлянд — один вызов отрисовки: плоскости к камере, сложение с кадром,
  * тают в тумане. Цвет — уже экранный (без перевода в линейный и тон-маппинга).
+ * gain — общий множитель (ночью ореолы заметнее, Night.ts).
  */
 export function makeHalos(list: Halo[], fogNear: number, fogFar: number): THREE.InstancedMesh {
   const mat = new THREE.ShaderMaterial({
-    uniforms: { fogNear: { value: fogNear }, fogFar: { value: fogFar } },
+    uniforms: { fogNear: { value: fogNear }, fogFar: { value: fogFar }, gain: { value: 1 } },
     vertexShader: HALO_VS,
     fragmentShader: HALO_FS,
     transparent: true,

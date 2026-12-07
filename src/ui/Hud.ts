@@ -1,7 +1,25 @@
 import { CONFIG } from '../core/config';
 import { events } from '../core/EventBus';
 
-type OverlayMode = 'start' | 'pause' | 'gameover' | null;
+type OverlayMode = 'start' | 'pause' | 'gameover' | 'victory' | null;
+
+/** Итог для экрана паузы, гибели и конца смены. */
+export interface ShiftSummary {
+  score: number;
+  wave: number;
+  kills?: number;
+  /** Часы смены: «03:12»; сколько оставалось до рассвета: «2 ч 48 мин». */
+  time?: string;
+  left?: string;
+  /** Лучший счёт (с учётом этой смены) и побит ли он сейчас. */
+  best?: number;
+  record?: boolean;
+  /** Очки за смену, отработанную до утра. */
+  bonus?: number;
+}
+
+/** «1 234» — тысячи через узкий пробел. */
+const fmt = (n: number): string => Math.round(n).toLocaleString('ru-RU');
 
 export interface HudState {
   hp: number;
@@ -21,6 +39,9 @@ export interface HudState {
   inGame: boolean;
   /** Модель зомби ещё качается (телефон): первая волна ждёт её. */
   zombiesLoading: boolean;
+  /** Часы смены «23:41» и доля смены 0…1 (полоска до рассвета). */
+  clock: string;
+  shiftK: number;
 }
 
 // HTML-оверлей поверх канваса: прицел, HP, патроны, волны, баннеры, экраны меню.
@@ -39,7 +60,11 @@ export class Hud {
     overlay: document.getElementById('overlay')!,
     overlayTitle: document.getElementById('overlay-title')!,
     overlaySub: document.getElementById('overlay-sub')!,
+    overlayStats: document.getElementById('overlay-stats')!,
     overlayHint: document.getElementById('overlay-hint')!,
+    clock: document.getElementById('clock')!,
+    clockTime: document.getElementById('clock-time')!,
+    clockBar: document.getElementById('clock-bar')!,
     keys: document.getElementById('keys')!,
     doorHint: document.getElementById('door-hint')!,
     doorHintText: document.getElementById('door-hint-text')!,
@@ -57,6 +82,7 @@ export class Hud {
   private hurt = 0;
   private lastText = new Map<HTMLElement, string>();
   private lastCross = '';
+  private lastBar = '';
 
   constructor() {
     events.on('playerDamaged', () => { this.hurt = Math.min(this.hurt + 0.7, 1); });
@@ -87,6 +113,13 @@ export class Hud {
       s.wave > 0 ? `ВОЛНА ${s.wave} · ЗОМБИ ${s.threat}` : s.zombiesLoading && s.inGame ? 'ВОЛНА — · ЗОМБИ В ПУТИ…' : 'ВОЛНА —'
     );
     this.setText(this.el.score, `СЧЁТ ${s.score}`);
+    this.setText(this.el.clockTime, s.clock);
+    const bar = `${(Math.min(1, s.shiftK) * 100).toFixed(1)}%`;
+    if (bar !== this.lastBar) {
+      this.lastBar = bar;
+      this.el.clockBar.style.width = bar;
+      this.el.clock.classList.toggle('dawn', s.shiftK >= 7 / 8); // последний час — часы цвета зари
+    }
     this.el.crosshair.classList.toggle('aiming', s.aiming);
     this.el.crosshair.classList.toggle('hidden', !s.inGame || s.scoped);
     this.el.scope.classList.toggle('hidden', !s.inGame || !s.scoped);
@@ -115,27 +148,45 @@ export class Hud {
     this.bannerTimer = 2.2;
   }
 
-  showOverlay(mode: Exclude<OverlayMode, null>, data?: { score: number; wave: number; kills?: number }): void {
+  showOverlay(mode: Exclude<OverlayMode, null>, data?: ShiftSummary): void {
     if (this.mode === mode) return;
     this.mode = mode;
     this.el.overlay.classList.remove('hidden');
     this.el.overlay.classList.toggle('start', mode === 'start');
+    this.el.overlay.classList.toggle('victory', mode === 'victory');
     const tap = this.touchMode ? 'Коснитесь' : 'Кликните';
+    let stats = '';
+    const record = (d: ShiftSummary) => d.best === undefined ? ''
+      : d.record ? '<br><span class="rec">НОВЫЙ РЕКОРД</span>' : `<br>рекорд ${fmt(d.best)}`;
     if (mode === 'start') {
       this.el.overlayTitle.textContent = 'НОЧНАЯ СМЕНА';
       this.el.overlaySub.textContent = 'Термы «Баден-Баден» · Уктус — прототип';
+      stats = `Смена 22:00 → 06:00 — продержитесь до рассвета${data?.best ? ` · рекорд ${fmt(data.best)}` : ''}`;
       this.el.overlayHint.textContent = `${tap}, чтобы начать`;
     } else if (mode === 'pause') {
       this.el.overlayTitle.textContent = 'ПАУЗА';
       this.el.overlaySub.textContent = data
-        ? `Волна ${data.wave} · счёт ${data.score} · зомби убито ${data.kills ?? 0}`
+        ? `${data.time ? `${data.time} · ` : ''}волна ${data.wave} · счёт ${fmt(data.score)} · зомби убито ${data.kills ?? 0}`
         : 'Мышь освобождена';
       this.el.overlayHint.textContent = `${tap}, чтобы продолжить`;
+    } else if (mode === 'victory') {
+      this.el.overlayTitle.textContent = 'СМЕНА ОКОНЧЕНА';
+      this.el.overlaySub.textContent = '06:00 · рассвет — вы продержались до утра';
+      if (data) {
+        stats = `волн: <b>${data.wave}</b> · зомби: <b>${data.kills ?? 0}</b> · счёт: <b>${fmt(data.score)}</b>`
+          + (data.bonus ? ` (+${fmt(data.bonus)} за смену)` : '') + record(data);
+      }
+      this.el.overlayHint.textContent = `${tap}, чтобы начать новую смену`;
     } else {
       this.el.overlayTitle.textContent = 'ВЫ ПОГИБЛИ';
-      this.el.overlaySub.textContent = data ? `Счёт: ${data.score} · дожили до волны ${data.wave}` : '';
+      this.el.overlaySub.textContent = data
+        ? `${data.time ? `в ${data.time} · ` : ''}волна ${data.wave}${data.left ? ` · до рассвета оставалось ${data.left}` : ''}`
+        : '';
+      if (data) stats = `зомби: <b>${data.kills ?? 0}</b> · счёт: <b>${fmt(data.score)}</b>` + record(data);
       this.el.overlayHint.textContent = `${tap}, чтобы начать заново`;
     }
+    this.el.overlayStats.innerHTML = stats;
+    this.el.overlayStats.classList.toggle('hidden', stats === '');
   }
 
   hideOverlay(): void {

@@ -21,6 +21,7 @@ import { mergeStatic } from './StaticMerge';
 import { LooseProps } from './LooseProps';
 import type { LooseSpot } from './LooseKinds';
 import { SceneLamp, addLamp, makeHalos, type Halo } from './SceneLight';
+import type { AtmosphereTargets } from './Night';
 
 // Уровень «Термы Баден-Баден, Уктус» — светлый декабрьский вечер (до 03.12.2026 была тёмная ночь).
 // Геометрия по референсам: главный корпус с вывеской на севере, лестница на террасу,
@@ -188,6 +189,9 @@ export class Level {
   private bulbPositions: THREE.Vector3[] = [];
   private readonly surf = new Surfaces();
   private sun!: THREE.DirectionalLight;
+  private hemi!: THREE.HemisphereLight;
+  private skyMat!: THREE.ShaderMaterial;
+  private haloMat!: THREE.ShaderMaterial;
   private bathPools: BathResult['pools'] = [];
   private bathFoam: BathResult['foam'] = [];
   private readonly shadowFocus = new THREE.Vector3(1e9, 0, 1e9);
@@ -250,7 +254,15 @@ export class Level {
     const st = mergeStatic(this.group, { skip: [this.doors.group], isShiny: (m) => this.surf.isShiny(m) });
     console.info(`[static] склеено: ${st.hidden} мешей → ${st.merged}`);
     // ореолы фонарей и гирлянд — один вызов отрисовки (вместо bloom)
-    this.group.add(makeHalos(this.halos, ATMOSPHERE.fogNear, ATMOSPHERE.fogFar));
+    const halos = makeHalos(this.halos, ATMOSPHERE.fogNear, ATMOSPHERE.fogFar);
+    this.haloMat = halos.material as THREE.ShaderMaterial;
+    this.group.add(halos);
+  }
+
+  /** Что меняет ход ночи (Night.ts, с 07.12.2026): небо, заливка, солнце-луна, ореолы, вода, стекло. */
+  get atmosphere(): AtmosphereTargets {
+    const water = this.water ? (this.water.mesh.material as THREE.ShaderMaterial) : null;
+    return { sky: this.skyMat, hemi: this.hemi, sun: this.sun, sunDir: SUN_POS, halos: this.haloMat, water, surf: this.surf };
   }
 
   // ---------- примитивы ----------
@@ -805,10 +817,8 @@ export class Level {
    * Радиус 120 < дальней плоскости камеры (200) с запасом на размер уровня.
    */
   private buildSky(): void {
-    const sky = new THREE.Mesh(
-      new THREE.SphereGeometry(120, 32, 16),
-      createSkyMaterial({ top: ATMOSPHERE.skyTop, mid: ATMOSPHERE.skyMid, horizon: ATMOSPHERE.skyHorizon })
-    );
+    this.skyMat = createSkyMaterial({ top: ATMOSPHERE.skyTop, mid: ATMOSPHERE.skyMid, horizon: ATMOSPHERE.skyHorizon });
+    const sky = new THREE.Mesh(new THREE.SphereGeometry(120, 32, 16), this.skyMat);
     // центр купола — в центре арены: с любого угла дальний край неба ближе плоскости отсечения
     sky.position.set((this.bounds.minX + this.bounds.maxX) / 2, 0, (this.bounds.minZ + this.bounds.maxZ) / 2);
     sky.renderOrder = -1;
@@ -818,7 +828,8 @@ export class Level {
 
   private buildLights(): void {
     const A = ATMOSPHERE;
-    this.group.add(new THREE.HemisphereLight(A.hemiSky, A.hemiGround, A.hemiIntensity));
+    this.hemi = new THREE.HemisphereLight(A.hemiSky, A.hemiGround, A.hemiIntensity);
+    this.group.add(this.hemi);
 
     const sun = new THREE.DirectionalLight(A.sun, A.sunIntensity);
     sun.castShadow = true;
