@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { ATMOSPHERE } from './Level';
 import type { NightLights } from './NightLights';
-import { ROOM_LIGHT } from './SceneLight';
+import { ROOM_LIGHT, setRoomGlow } from './SceneLight';
 import { SKY_LIGHT } from './SkyLight';
 import type { Surfaces } from './Surfaces';
 
@@ -94,8 +94,12 @@ const KEYS: readonly Look[] = [
 /** Подводные фонари чаш ночью: сила × (1 + POOL_GLOW × lights). */
 const POOL_GLOW = 1.3;
 
-/** Свет в помещениях на полную (room = 1): тёплый, линейный цвет × сила. */
-const ROOM = { color: 0xffd6a8, k: 0.42 };
+/**
+ * Свет в помещениях на полную (room = 1): тёплый, линейный цвет × сила; glow — прибавка к
+ * свечению светильников под крышей (с 07.12.2026: лампы, абажуры, панели ночью «горят»).
+ * Он же светит из окон на улицу (ночная карта NightMap.ts, SceneLight).
+ */
+const ROOM = { color: 0xffd6a8, k: 0.42, glow: 0.35 }; // glow 0,6 выбеливал сауны (стены светятся сами)
 /** Луна — там же по азимуту, что и солнце (свет и тени — от неё), но ниже: чаще в кадре. */
 const MOON_ELEV = 24 * (Math.PI / 180);
 
@@ -180,7 +184,9 @@ export class Night {
     const sky = t.hemi.intensity / ATMOSPHERE.hemiIntensity;
     SKY_LIGHT.uniforms.uSkyLight.value = sky;
     t.halos.uniforms.gain.value = num('halo');
-    ROOM_LIGHT.setHex(ROOM.color).multiplyScalar(ROOM.k * num('room'));
+    const room = num('room');
+    ROOM_LIGHT.setHex(ROOM.color).multiplyScalar(ROOM.k * room);
+    setRoomGlow(ROOM.glow * room);
     t.surf.setNight(num('windows'), num('env'));
     // освещение комплекса: бра, свет над входами, подсветка чаш
     const lights = num('lights');

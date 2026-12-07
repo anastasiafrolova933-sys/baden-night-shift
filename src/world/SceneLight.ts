@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Level } from './Level';
+import { buildNightMap, type NightMap } from './NightMap';
 
 /**
  * Свет сцены без лишней цены (с 07.12.2026).
@@ -26,6 +27,10 @@ import type { Level } from './Level';
  *    и входов мокро и блестит (отражает небо), на улице дальше от воды — наледь; на мощении
  *    и настилах — снег в швах и пятна слежавшегося снега; тропинки по снегу; крупные пятна
  *    против повтора текстур. Без новых текстур и новых выборок — только арифметика в шейдере.
+ * 5. Ночь (с 07.12.2026) — плоская ночная карта той же сетки (NightMap.ts), одна выборка, только
+ *    пока slRoom > 0 (вечером её нет): в помещениях — свет светильников сверху (пятна на полу под
+ *    лампами и абажурами, вдали — тусклее), сами светильники ярче; снаружи у земли — свет из окон
+ *    (тёплое пятно перед витражами, со стороны окон: на мощении, снегу, зомби).
  *
  * Подключение: installSceneLight(renderer) — сразу после создания рендерера, до уровня;
  * markWear(уровень) — после постройки уровня, до прогрева шейдеров;
@@ -67,6 +72,16 @@ const WET_R = 2.6;
 /** Слякоть у уличных дверей: пятно такого радиуса, м. */
 const DOOR_R = 2.4;
 /**
+ * Ночь (ночная карта NightMap.ts, с 07.12.2026) — доли тёплой заливки помещений slRoom: свет
+ * светильников сверху (на пол под ними), свет из окон на улице; заливка помещения вдали от
+ * светильников и прибавка у них (× карта 0…1). Подбор по кадрам 07.12.2026: при 1,2 и 2,6 на
+ * фоне луны и неба прибавки не видно.
+ */
+const NIGHT_DOWN = 2.0;
+const NIGHT_WIN = 7.0;
+const ROOM_LO = 0.55;
+const ROOM_HI = 0.75;
+/**
  * Тропинки по снегу (x, z начала и конца, ширина), только по голому снегу — не по плиткам,
  * настилам и под крышей. Где ходят от дверей и площади к бассейнам (снимок сверху 07.12.2026).
  */
@@ -106,6 +121,18 @@ function volumeTexture(data: Uint8Array<ArrayBuffer>, nx: number, ny: number, nz
   return t;
 }
 
+/** Плоская карта (ночная): RGBA по байту, сглаживание между ячейками, края — повтором. */
+function planeTexture(data: Uint8Array<ArrayBuffer>, nx: number, nz: number): THREE.DataTexture {
+  const t = new THREE.DataTexture(data, nx, nz, THREE.RGBAFormat, THREE.UnsignedByteType);
+  t.minFilter = THREE.LinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.wrapS = THREE.ClampToEdgeWrapping;
+  t.wrapT = THREE.ClampToEdgeWrapping;
+  t.unpackAlignment = 1;
+  t.needsUpdate = true;
+  return t;
+}
+
 /**
  * Общие для всех материалов значения (по ссылке — обновляются раз за кадр).
  * Лампы — массив структур, не vec4[]/vec3[]: поля структуры three.js кэширует по одному и
@@ -129,7 +156,22 @@ const U = {
    * ушедшего света неба — внутри горит свет, а снаружи темно. Вечером — ноль.
    */
   slRoom: { value: new THREE.Color(0, 0, 0) },
+  /**
+   * Ночная карта (NightMap.ts, с 07.12.2026): R — свет светильников в помещении, G — свет из
+   * окон на улице, BA — направление к окнам. Строится вместе с объёмной.
+   */
+  slNight: { value: planeTexture(new Uint8Array([0, 0, 128, 128]), 1, 1) },
+  /**
+   * x — карта готова (0 — заливка помещений ровная, как до неё); y — ночью светильники под
+   * крышей ярче (прибавка к свечению материалов, Night.ts → setRoomGlow; вечером 0).
+   */
+  slNightK: { value: new THREE.Vector2(0, 0) },
 };
+
+/** Ночь (Night.ts): прибавка к свечению материалов под крышей — лампы, абажуры, панели «горят». */
+export function setRoomGlow(k: number): void {
+  U.slNightK.value.y = k;
+}
 
 /** Ночь (Night.ts): тёплая заливка помещений, линейный цвет × сила. */
 export const ROOM_LIGHT: THREE.Color = U.slRoom.value;
@@ -146,6 +188,8 @@ uniform vec3 slVolInv;
 uniform vec4 slAo;
 uniform vec2 slSky;
 uniform vec3 slRoom;
+uniform sampler2D slNight;
+uniform vec2 slNightK;
 #ifdef SL_WEAR
 uniform float slWearK;
 float slHash( vec2 p ) {
@@ -180,6 +224,14 @@ if ( slAo.x > 0.0 ) {
 		slIn = 1.0;
 	}
 	if ( all( greaterThanEqual( slUs, vec3( 0.0 ) ) ) && all( lessThanEqual( slUs, vec3( 1.0 ) ) ) ) slSee = texture( slVol, slUs ).g;
+}
+// ночная карта (NightMap.ts): R — свет светильников в помещении, G — свет из окон, BA — к окнам.
+// Только ночью (slRoom > 0): вечером выборки нет
+vec4 slNm = vec4( 0.0, 0.0, 0.5, 0.5 );
+if ( slNightK.x > 0.0 && slRoom.g > 0.0 && slAo.x > 0.0 ) {
+	slNm = texture( slNight, ( vSlPos.xz + slNw.xz * ${PROBE.toFixed(2)} - slVolMin.xz ) * slVolInv.xz );
+	// светильники под крышей ночью ярче: свечение материалов (лампы, абажуры, панели) — с прибавкой
+	totalEmissiveRadiance *= 1.0 + slNightK.y * ( 1.0 - slSee );
 }
 #ifdef SL_WEAR
 // размер пикселя на поверхности, м — край пятен снега чёткий вблизи и без «лесенки» вдали
@@ -310,6 +362,21 @@ for ( int i = 0; i < SL_MAX; i ++ ) {
 		RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
 	}
 }
+// ночь (NightMap.ts): в помещении — свет светильников сверху (пятна на полу под ними), снаружи
+// у земли (до ~3 м) — свет из окон, со стороны окон. Один источник: направления смешаны по силе
+if ( slNightK.x > 0.0 && slRoom.g > 0.0 && slAo.x > 0.0 ) {
+	float slHn = slIn > 0.0 ? slV.b * ${H_SPAN.toFixed(2)} - ${H_LO.toFixed(2)} - ${PROBE.toFixed(2)} * slNw.y : 0.0;
+	float slIr = ${NIGHT_DOWN.toFixed(2)} * slNm.r * ( 1.0 - slSee );
+	float slOr = ${NIGHT_WIN.toFixed(2)} * slNm.g * slSee * ( 1.0 - smoothstep( 2.2, 3.4, slHn ) );
+	if ( slIr + slOr > 1e-3 ) {
+		vec3 slDo = normalize( vec3( slNm.b * 2.0 - 1.0, 0.7, slNm.a * 2.0 - 1.0 ) );
+		vec3 slDw = normalize( mix( slDo, vec3( 0.0, 1.0, 0.0 ), slIr / ( slIr + slOr ) ) );
+		directLight.direction = normalize( ( viewMatrix * vec4( slDw, 0.0 ) ).xyz );
+		directLight.color = slRoom * ( ( slIr + slOr ) * slAo.x );
+		directLight.visible = true;
+		RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+	}
+}
 #endif`;
 
 /**
@@ -325,8 +392,9 @@ if ( slAo.x > 0.0 ) {
 	reflectedLight.indirectDiffuse *= slA * slS.x;
 	reflectedLight.indirectSpecular *= slA * slS.y;
 	reflectedLight.directDiffuse *= mix( 1.0, slA, 0.35 );
-	// ночью под крышей горит свет (вечером slRoom = 0)
-	reflectedLight.indirectDiffuse += slRoom * ( slA * slAo.x * ( 1.0 - slSee ) ) * BRDF_Lambert( material.diffuseColor );
+	// ночью под крышей горит свет (вечером slRoom = 0): у светильников ярче, вдали — тусклее
+	float slRk = slNightK.x > 0.0 ? ${ROOM_LO.toFixed(2)} + ${ROOM_HI.toFixed(2)} * slNm.r : 1.0;
+	reflectedLight.indirectDiffuse += slRoom * ( slA * slAo.x * ( 1.0 - slSee ) * slRk ) * BRDF_Lambert( material.diffuseColor );
 }`;
 
 const VERT_POS = /* glsl */ `
@@ -464,8 +532,12 @@ export function markWear(root: THREE.Object3D): number {
 }
 
 /** Для проверок (?debug): последняя карта и маска крыш. */
-const debug: { nx: number; ny: number; nz: number; roof: Float32Array | null; covered: Uint8Array | null; wet: Uint8Array | null; ms: number } = {
-  nx: 0, ny: 0, nz: 0, roof: null, covered: null, wet: null, ms: 0,
+const debug: {
+  nx: number; ny: number; nz: number; roof: Float32Array | null; covered: Uint8Array | null; wet: Uint8Array | null; ms: number;
+  /** Ночная карта (NightMap.ts) и что в неё вошло. */
+  night: NightMap | null;
+} = {
+  nx: 0, ny: 0, nz: 0, roof: null, covered: null, wet: null, ms: 0, night: null,
 };
 
 let aoFadeStart = -1;
@@ -841,6 +913,17 @@ export async function buildAmbientVolume(level: Level): Promise<void> {
   const wetPath = wearPlan(level, x0, z0, nx, nz, terr, top, covered);
   await yieldFrame();
 
+  // ночная карта (NightMap.ts): свет светильников в помещениях и из окон на улицу — до того, как
+  // проявится затенение (шейдер читает её, только пока slAo.x > 0)
+  let night: NightMap | null = null;
+  if (covered) {
+    night = buildNightMap(level, { x0, z0, nx, nz, vox: VOX, covered, terr });
+    U.slNight.value.dispose();
+    U.slNight.value = planeTexture(night.data, nx, nz);
+    U.slNightK.value.x = 1;
+    await yieldFrame();
+  }
+
   // RGBA: заполненность, небо, высота над рельефом, мокро / тропинка
   const data = new Uint8Array(N * 4);
   for (let iz = 0; iz < nz; iz++) {
@@ -867,8 +950,9 @@ export async function buildAmbientVolume(level: Level): Promise<void> {
   U.slVolInv.value.set(1 / (nx * VOX), 1 / (ny * VOX), 1 / (nz * VOX));
   U.slAo.value.set(0, base, AO_K, AO_MIN);
   aoFadeStart = performance.now();
-  Object.assign(debug, { nx, ny, nz, roof: top, covered, wet: wetPath, ms: Math.round(performance.now() - t0) });
-  console.info(`[light] карта ${nx}×${ny}×${nz}: коллайдеров ${boxes}, под крышей ${(roofed * VOX * VOX).toFixed(0)} м², база ${base.toFixed(3)}, готова за ${debug.ms} мс (кусками между кадрами)`);
+  Object.assign(debug, { nx, ny, nz, roof: top, covered, wet: wetPath, night, ms: Math.round(performance.now() - t0) });
+  const nightInfo = night ? `, ночь: светильников ${night.fixtures}, окон ${night.windows} из ${night.panes}` : '';
+  console.info(`[light] карта ${nx}×${ny}×${nz}: коллайдеров ${boxes}, под крышей ${(roofed * VOX * VOX).toFixed(0)} м², база ${base.toFixed(3)}${nightInfo}, готова за ${debug.ms} мс (кусками между кадрами)`);
 }
 
 /** Ореол: точка, размер (м), цвет (как на экране) и сила. */
