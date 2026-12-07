@@ -252,6 +252,7 @@ function paintedMaterial(side: THREE.Side): THREE.MeshStandardMaterial {
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vRm.y;');
     sceneShader(m, s, r); // лампы и затенение углов (SceneLight.ts)
   };
-  m.customProgramCacheKey = () => 'static-painted';
+  // с износом (SceneLight.markWear) — своя программа, иначе первая собранная досталась бы всем
+  m.customProgramCacheKey = () => 'static-painted' + (m.userData.slWear === true ? '|wear' : '');
   return m;
 }

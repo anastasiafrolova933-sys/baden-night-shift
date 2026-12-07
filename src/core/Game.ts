@@ -9,7 +9,7 @@ import { prepareOutfits } from '../enemies/ZombieKinds';
 import { CharacterSelect } from '../ui/CharacterSelect';
 import { events } from './EventBus';
 import { ATMOSPHERE, Level } from '../world/Level';
-import { buildAmbientVolume, installSceneLight, syncLamps } from '../world/SceneLight';
+import { buildAmbientVolume, installSceneLight, markWear, syncLamps } from '../world/SceneLight';
 import { MAIN_ONLY_LAYER } from '../world/layers';
 import { FlowField } from '../world/FlowField';
 import { Occlusion } from '../world/Occlusion';
@@ -182,6 +182,7 @@ export class Game {
     this.level = new Level(this.touchMode);
     this.level.applyEnvironment(this.renderer); // блеск стали и стекла — отражение неба
     this.scene.add(this.level.group);
+    markWear(this.level.group); // снег, грязь, мокрое — только неподвижному уровню (SceneLight.ts)
     this.camera = new ThirdPersonCamera(cam, this.level);
     this.player = new PlayerController(this.input, this.camera, this.level);
     this.scene.add(this.player.mesh);

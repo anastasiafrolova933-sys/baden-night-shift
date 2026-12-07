@@ -1182,6 +1182,11 @@ export class Level {
     return this.poolSpecs;
   }
 
+  /** Створки всех дверей (петля, ширина, куда открываются) — слякоть у входов (SceneLight.ts). */
+  get doorList(): ReadonlyArray<DoorSpec> {
+    return this.doorSpecs;
+  }
+
   /** Горизонтальное выталкивание капсулы из препятствий + границы арены. */
   resolveCapsule(pos: THREE.Vector3, radius: number, height: number): void {
     // в воде у края чаши бортик не держит — на него выбираются (см. groundHeightAt)
