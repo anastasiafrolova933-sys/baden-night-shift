@@ -166,7 +166,9 @@ const out = [
     const Z = s.C.clone().addScaledVector(s.N, ${OUT} * 6).addScaledVector(s.U, 1.5);
     g.manager.spawnZombie();
     const z = g.manager.zombies[g.manager.zombies.length - 1]; window.__z = z;
-    z.position.set(Z.x, s.f[${OUT}], Z.z); z.state = 'chase'; z.t = 0;
+    // встаёт с земли (z_spawn) и сам переходит в погоню — режим не подменять: поза так и осталась бы лёжа
+    z.position.set(Z.x, s.f[${OUT}], Z.z);
+    for (let k = 0; k < 50 && z.state === 'spawn'; k++) await sleep(100);
     const track = []; window.__track = track;
     for (let k = 0; k < 40; k++) { await sleep(150); const sd = window.__side(p, z.position); track.push(sd); if (sd * ${-OUT} > -0.25) break; }
     return { spot, track };`),
