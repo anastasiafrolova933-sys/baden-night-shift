@@ -108,7 +108,7 @@ const SUN_POS = new THREE.Vector3(30, 38, 18);
 const SHADOW_HALF = 48;
 
 /** Забор арены (обход по контуру): вся площадка с БК, северо-восток с крылом и бассейном выплыва. */
-const FENCE: Array<[number, number]> = [[-32, 32], [68, 32], [68, -58], [24, -58], [24, -44], [-32, -44]];
+export const FENCE: Array<[number, number]> = [[-32, 32], [68, 32], [68, -58], [24, -58], [24, -44], [-32, -44]];
 /** Бассейн у выплыва («9» на схеме): зеркало воды. Канал из здания входит в западную сторону. */
 const POOL9 = { x0: 43.5, x1: 62.5, z0: -44.5, z1: -25.5, radius: 3.5, depth: 1.4 };
 /**
@@ -1273,6 +1273,16 @@ export class Level {
   /** Створки всех дверей (петля, ширина, куда открываются) — слякоть у входов (SceneLight.ts). */
   get doorList(): ReadonlyArray<DoorSpec> {
     return this.doorSpecs;
+  }
+
+  /** Где падает вода «гусаков» и бурлят массажные струи (пена на воде) — звук фона (Ambience.ts). */
+  get jetSpots(): ReadonlyArray<{ x: number; z: number; r: number }> {
+    return [...(this.jets?.foam ?? []), ...this.bathFoam];
+  }
+
+  /** В какой сауне игрок (номер в roomSpots), −1 — не в сауне (туда переехал свет зала). */
+  get roomIndex(): number {
+    return this.roomAt;
   }
 
   /**

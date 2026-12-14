@@ -32,6 +32,8 @@ export class Sound {
   private bus: AudioNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
   private canPan = false;
+  /** Звук остановлен, потому что вкладку спрятали (вернуть — при показе). */
+  private hiddenStop = false;
   // слушатель — голова героя; «вперёд» — взгляд камеры по горизонтали (экранное «влево» = левое ухо)
   private lx = 0;
   private ly = 0;
@@ -48,11 +50,29 @@ export class Sound {
       this.master.gain.value = 0.32;
       this.master.connect(this.ctx.destination);
       this.canPan = typeof this.ctx.createStereoPanner === 'function';
+      // с 07.12.2026 фон и музыка звучат всё время — в фоновой вкладке звук на паузе
+      document.addEventListener('visibilitychange', () => {
+        const ctx = this.ctx;
+        if (!ctx) return;
+        if (document.hidden) {
+          if (ctx.state === 'running') {
+            this.hiddenStop = true;
+            void ctx.suspend();
+          }
+        } else if (this.hiddenStop) {
+          this.hiddenStop = false;
+          void ctx.resume();
+        }
+      });
     }
-    if (this.ctx.state === 'suspended') void this.ctx.resume();
+    if (this.ctx.state === 'suspended' && !document.hidden) void this.ctx.resume();
   }
 
   get ready(): boolean { return this.ctx?.state === 'running'; }
+
+  /** Контекст и общий выход — для фона и музыки (Ambience, Music). null — звук ещё не включён кликом. */
+  get context(): AudioContext | null { return this.ctx; }
+  get output(): GainNode | null { return this.master; }
 
   /** Каждый кадр из Game: где голова героя и куда смотрит камера (берётся проекция на землю). */
   setListener(x: number, y: number, z: number, fwdX: number, fwdZ: number): void {

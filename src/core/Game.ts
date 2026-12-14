@@ -8,7 +8,7 @@ import { Zombie } from '../enemies/Zombie';
 import { prepareOutfits } from '../enemies/ZombieKinds';
 import { CharacterSelect } from '../ui/CharacterSelect';
 import { events } from './EventBus';
-import { ATMOSPHERE, Level } from '../world/Level';
+import { ATMOSPHERE, FENCE, Level } from '../world/Level';
 import { Night } from '../world/Night';
 import { NightLights } from '../world/NightLights';
 import { buildAmbientVolume, installSceneLight, markWear, syncLamps } from '../world/SceneLight';
@@ -28,8 +28,10 @@ import { Vapor } from '../systems/Vapor';
 import { Ripples } from '../systems/Ripples';
 import { Wading } from '../systems/Wading';
 import { Shift } from '../systems/Shift';
+import { Ambience, type AmbienceState } from '../systems/Ambience';
+import { Music, type MusicState } from '../systems/Music';
 import { SurfaceMap } from '../world/SurfaceMap';
-import { updateWind } from '../world/Wind';
+import { updateWind, windGustAt } from '../world/Wind';
 import type { LoungerSet, Pusher } from '../world/Loungers';
 import { CONFIG, WEAPONS } from './config';
 import type { WeaponId } from './config';
@@ -121,6 +123,19 @@ export class Game {
   readonly night: Night;
   /** Освещение комплекса ночью: бра, свет над входами, подсветка чаш (вечером погашено). */
   readonly nightLights: NightLights;
+  /**
+   * Фон по зонам (ветер, трасса, бассейны, струи, вентиляция, каменка, птицы к рассвету) и
+   * музыка волн — с 07.12.2026, синтезом; включаются с первым кликом (звук разрешён).
+   */
+  readonly ambience: Ambience;
+  readonly music = new Music();
+  private readonly ambState: AmbienceState = {
+    x: 0, y: 0, z: 0, fx: 0, fz: -1, indoor: false, sauna: false, swimming: false, gust: 1, hours: 0, duck: 1,
+  };
+  private readonly musicState: MusicState = { mode: 'calm', intensity: 0, wave: 0, hours: 0, duck: 1 };
+  /** Клетка (1 × 1 м и слой по высоте), для которой посчитан indoorLast; −1 — ещё не считали. */
+  private indoorKey = -1;
+  private indoorLast = false;
   /** С рассвета, с (−1 — смена ещё идёт). */
   private victoryT = -1;
   state: GameState = 'menu';
@@ -215,7 +230,14 @@ export class Game {
     this.pickups = new Pickups(this.scene, this.sound);
     this.weapon = new Weapon(this.effects, this.level, this.sound);
     this.surface = new SurfaceMap(this.level);
-    this.shells = new Shells(this.scene, this.level, this.surface, this.sound, this.effects);
+    this.ambience = new Ambience({
+      pools: this.level.pools,
+      waterY: this.level.waterY,
+      jets: this.level.jetSpots,
+      fence: FENCE,
+      roofed: (x, z, y) => this.surface.roofed(x, z, y),
+    });
+    this.shells =new Shells(this.scene, this.level, this.surface, this.sound, this.effects);
     // стекло бьётся (до прогрева шейдеров: осколки компилируются вместе с уровнем)
     this.glass = new Glass(this.scene, this.level, this.surface, this.sound, this.effects, this.player.position, this.touchMode);
     this.weapon.glass = this.glass;
@@ -265,7 +287,10 @@ export class Game {
     events.on('waveStarted', () => this.sound.sting());
     // добыча со смерти зомби (тело остаётся лежать — см. Zombie); лечение за зачистку волны
     events.on('zombieKilled', (x, y, z) => this.pickups.maybeDrop(x, y, z));
-    events.on('waveCleared', () => this.player.health.heal(CONFIG.waves.clearHeal));
+    events.on('waveCleared', () => {
+      this.player.health.heal(CONFIG.waves.clearHeal);
+      this.music.resolve(); // колокольчик ре мажор — волна позади
+    });
     this.player.health.onDeath(() => this.onGameOver());
 
     window.addEventListener('resize', () => {
@@ -279,6 +304,7 @@ export class Game {
 
     new CharacterSelect();
     this.setupMouseButton();
+    this.setupMusicButton();
     // меню оружия (B / И, на телефоне — кнопка ОРУЖИЕ): пока открыто — игра стоит, мышь свободна
     this.weaponMenu = new WeaponMenu({
       canOpen: () => this.state === 'playing' && !this.lastPaused && !this.player.health.isDead,
@@ -376,6 +402,94 @@ export class Game {
       sync();
     });
     sync();
+  }
+
+  /** Кнопка «МУЗЫКА: ВКЛ / ВЫКЛ» на заставке, паузе и итоговых экранах (то же — клавиша M). */
+  private setupMusicButton(): void {
+    const btn = document.getElementById('btn-music');
+    if (!btn) return;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation(); // не запускать игру кликом по кнопке
+      this.toggleMusic();
+      if (this.state === 'playing') this.freePause = true; // на паузе — остаёмся на паузе
+    });
+    this.syncMusicButton();
+  }
+
+  private syncMusicButton(): void {
+    const btn = document.getElementById('btn-music');
+    if (btn) btn.textContent = `МУЗЫКА: ${this.music.enabled ? 'ВКЛ' : 'ВЫКЛ'} ▸`;
+  }
+
+  private toggleMusic(): void {
+    this.music.enabled = !this.music.enabled;
+    Music.saveEnabled(this.music.enabled);
+    this.syncMusicButton();
+  }
+
+  /**
+   * Герой в помещении (для фона, с 07.12.2026): над головой крыша, и в 4 м от него на 7 сторонах
+   * из 8 — тоже крыша или до той точки стена (закрытая дверь). Под навесом, козырьком, карнизом,
+   * в открытой галерее — улица (с одной-двух сторон крыша кончается). Пересчёт — когда герой
+   * перешёл в другую клетку 1 × 1 м (или на другой этаж).
+   */
+  private indoorAt(x: number, y: number, z: number): boolean {
+    const key = ((Math.floor(x) + 2048) * 4096 + (Math.floor(z) + 2048)) * 64 + Math.floor(y + 8);
+    if (key === this.indoorKey) return this.indoorLast;
+    this.indoorKey = key;
+    let closed = 0;
+    const occ = this.sound.occluder;
+    if (occ && this.surface.roofed(x, z, y)) {
+      const h = y + 1.5;
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2;
+        const bx = x + Math.cos(ang) * 4;
+        const bz = z + Math.sin(ang) * 4;
+        if (this.surface.roofed(bx, bz, y) || occ(x, h, z, bx, h, bz) > 0) closed++;
+      }
+    }
+    this.indoorLast = closed >= 7;
+    return this.indoorLast;
+  }
+
+  /**
+   * Фон и музыка: включаются, когда звук разрешён (первый клик); слушатель — голова героя,
+   * лево/право — по взгляду камеры. На паузе и в меню оружия — тише.
+   */
+  private updateAudio(paused: boolean, inMenu: boolean): void {
+    const ctx = this.sound.context;
+    const out = this.sound.output;
+    if (!ctx || !out || !this.sound.ready) return;
+    if (!this.ambience.started) {
+      this.ambience.start(ctx, out);
+      this.music.start(ctx, out);
+    }
+    const p = this.player.position;
+    const a = this.ambState;
+    a.x = p.x;
+    a.y = p.y + 1.6;
+    a.z = p.z;
+    a.fx = this.earFwd.x;
+    a.fz = this.earFwd.z;
+    a.indoor = this.indoorAt(p.x, p.y, p.z);
+    a.sauna = this.level.roomIndex >= 0;
+    a.swimming = this.wasSwimming;
+    a.gust = windGustAt(this.clock.elapsedTime, p.x, p.z);
+    a.hours = this.shift.hours;
+    a.duck = paused || inMenu ? 0.45 : 1;
+    this.ambience.update(a);
+    const m = this.musicState;
+    const st = this.state;
+    const fighting = this.manager.wave > 0 && this.manager.remainingThreat > 0;
+    m.mode = st === 'playing' ? (fighting ? 'wave' : 'calm') : st === 'menu' ? 'calm' : 'over';
+    m.wave = this.manager.wave;
+    m.hours = this.shift.hours;
+    m.duck = paused || inMenu ? 0.35 : 1;
+    // напряжение: номер волны и зомби ближе 18 м
+    let near = 0;
+    for (const z of this.manager.zombies) if (!z.isDead && z.position.distanceToSquared(p) < 18 * 18) near++;
+    m.intensity = Math.min(1, 0.2 + 0.06 * this.manager.wave + 0.12 * near);
+    this.music.update(m);
   }
 
   /**
@@ -853,6 +967,8 @@ export class Game {
     this.camera.camera.getWorldDirection(this.earFwd);
     const ear = this.player.position;
     this.sound.setListener(ear.x, ear.y + 1.6, ear.z, this.earFwd.x, this.earFwd.z);
+    if (this.input.wasPressed('KeyM')) this.toggleMusic();
+    this.updateAudio(paused, inMenu);
     if (!inMenu) this.effects.update(dt);
     if (!inMenu && !paused) this.shells.update(dt, this.player.position);
     if (!inMenu && !paused) this.glass.update(dt);
