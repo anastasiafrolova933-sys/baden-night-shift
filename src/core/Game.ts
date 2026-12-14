@@ -564,7 +564,7 @@ export class Game {
     for (const id of ['explore', 'relocate']) document.getElementById(id)!.onclick = () => routes.showModal();
     document.getElementById('tour-close')!.onclick = () => routes.close();
     const stops: [string, number, number, number, number, number][] = [
-      ['Основной бассейн', 51.3, 0, -24.68, -0.49, -0.09],
+      ['Основной бассейн', 51.3, 0, -24.68, -1.05, -0.075],
       ['К барнхаусам', 75.65, 2.8, -10.14, 0, 0.015],
       ['Барнхаус № 1', 62.9, 3, -56, 0.78, -0.04],
       ['Над водопадом', 53, 3.04, -47, Math.PI, -0.29],

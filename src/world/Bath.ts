@@ -241,11 +241,11 @@ export function buildBath(surf: Surfaces): BathResult {
   use(kE);
   glazing(P4, Q2, 5.4); // второй коридор: витраж во всю высоту (фото с северной стороны)
   cladWall(Q2, A, []);
-  // Под купелями сплошной цоколь. Дверь к открытому бассейну выходит на наружное крыльцо.
+  // Со стороны открытого бассейна сплошной цоколь и витраж без двери.
   k.prism(IN, Mt.floor, [A, B, C, D], 0, AERO, { solid: true, uv: 1.2, shadow: false });
   k.polyCollide([A, B, C, D], 0, AERO);
   glazing(A, B, HALL_TOP, [], AERO);
-  glazing(B, C, HALL_TOP, [[3.9, 6.3, true]], AERO);
+  glazing(B, C, HALL_TOP, [], AERO);
   // Площадь РЗ лежит на отметке второго этажа. Дверь на длинной стороне витража
   // открывается на площадь, оставляя проход вдоль гидромассажной ванны.
   const mirror = surf.shine(Mt.glass.clone());
