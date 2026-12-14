@@ -316,8 +316,8 @@
     #char-back { font-size: 14px; color: #ffd589; letter-spacing: .16em; cursor: pointer; }
     #char-back:hover { text-decoration: underline; }
   </style>
-  <script type="module" crossorigin src="./assets/index-_RiRzz6x.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-Df1-D2fT.css">
+  <script type="module" crossorigin src="./assets/index-hmYzhmCp.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-BSNrMSx9.css">
 </head>
 <body>
   <div id="boot"><b>НОЧНАЯ <em>СМЕНА</em></b><i></i><span id="boot-stage">Загрузка</span></div>
@@ -384,7 +384,12 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.6"/><path d="M2 20v-1a7 5 0 0 1 14 0v1M16 5a3 3 0 0 1 0 6M18 15q4 1 4 5"/></svg>
           <span>Сетевая игра<small>Контроль · 2–4 игрока</small></span><i>›</i>
         </button>
+        <button id="explore">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17M15 5v17"/></svg>
+          <span>Прогулка<small>Выбрать место · Без зомби</small></span><i>›</i>
+        </button>
       </nav>
+      <button id="relocate">Выбрать другое место</button>
       <div id="match-options"><p id="pause-code"></p><button class="share">Копировать ссылку</button></div>
       <details id="help"><summary>Управление</summary><div id="overlay-controls">
         WASD — движение · SHIFT — бег · ПРОБЕЛ — прыжок<br />
@@ -401,6 +406,15 @@
       <div id="btn-music" title="Музыка волн (фоновые звуки остаются); в игре — клавиша M">МУЗЫКА: ВКЛ ▸</div>
       </div>
     </div>
+    <dialog id="routes" aria-labelledby="tour-title">
+      <button id="tour-close" aria-label="Закрыть">×</button>
+      <h2 id="tour-title">Прогулка</h2>
+      <p>Выбери, откуда начать. Сменить место можно в меню паузы.</p>
+      <div id="tour-grid"></div>
+      <label id="tour-light">Освещение
+        <select id="hour"><option value="0">Вечер</option><option value="4">Ночь</option><option value="8">Рассвет</option></select>
+      </label>
+    </dialog>
     <div id="charselect" class="hidden">
       <h2>ВЫБОР ПЕРСОНАЖА</h2>
       <div id="char-grid">
