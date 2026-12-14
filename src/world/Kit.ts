@@ -16,6 +16,7 @@ export interface KitOpts {
   collide?: boolean;
   uv?: number;          // метров на тайл (UV по мировым координатам)
   rotateUV?: boolean;
+  localUV?: boolean;     // держать шаг профиля при повороте дома
   solid?: boolean;      // в цели лучей (камера, пули); по умолчанию = collide
   shadow?: boolean;
 }
@@ -166,9 +167,10 @@ export class Kit {
    */
   obox(b: Batch, mat: THREE.Material, cx: number, cz: number, len: number, dep: number, y0: number, y1: number, ang: number, o: KitOpts = {}): void {
     const g = new THREE.BoxGeometry(len, y1 - y0, dep);
+    if (o.uv && o.localUV) applyWorldUV(g, new THREE.Vector3(0, (y0 + y1) / 2, 0), o.uv, o.rotateUV);
     g.rotateY(-ang);
     g.translate(cx, (y0 + y1) / 2, cz);
-    if (o.uv) applyWorldUV(g, new THREE.Vector3(), o.uv, o.rotateUV);
+    if (o.uv && !o.localUV) applyWorldUV(g, new THREE.Vector3(), o.uv, o.rotateUV);
     b.add(mat, g, o.solid ?? !!o.collide, o.shadow ?? true);
     if (o.collide) this.polyCollide(rectPoly(cx, cz, len, dep, ang), y0, y1);
   }

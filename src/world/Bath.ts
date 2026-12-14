@@ -1247,7 +1247,7 @@ function makeMaterials(surf: Surfaces) {
       return m;
     })(),
     glass: surf.clearGlass(),
-    glassIn: surf.clearGlass(),
+    glassIn: surf.clearGlass(true),
     frameBlack: std(0x17191c, 0.5, { metalness: 0.3 }),
     steel: surf.steel(),
     doorDark: std(0x2b2e33, 0.6),

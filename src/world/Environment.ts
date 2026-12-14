@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { clouds } from './WinterAir';
+import { WIND } from './Wind';
 
 // Небо и его отражения. Купол неба рисует один и тот же шейдер и в сцене, и в
 // «карте окружения» (PMREM) — по ней блестят сталь труб и поручней и стекло витражей.
@@ -21,6 +23,8 @@ export function createSkyMaterial(c: SkyColors): THREE.ShaderMaterial {
     depthWrite: false,
     fog: false,
     uniforms: {
+      veil: { value: clouds() },
+      clock: WIND.uniforms.uWindTime,
       top: { value: new THREE.Color(c.top) },
       mid: { value: new THREE.Color(c.mid) },
       horizon: { value: new THREE.Color(c.horizon) },
@@ -40,6 +44,8 @@ export function createSkyMaterial(c: SkyColors): THREE.ShaderMaterial {
         gl_Position = projectionMatrix * viewMatrix * wp;
       }`,
     fragmentShader: /* glsl */ `
+      uniform sampler2D veil;
+      uniform float clock;
       uniform vec3 top;
       uniform vec3 mid;
       uniform vec3 horizon;
@@ -64,6 +70,15 @@ export function createSkyMaterial(c: SkyColors): THREE.ShaderMaterial {
           float s = max(dot(az, normalize(glowDir.xz + vec2(1e-5))), 0.0);
           c += glow * (1.0 - smoothstep(-0.04, 0.4, h)) * (0.3 + 0.7 * s * s * s);
         }
+        // Тонкая облачность с разной скоростью двух слоёв и подсветкой со стороны зари.
+        vec2 uv = d.xz / (max(d.y, 0.) + .128) * .19;
+        vec2 wind = vec2(.00091,.00034) * clock;
+        float large = texture2D(veil, uv - wind).r;
+        float grain = texture2D(veil, uv * 3.2 - wind * 1.65).r;
+        float haze = smoothstep(.44, .75, .74 * large + .26 * grain) * smoothstep(.012,.19,h);
+        float rim = smoothstep(.21,.76,grain) * (1. - smoothstep(.52,.91,large));
+        vec3 cloud = mix(horizon, mid, .32) * (.8 + .44 * rim);
+        c = mix(c, cloud + glow * .25, haze * .72);
         // звёзды: в ячейке сетки на сфере — одна (или ни одной); не мельче пикселя — не мерцают
         if (stars > 0.0 && h > 0.0) {
           vec3 q = d * 150.0;
@@ -76,7 +91,7 @@ export function createSkyMaterial(c: SkyColors): THREE.ShaderMaterial {
             float r0 = 0.15 + 0.1 * b;
             float rad = max(r0, 0.6 * length(fwidth(q)));
             float k = (1.0 - smoothstep(0.0, rad, length(q - sp))) * (0.3 + 0.7 * b * b) * (r0 * r0) / (rad * rad);
-            c += vec3(0.86, 0.9, 1.0) * k * stars * smoothstep(0.03, 0.3, h);
+            c += vec3(0.86, 0.9, 1.0) * k * stars * (1. - haze * .88) * smoothstep(0.03, 0.3, h);
           }
         }
         // луна: диск с краем темнее и пятнами, вокруг — мягкое сияние

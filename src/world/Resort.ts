@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import type { Buildings } from './Buildings';
 import { firstBarn, lodge, firstContainer, buildings } from './BuildingList';
-import { Kit, type P2 } from './Kit';
+import { Kit, rectPoly, type P2 } from './Kit';
+import { CabinDetails } from './CabinDetails';
+import { Birches } from './Birches';
 import type { AABB } from './Level';
-import type { Halo } from './SceneLight';
-import type { Surfaces } from './Surfaces';
+import { sceneShader, type Halo } from './SceneLight';
+import { applyWorldUV, type Surfaces } from './Surfaces';
 import { terrainHeight } from './Terrain';
 import {
   cabins,
@@ -17,6 +19,23 @@ import {
 } from './ResidenceLayout';
 
 const V = THREE.Vector3;
+
+// У снеговой шапки свой силуэт и мягкий свес над краем крыши.
+function roofSnow(w: number, d: number, seed: number) {
+  const geo = new THREE.BoxGeometry(w, .166, d, 12, 2, 14);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const edge = Math.max(Math.abs(x) * 2 / w, Math.abs(z) * 2 / d);
+    const wave = .023 * Math.sin(seed + x * 2.71 + z * 3.2) + .019 * Math.cos(x * 6.78 + z * 1.74);
+    const rim = edge > .999 ? 1 : 0;
+    const swelling = rim * (.046 * (1 - (y / .083) ** 2) + wave);
+    pos.setXYZ(i, x + swelling * x * 2 / w,
+      y + wave * (y > 0 ? 1 : .35) - rim * .041, z + swelling * z * 2 / d);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
 const dark = 0x242830;
 const amber = 0xffb465;
 
@@ -36,6 +55,7 @@ export function resortSign(title: string) {
   g.fillText(title, 256, 56, 475);
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
   const sign = new THREE.MeshBasicMaterial({ map, toneMapped: false });
   sign.userData.fall = 2;
   return sign;
@@ -51,25 +71,16 @@ export class Resort {
   private steel = new THREE.MeshStandardMaterial({ color: dark, metalness: 0.37, roughness: 0.54 });
   private recess = new THREE.MeshStandardMaterial({ color: 0x171b23, roughness: 0.98 });
   private warm = new THREE.MeshBasicMaterial({ color: 0xffcf88 });
-  private window = new THREE.MeshStandardMaterial({
-    color: 0x426073,
-    roughness: 0.13,
-    metalness: 0.4,
-    emissive: 0x2d1f15,
-  });
-  private pane = new THREE.MeshStandardMaterial({
-    color: 0x6a4834,
-    emissive: 0xdd8443,
-    emissiveIntensity: 0.46,
-    roughness: 0.23,
-  });
-  private timber = this.s.material('cladding', 0xb28b6e);
+  private window = this.s.cabinGlass(true);
+  private details = new CabinDetails(this.s);
+  private timber = this.s.material('larch', 0xffe6ce);
   private roof = this.timber.clone();
-  private post = this.timber.clone();
+  private post = this.s.material('cladding', 0x997059).clone();
   private wood = this.s.material('planks', 0xb39784);
   private frosty = this.s.material('planks', 0xc2cbce).clone();
   private snow = this.s.material('snow');
-  private wall = this.s.material('siding', 0x555963);
+  private board = this.frosty.clone();
+  private wall = this.s.material('profile', 0x8c939b);
   private stone = this.s.material('tiles', 0x515969);
   private fall = { value: 0 };
   constructor(
@@ -81,26 +92,25 @@ export class Resort {
     this.steel.userData.fall = 2;
     this.roof.userData.fall = 3;
     // Иней скрывает цвет доски, оставляя фактуру на поверхности.
-    this.frosty.map = null;
-    const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 192;
-    const ctx = c.getContext('2d')!;
-    const shade = ctx.createLinearGradient(0, 0, 0, 192);
-    shade.addColorStop(0, '#805e47');
-    shade.addColorStop(0.24, '#fff2dc');
-    shade.addColorStop(0.66, '#daaf87');
-    shade.addColorStop(1, '#352f2d');
-    ctx.fillStyle = shade;
-    ctx.fillRect(0, 0, 128, 192);
-    for (let i = 0; i < 36; i++) {
-      ctx.fillStyle = 'rgba(62,37,29,' + (0.11 + 0.09 * Math.sin(i * 1.35)) + ')';
-      ctx.fillRect(i * 3.6, 0, 3.8, 192);
-    }
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.pane.emissiveMap = tex;
-    this.pane.emissiveIntensity = 0.9;
+    this.frosty.map = this.s.material('snow').map;
+    this.frosty.normalScale.set(.66, .66);
+    // Вдали шов уже пикселя. Интегрируем его по ширине пикселя вместо сотен тонких брусков.
+    this.board.copy(this.frosty);
+    this.board.onBeforeCompile = (sh, renderer) => {
+      sceneShader(this.board, sh, renderer);
+      if (!sh.vertexShader.includes('vSlPos')) return;
+      sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `
+        #include <map_fragment>
+        float boardId = (vSlPos.x + 16.75) / .285;
+        float px = max(.001, fwidth(boardId));
+        float seam = abs(fract(boardId + .5) - .5);
+        float shade = 1. - smoothstep(.005, .029 + px * .62, seam);
+        float grain = .5 + .5 * sin(floor(boardId) * 723.215);
+        float scuff = .5 + .5 * sin(vSlPos.z * 11. + 2. * sin(vSlPos.x * 2.1));
+        diffuseColor.rgb *= 1. - ( .055 * grain + shade * (.4 + .24 * scuff) * min(1., .055 / px) ) * (1. - smoothstep(.26, .72, px));
+      `);
+    };
+    this.s.shine(this.steel);
   }
   private homes: { id: number; kit: Kit; start: number; end: number; base: number }[] = [];
 
@@ -142,6 +152,8 @@ export class Resort {
     this.beach();
     this.park();
     flush(COURT_Y);
+    for (const [x, z, y, scale] of this.pines) this.drift(x, y, z, .77 * scale, .26 * scale, .68 * scale);
+    flush();
     // Ореолы уже подняты общим flush соответствующей зоны.
     for (const { id, kit, start, end, base } of this.homes) {
       const area = new THREE.Group();
@@ -150,7 +162,7 @@ export class Resort {
       area.traverse((o) => {
         if (!(o instanceof THREE.Mesh)) return;
         const m = o.material;
-        if (m === this.warm || m === this.pane || m === this.window) o.userData.fall = 1;
+        if (m === this.warm || m === this.window) o.userData.fall = 1;
         if (m === this.steel || m === this.post) o.userData.fall = 2;
         if (m === this.snow || m === this.roof) o.userData.fall = 3;
       });
@@ -176,8 +188,7 @@ export class Resort {
   ) {
     this.k.box(this.k.S, m, x - w / 2, x + w / 2, y, y + h, z - d / 2, z + d / 2, {
       collide,
-      uv: m === this.pane ? undefined : m === this.wall ? 1.8 : 2,
-      rotateUV: m === this.wall,
+      uv: m === this.window || m.userData.panelUV ? undefined : m === this.wall ? 2.45 : 1.8,
     });
   }
   private color(geo: THREE.BufferGeometry, tint: number, solid = false) {
@@ -245,7 +256,13 @@ export class Resort {
   }
   private deck(x: number, z: number, w: number, d: number, y: number) {
     this.box(this.wood, x, y - 0.22, z, w, 0.16, d);
-    this.box(this.frosty, x, y - 0.06, z, w, 0.06, d, true);
+    if (w > 50) {
+      for (let i = 1; i < w - 1; i += 1.64) {
+        const u = x - w / 2 + i;
+        this.drift(u, y, z + d / 2 - .025, 1.24, .085 + .042 * Math.sin(u), .22 + .075 * Math.cos(u));
+      }
+    }
+    this.box(w > 50 ? this.board : this.frosty, x, y - 0.06, z, w, 0.06, d, true);
   }
   private lamp(x: number, z: number, y: number) {
     this.box(this.steel, x, y, z, 0.14, 2.38, 0.14, true);
@@ -368,7 +385,7 @@ export class Resort {
         });
         if (i !== 3) this.trees.push([x - 5.22, z - 6.1]);
         this.trees.push([x + 4.8, z - 10.65]);
-        this.birch(x + 4.24, z - 3.1, y - 0.2, i + j);
+        this.birch(x + 5.18, z - 3.84, y - 0.06, i + j);
         if (i % 2 === 0) this.lamp(x - 3.7, z - 1.54, y - 0.14);
       }
     }
@@ -400,34 +417,24 @@ export class Resort {
       }
     });
   }
-  private birch(x: number, z: number, y: number, seed: number) {
-    const h = 7.6 + Math.sin(seed) * 1.3;
-    this.color(new THREE.CylinderGeometry(0.09, 0.2, h, 8).translate(x, y + h / 2, z), 0xd6d2c8);
-    this.k.addCol(x - 0.16, x + 0.16, y, y + h, z - 0.16, z + 0.16);
-    for (let i = 0; i < 17; i++) {
-      const a = i * 4.27 + seed,
-        t = i / 17,
-        r = 0.196 - 0.107 * t;
-      this.color(
-        new THREE.CylinderGeometry(
-          r + 0.01,
-          r + 0.014,
-          0.035 + 0.06 * Math.abs(Math.sin(a)),
-          6,
-          1,
-          true,
-          a,
-          2.7
-        ).translate(x, y + t * h, z),
-        0x433d3d
-      );
-      if (i < 10) continue;
-      const p = new V(x, y + t * h, z),
-        q = p.clone().add(new V(Math.sin(a) * 1.1, 1.5, Math.cos(a) * 1.35));
-      this.k.beam(this.k.S, this.steel, p, q, 0.047, 0.044);
-      for (const d of [-1, 1])
-        this.k.beam(this.k.S, this.steel, q, q.clone().add(new V(0.6 * d, 0.7, d * 0.3)), 0.019, 0.02);
+  private drift(x: number, y: number, z: number, w: number, h: number, d: number) {
+    const geo = new THREE.SphereGeometry(1, 13, 6, 0, Math.PI * 2, 0, Math.PI * .61);
+    const a = geo.attributes.position;
+    for (let i = 0; i < a.count; i++) {
+      const px = a.getX(i), pz = a.getZ(i);
+      const k = .94 + .18 * Math.sin(x + px * 6.5 + pz * 7.3) + .08 * Math.cos(z + px * 9.5 - pz * 4.3);
+      a.setXYZ(i, x + px * w * k, y - .018 + a.getY(i) * k * h, z + pz * d * k);
     }
+    geo.computeVertexNormals();
+    applyWorldUV(geo, new V(), 1.65);
+    this.k.S.add(this.snow, geo, false, false);
+  }
+  private birches = new Birches();
+  private birch(x: number, z: number, y: number, seed: number) {
+    this.birches.build(this.k, x, y, z, seed);
+    this.k.addCol(x - .16, x + .16, y, y + 7.6, z - .16, z + .16);
+    // Намёт у основания сглаживает переход от ствола к снегу.
+    this.drift(x, y, z, .69, .21, .53);
   }
   // Локальная ось +Z направлена с веранды к дорожке. Восточные дома развёрнуты к пляжу.
   private house(x: number, z: number, y: number, quarter: number, id: number, log = false) {
@@ -457,7 +464,20 @@ export class Resort {
       roof = log ? 5.3 : 3.58;
     const floor = 0.63;
     const wall = id ? this.wall : this.timber;
-    box(wall, 0, 0.51, -0.85, w * 2, roof - 0.51, 6.1, true);
+    // Контур дома оставляем прежним. За порталом — ниша глубиной 1,5 м.
+    const [cx, cz] = at(0, -.85);
+    k.addCol(cx - (c ? w : 3.05), cx + (c ? w : 3.05), y + .51, y + roof, cz - (c ? 3.05 : w), cz + (c ? 3.05 : w));
+    box(wall, 0, .51, -1.65, w * 2, roof - .51, 4.5, true);
+    for (const i of [-1, 1]) {
+      box(wall, i * (w - .16), .51, 1.4, .32, roof - .51, 1.6, true);
+      box(this.post, i * (w - .09), .56, 2.23, .18, roof - .56, .17);
+      box(this.steel, i * (w + .015), .54, -3.84, .04, roof - .54, .14);
+      box(this.roof, i * (w + .025), roof - .11, -.83, .16, .15, 6.38);
+    }
+    box(this.timber, 0, 3.12, 1.39, w * 2 - .64, roof - 3.12, 1.62);
+    box(this.wood, 0, .48, 1.39, w * 2 - .64, .15, 1.62);
+    box(this.recess, 0, .63, .645, w * 2 - .64, 2.53, .07);
+    this.details.lounge(box, id, 0, 2.28, .63, w * 2 - .64, 2.49);
     box(this.timber, 0, 0.39, 3.05, w * 2 + 0.18, 0.24, 1.9, true);
     box(this.wood, 0, 0.38, -0.88, 2 * w + 0.2, 0.13, 6.2);
     // Веранды на металлических сваях с крестовыми связями и светом под свесом.
@@ -472,18 +492,20 @@ export class Resort {
       const bulb = p(1.62 * i, roof - 0.33, 3.14);
       box(this.steel, 1.62 * i, roof - 0.32, 3.14, 0.058, 0.7, 0.058);
       this.glow(bulb.x, bulb.y, bulb.z, 0.133);
-      box(this.window, u + i * 0.14, 1.29, -1.35, 0.04, 1.31, 2.26);
-      box(this.steel, u + i * 0.17, 1.29, -1.35, 0.035, 1.31, 0.07);
+      // Боковое окно с металлической коробкой, отливом и тонкой шапкой снега.
+      box(this.steel, i * (w + .035), 1.18, -1.35, .086, 1.53, 2.47);
+      box(this.window, i * (w + .085), 1.255, -1.35, .035, 1.38, 2.32);
+      box(this.steel, i * (w + .115), 1.255, -1.35, .042, 1.38, .054);
+      box(this.post, i * (w + .078), 1.135, -1.35, .225, .067, 2.58);
+      box(this.post, i * (w + .085), 2.68, -1.35, .24, .076, 2.61);
     }
-    if (log) for (let i = 0; i < 19; i++) box(this.wood, 0, 0.65 + i * 0.24, -0.85, 2 * w + 0.18, 0.17, 6.18);
-    box(this.recess, 0, 0.65, 2.21, 2 * w - 0.53, 2.52, 0.035);
-    box(this.steel, 0, 0.65, 2.25, 2 * w - 0.53, 2.52, 0.1);
-    const panel = (2 * w - 0.72) / 5;
+    if (log) for (let i = 0; i < 19; i++) {
+      for (const sign of [-1, 1]) box(this.wood, sign * w, .65 + i * .24, -.86, .17, .17, 6.15);
+    }
     for (let i = -2; i <= 2; i++) {
-      box((i + id) % 3 === 0 ? this.window : this.pane, i * panel, 0.75, 2.32, panel - 0.09, 2.29, 0.047);
-      box(this.post, i * panel, 2.63, 2.36, panel, 0.057, 0.075);
+      const t = i * 1.09;
+      box(this.roof, t, roof + (w - Math.abs(t)) * .36 - .14, 3.34, .095, .14, 2.36);
     }
-    box(this.steel, 0.35, 1.47, 2.39, 0.05, 0.57, 0.07);
     for (const i of [-1, 1]) {
       const lng = w + 0.45,
         rise = lng * 0.36;
@@ -494,10 +516,14 @@ export class Resort {
       shape.closePath();
       if (i === 1) {
         const g = new THREE.ExtrudeGeometry(shape, { depth: 6.14, bevelEnabled: false });
-        k.S.add(wall, g.translate(0, 0, -3.91).rotateY(ang).translate(x, y, z), true, true);
+        g.translate(0, 0, -3.91);
+        applyWorldUV(g, new V(), 2.45);
+        k.S.add(wall, g.rotateY(ang).translate(x, y, z), true, true);
       }
       for (const layer of [0, 0.16]) {
-        const geom = new THREE.BoxGeometry(Math.hypot(lng, rise) + 0.06, layer ? 0.13 : 0.21, 8.94);
+        const geom = layer ? roofSnow(Math.hypot(lng, rise) + .14, 9.08, id + i)
+          : new THREE.BoxGeometry(Math.hypot(lng, rise) + .06, .21, 8.94);
+        applyWorldUV(geom, new V(), 2);
         geom
           .rotateZ(-i * Math.atan(0.36))
           .translate((i * lng) / 2, roof + rise * 0.5 + layer, 0)
@@ -527,13 +553,13 @@ export class Resort {
       [60.69, -1.55],
       [60.88, -5.64],
     ];
-    k.prism(k.S, this.s.material('tiles', 0xe8ecf1), footprint, 2.52, 2.8, { solid: true, uv: 1.04 });
+    k.prism(k.S, this.s.material('tiles', 0xd0d5d9), footprint, 2.52, 2.814, { solid: true, uv: 1.25 });
     k.polyCollide(footprint, 2.52, 2.8);
     this.box(this.wood, 73.75, 0, -9.06, 10.5, 2.52, 14.95, true);
     for (const z of [-15.95, -8, -2.14]) this.box(this.steel, 63.29, 0, z, 0.21, 2.52, 0.21, true);
     this.rail([61.14, -1.69], [75.55, -1.69], COURT_Y);
     // Вровень с площадью, без спуска перед входами в РЗ.
-    this.box(this.s.material('tiles', 0xe8ecf1), 81.2, 2.765, -9.05, 4.42, 0.054, 14.99);
+    this.box(this.s.material('tiles', 0xd0d5d9), 81.2, 2.765, -9.05, 4.42, 0.049, 14.99);
     this.unit(2, () => {
       this.sign(61.11, 5.54, -3.5, 'БАННЫЙ КОМПЛЕКС', 'e', 2.81);
       this.sign(62.65, 5.56, -13.35, 'АЭРО • ГИДРО', 'e', 2.2);
@@ -588,34 +614,46 @@ export class Resort {
       solid = false
     ) => {
       const [a, j] = at(u, v);
-      k.obox(k.S, m, a, j, w, d, h, h + H, -yaw, { collide: solid, uv: 2 });
+      k.obox(k.S, m, a, j, w, d, h, h + H, -yaw, {
+        collide: solid, uv: m === this.window || m.userData.panelUV ? undefined : 2.35, localUV: true,
+      });
     };
-    const cream = this.s.material('stone', 0xe8c993);
-    const rib = this.s.material('stone', 0xcfb681);
+    const cream = this.s.material('profile', 0xffdfae);
+    cream.color.setHex(0xffdfae).multiplyScalar(5.4);
+    cream.metalness = .18;
     b(this.wood, 0, 0, 0.98, 9.82, 0.54, 5.57, true);
     b(this.frosty, 0, 0.54, 2.7, 9.8, 0.06, 2.14, true);
-    b(cream, 0, 0.54, 0, 9.66, 2.69, 3.54, true);
-    for (let i = 0; i < 36; i++) {
-      const u = -4.68 + i * 0.265;
-      b(rib, u, 0.55, 1.773, 0.05, 2.65, 0.042);
-      b(rib, u, 0.55, -1.773, 0.055, 2.65, 0.042);
-    }
+    const [cx, cz] = at(0, 0);
+    k.polyCollide(rectPoly(cx, cz, 9.66, 3.54, -yaw), .54, 3.23);
+    b(cream, 0, .54, -.787, 9.66, 2.69, 1.966, true);
+    b(cream, -3.29, .54, .983, 3.08, 2.69, 1.574, true);
+    b(cream, 4.33, .54, .983, 1, 2.69, 1.574, true);
+    b(cream, 1.04, 2.94, .983, 5.58, .29, 1.574);
+    b(this.wood, 1.04, .54, .983, 5.58, .07, 1.574);
+    b(this.recess, 1.04, .61, .22, 5.58, 2.33, .044);
+    this.details.lounge(b, id, 1.04, 1.84, .61, 5.58, 2.33);
     for (const u of [-4.84, 4.84]) {
+      for (const v of [-1.74, 1.74]) b(this.steel, u, .54, v, .077, 2.66, .117);
+      b(this.post, u, 1.15, 0, .26, .091, 2.02);
+      b(this.steel, u, 2.75, 0, .19, .085, 2.03);
       b(this.recess, u, 1.25, 0, 0.044, 1.5, 1.87);
       b(this.steel, u, 1.25, 0, 0.075, 1.5, 1.87);
       b(this.window, u + Math.sign(u) * 0.046, 1.32, 0, 0.03, 1.36, 1.72);
       b(this.steel, u + Math.sign(u) * 0.068, 1.32, 0, 0.04, 1.36, 0.055);
     }
     b(this.roof, 0, 3.18, 0.99, 10.04, 0.12, 5.91);
-    b(this.snow, 0, 3.3, 0.99, 10.12, 0.148, 6.01);
+    const top = roofSnow(10.24, 6.09, id);
+    const [tx0, tz0] = at(0, .99);
+    applyWorldUV(top, new V(), 2);
+    k.S.add(this.snow, top.rotateY(yaw).translate(tx0, 3.377, tz0), false, true);
     for (const u of [-4.75, -1.7, 0.98, 3.1, 4.76]) b(this.steel, u, 0.58, 3.61, 0.066, 2.61, 0.081);
-    for (const u of [-1.22, 0.19, 1.22, 2.25, 3.28]) {
-      b(this.recess, u, 0.6, 1.808, 0.98, 2.2, 0.023);
-      b(this.steel, u, 0.6, 1.823, 1, 2.23, 0.085);
-      b((id + Math.round(u)) % 4 === 0 ? this.pane : this.window, u, 0.68, 1.88, 0.9, 2.074, 0.042);
-      b(this.steel, u, 1.65, 1.916, 0.94, 0.045, 0.045);
-    }
-    b(this.steel, -0.88, 1.44, 1.96, 0.044, 0.4, 0.074);
+    b(this.steel, 0, 3.12, 3.935, 10.1, .151, .099);
+    for (let j = 0; j < 9; j++)
+      b(this.roof, j * 1.18 - 4.72, 3.09, 2.82, .083, .096, 2.18);
+    b(this.steel, -2.52, .66, 1.825, 1.02, 2.29, .079);
+    b(this.timber, -2.52, .71, 1.876, .929, 2.19, .067);
+    b(this.window, -2.52, 1.41, 1.93, .69, 1.31, .035);
+    b(this.steel, -2.16, 1.47, 1.97, .035, .36, .053);
     b(this.steel, -1.22, 0.61, 2.21, 1.06, 0.023, 0.55);
     this.rail(at(1, 3.6), at(4.76, 3.6), 0.61);
     for (let i = 0; i < 8; i++) b(this.post, 3.33 + i * 0.19, 0.61, 3.64, 0.138, 2.6, 0.068);
@@ -647,7 +685,7 @@ export class Resort {
     const path = this.s.material('tiles', 0xd3dce3);
     // Плитка без порогов от обеих дверей, затем одна дорожка вдоль веранд.
     // Одна полоса на каждый путь, чтобы на поворотах не мерцали наложенные плитки.
-    let surface = 0.008;
+    let surface = 0.022;
     const trace = (points: P2[], width: number, mat: THREE.Material = path) => {
       const normals = points
         .slice(1)

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MAIN_ONLY_LAYER } from '../world/layers';
 import { SKY_LIGHT } from '../world/SkyLight';
 import { WIND, windGustAt } from '../world/Wind';
+import { dustMap } from '../world/WinterAir';
 
 /** Свет неба сейчас (ночью меньше): брызги, кровь, пыль и следы не светятся в темноте (Night.ts). */
 const skyLight = (): number => SKY_LIGHT.uniforms.uSkyLight.value;
@@ -245,10 +246,20 @@ export class Effects {
   dust(at: THREE.Vector3, stage = 4) {
     const snow = stage === 3, frame = stage === 2;
     const wind = WIND.speed * windGustAt(WIND.uniforms.uWindTime.value, at.x, at.z);
-    this.puff(at, snow ? 0xd8e7f7 : frame ? 0xbfc4c8 : 0xddd4c6,
-      frame ? 0.42 : 1.1, frame ? 0.68 : 1.7, frame ? 0.58 : 0.78, snow ? 3.2 : 2.7);
+    const scale = frame ? 1.25 : snow ? 2.75 : 3.1;
+    const duration = (frame ? 1.05 : snow ? 2.1 : 3.65) * (.8 + .4 * Math.random());
+    const opacity = frame ? .54 : .87;
+    const mat = new THREE.SpriteMaterial({
+      map: dustMap(), color: snow ? 0xdfebfc : frame ? 0xc3c5ca : 0xb9ac9c,
+      opacity, rotation: Math.random() * Math.PI * 2, depthWrite: false,
+    });
+    mat.color.multiplyScalar(skyLight());
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.copy(at);
+    sprite.scale.setScalar(scale);
+    this.add(sprite, duration, opacity, frame ? 2 : 3.35, scale);
     this.list[this.list.length - 1].vel = new THREE.Vector3(
-      WIND.dir.x * wind, snow ? 0.46 : 0.86, WIND.dir.y * wind
+      WIND.dir.x * wind + Math.random() * .5 - .25, snow ? .46 : .84, WIND.dir.y * wind + Math.random() * .5 - .25
     );
   }
 
@@ -399,7 +410,14 @@ export class Effects {
       const mat = fx.obj.material as THREE.Material;
       mat.opacity = k * fx.baseOpacity;
       if (fx.grow > 0) fx.obj.scale.setScalar(fx.baseScale * (1 + fx.grow * (1 - k)));
-      if (fx.vel) fx.obj.position.addScaledVector(fx.vel, dt);
+      if (fx.vel) {
+        fx.obj.position.addScaledVector(fx.vel, dt);
+        if (fx.obj instanceof THREE.Sprite && fx.obj.material.map === dustMap()) {
+          fx.obj.material.rotation += dt * .14;
+          fx.vel.y *= Math.exp(-.32 * dt);
+          mat.opacity = fx.baseOpacity * THREE.MathUtils.smoothstep(k, .02, .83);
+        }
+      }
     }
 
     for (let i = this.particles.length - 1; i >= 0; i--) {

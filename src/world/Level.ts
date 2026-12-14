@@ -50,8 +50,8 @@ export const ATMOSPHERE = {
   skyMid: 0x8fa9d9,
   skyHorizon: 0xe6cfc0,  // тёплая полоса у горизонта
   fog: 0xd6cdd0,         // в тон горизонту: дальние сосны и забор тают в дымке
-  fogNear: 30,
-  fogFar: 150,
+  fogNear: 18,
+  fogFar: 113,
   hemiSky: 0xc4d4ff,
   hemiGround: 0x6a5a48,
   hemiIntensity: 2.0,
@@ -876,6 +876,13 @@ export class Level {
       const pine = rnd() < 0.55;
       const far = off > 14; // вдали от забора — без теней (теневая камера ездит за игроком)
       spots.push({ x, z, y: terrainHeight(x, z), kind: pine ? 'pine' : 'spruce', scale: pine ? 0.8 + rnd() * 0.4 : 0.85 + rnd() * 0.55, far });
+    }
+    // Второй план за верхним рядом домов. Высокие сосны с просветами между группами.
+    for (let i = 0; i < (this.lowSpec ? 42 : 85); i++) {
+      const x = -24 + rnd() * 107, z = -93 - rnd() * 24;
+      const pine = rnd() < .61;
+      spots.push({ x, z, y: terrainHeight(x, z) - .2, far: true, kind: pine ? 'pine' : 'spruce',
+        scale: (pine ? 1.1 : .98) + .57 * rnd() });
     }
     this.group.add(new Forest(spots, this.lowSpec).group);
   }

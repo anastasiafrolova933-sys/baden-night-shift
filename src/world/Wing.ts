@@ -1009,7 +1009,7 @@ function makeMaterials(surf: Surfaces) {
     duct: std(0xa9aeb3, 0.45, { emissive: 0x15161a }),
     painted: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, emissive: 0x1a1612 }),
     frosted: new THREE.MeshStandardMaterial({ color: 0xdfe8ee, transparent: true, opacity: 0.6, roughness: 0.6, depthWrite: false }),
-    glassIn: surf.clearGlass(),
+    glassIn: surf.clearGlass(true),
     grille: std(0x3a3d42, 0.7),
     blue: std(0x6f9fd8, 0.6, { emissive: 0x0c1626 }),
     grayPanel: std(0x8b9096, 0.8, { emissive: 0x16171a }),

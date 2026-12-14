@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import type { Level } from './Level';
+import { SKY_LIGHT } from './SkyLight';
+
+export const winterPanorama = { value: null as THREE.DataTexture | null };
 import { buildNightMap, type NightMap } from './NightMap';
 
 /**
@@ -140,6 +143,8 @@ function planeTexture(data: Uint8Array<ArrayBuffer>, nx: number, nz: number): TH
  * (~380 лишних вызовов GL на кадр — на «телефоне» −15…20 % к/с, замер 07.12.2026).
  */
 const U = {
+  wetSky: winterPanorama,
+  wetDay: SKY_LIGHT.uniforms.uSkyLight,
   slLamps: { value: Array.from({ length: SL_MAX }, () => ({ pos: new THREE.Vector4(), col: new THREE.Vector3() })) },
   slCount: { value: 0 },
   slVol: { value: volumeTexture(new Uint8Array([0, 255, 0, 128]), 1, 1, 1) },
@@ -192,6 +197,10 @@ uniform sampler2D slNight;
 uniform vec2 slNightK;
 #ifdef SL_WEAR
 uniform float slWearK;
+#ifdef SL_PAVING
+  uniform sampler2D wetSky;
+  uniform float wetDay;
+#endif
 float slHash( vec2 p ) {
 	vec3 q = fract( p.xyx * 0.1031 );
 	q += dot( q, q.yzx + 33.33 );
@@ -281,6 +290,13 @@ if ( slIn * slWearK > 0.0 ) {
 	// воды — наледь. Сверху мокнет всё (и крыльцо), стены — только снизу
 	float slW = slWet * mix( 1.0 - smoothstep( 0.2, 0.6, slH ), 1.0, slUp ) * slK;
 	float slFilm = slUp * smoothstep( 0.45, 0.7, slW + ( slN - 0.5 ) * 0.5 );
+	#ifdef SL_PAVING
+		// Частично оттаявшее мощение. Рваный край остаётся на месте при движении камеры.
+		float thaw = smoothstep(.49, .67, .56 * slN + .44 * slN2 + .08 * slNoise(slQ * 5.7));
+		float slMelt = thaw * slUp * slOut * slK * (1. - smoothstep(.22, .58, slH));
+		slW = max(slW, slMelt * .76);
+		slFilm = max(slFilm, slMelt * .86);
+	#endif
 	float slIce = slOut * slUp * smoothstep( 0.05, 0.3, slW ) * ( 1.0 - smoothstep( 0.45, 0.65, slW ) ) * smoothstep( 0.45, 0.7, slN );
 	diffuseColor.rgb *= 1.0 - 0.5 * slW * ( 1.0 - slIce );
 	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.22, 0.27, 0.32 ), slIce * 0.4 );
@@ -338,6 +354,15 @@ if ( slIn * slWearK > 0.0 ) {
 			float slFr = 0.02 + 0.98 * pow( 1.0 - max( dot( slNg, slE ), 0.0 ), 5.0 );
 			vec3 slRw = reflect( - slE, slNg );
 			vec3 slSkyL = mix( hemisphereLights[ 0 ].groundColor, hemisphereLights[ 0 ].skyColor, smoothstep( -0.05, 0.35, slRw.y ) ) * RECIPROCAL_PI;
+			#ifdef SL_PAVING
+				vec3 winterDir = reflect(-slE, normalize(mix(slNg, slNw, .072)));
+				vec2 wetUv = vec2(atan(winterDir.z,winterDir.x)*.15915494+.53,
+					asin(clamp(winterDir.y,-.999,.999))*.31830989+.5);
+				vec3 blur = textureLod(wetSky, wetUv, 1.7 + slN * 1.2).rgb;
+				blur = blur / (1.5 + blur) * vec3(.58,.68,.82) * wetDay;
+				slSkyL = mix(slSkyL, blur, slOut);
+				slFr = .048 + .67 * pow(1.0 - clamp(dot(slNg,slE), 0.0, 1.0), 3.);
+			#endif
 			reflectedLight.indirectSpecular += slSkyL * ( slFr * slGloss );
 		}
 	#endif
@@ -443,7 +468,7 @@ export function sceneShader(mat: THREE.Material, shader: ShaderLike, renderer: T
     .replace('#include <common>', '#include <common>\nvarying vec3 vSlPos;')
     .replace('#include <worldpos_vertex>', VERT_POS);
   const fs = shader.fragmentShader
-    .replace('#include <common>', `#include <common>\n${wear ? '#define SL_WEAR\n' : ''}${snowField ? '#define SL_SNOWFIELD\n' : ''}${FRAG_DECL}`)
+    .replace('#include <common>', `#include <common>\n${wear ? '#define SL_WEAR\n' : ''}${snowField ? '#define SL_SNOWFIELD\n' : ''}${wear && mat.userData.paving ? '#define SL_PAVING\n' : ''}${FRAG_DECL}`)
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${FRAG_SAMPLE}`)
     .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>\n${FRAG_LAMPS}`)
     .replace('#include <aomap_fragment>', `#include <aomap_fragment>\n${FRAG_AO}`);
@@ -483,7 +508,7 @@ export function installSceneLight(renderer: THREE.WebGLRenderer): void {
   const baseKey = proto.customProgramCacheKey;
   proto.customProgramCacheKey = function (this: THREE.Material) {
     const u = this.userData;
-    return baseKey.call(this) + (u.slWear === true ? (u.slSnowField === true ? '|wear-snow' : '|wear') : '');
+    return baseKey.call(this) + (u.paving ? '|paving' : '') + (u.slWear === true ? (u.slSnowField === true ? '|wear-snow' : '|wear') : '');
   };
   const tm = THREE.ShaderChunk.tonemapping_pars_fragment;
   const line = 'vec3 CustomToneMapping( vec3 color ) { return color; }';

@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { sceneShader, winterPanorama } from './SceneLight';
+import { SKY_LIGHT } from './SkyLight';
 
 // Материалы поверхностей уровня. Текстуры — CC0 с Poly Haven (public/textures/SOURCES.md),
 // фасадные панели рисуются на canvas. Один материал на вид поверхности (и оттенок) —
@@ -7,7 +10,7 @@ import * as THREE from 'three';
 // UV считаются по мировым координатам (applyWorldUV): текстура лежит «в метрах» и
 // одинаково крупная на любом боксе, а соседние боксы продолжают рисунок без шва.
 
-export type SurfaceKind = 'planks' | 'tiles' | 'cladding' | 'snow' | 'stone' | 'panels' | 'siding';
+export type SurfaceKind = 'planks' | 'tiles' | 'cladding' | 'snow' | 'stone' | 'panels' | 'siding' | 'larch' | 'profile';
 /** Остекление: витраж фасада (модули 1,5 м) или двустворчатая дверь на всю ширину. */
 export type GlassKind = 'facade' | 'door';
 
@@ -20,6 +23,8 @@ interface SurfaceDef {
 }
 
 const DEFS: Record<SurfaceKind, SurfaceDef> = {
+  larch: { file: 'wood_plank_wall', scale: 1.8, normalScale: 0.88 },
+  profile: { file: 'corrugated_iron_02', scale: 2.45, normalScale: 0.52 },
   planks: { file: 'weathered_planks', scale: 2 },           // настил, сауна, забор, ящики
   tiles: { file: 'large_grey_tiles', scale: 3 },            // плиты у бассейнов, площадь
   cladding: { file: 'synthetic_wood', scale: 2 },           // обшивка корпуса
@@ -36,6 +41,66 @@ export class Surfaces {
   /** Блестящие материалы (сталь, стекло): им нужна карта окружения, иначе металл чёрный. */
   private readonly shiny: THREE.MeshStandardMaterial[] = [];
   private envMap: THREE.Texture | null = null;
+  private forest = winterPanorama;
+
+  // Дальний план в стекле. Вектор отражения вычисляется для каждого фрагмента,
+  // общая зимняя панорама загружается один раз, вторая камера не нужна.
+  private winterGlass(m: THREE.MeshStandardMaterial, kind: 'facade' | 'clear' | 'cabin' | 'dark') {
+    m.onBeforeCompile = (sh, renderer) => {
+      sceneShader(m, sh, renderer);
+      if (!sh.vertexShader.includes('vSlPos')) return;
+      const house = kind === 'dark' || kind === 'cabin';
+      if (house) {
+        sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 paneUV;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\npaneUV = uv;');
+      }
+      sh.uniforms.winterSky = this.forest;
+      Object.assign(sh.uniforms, SKY_LIGHT.uniforms);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+        ${house ? 'varying vec2 paneUV;' : ''}
+        uniform sampler2D winterSky;
+        uniform float uSkyLight;`)
+        .replace('#include <opaque_fragment>', `
+          vec3 toEye = normalize(vViewPosition);
+          vec3 rDir = inverseTransformDirection(reflect(-toEye, normal), viewMatrix);
+          float angle = pow(1.0 - clamp(abs(dot(toEye,normal)), 0.0, 1.0), 3.);
+          vec2 pano = vec2(atan(rDir.z, rDir.x) * .15915494 + .53,
+                           asin(clamp(rDir.y, -.999, .999)) * .31830989 + .50);
+          vec3 winter = textureLod(winterSky, pano, .18 + .70 * angle).rgb;
+          winter = winter / (2.15 + winter) * vec3(.46, .55, .66) * uSkyLight;
+          float amount = ${kind === 'clear' ? '.63' : kind === 'dark' ? '.61' : '.51'} + .32 * angle;
+          ${kind === 'facade' ? 'amount *= smoothstep(.015,.085,diffuseColor.r);' : ''}
+          ${kind === 'clear' || kind === 'cabin' ? 'diffuseColor.a = min(.72, diffuseColor.a + angle * .33);' : ''}
+          outgoingLight = mix(outgoingLight, winter, amount);
+          ${house ? `
+            // Уплотнитель, отражение рамы и чуть запотевший нижний край.
+            vec2 edge = min(paneUV, 1. - paneUV) * vec2(.85,1.4);
+            float rim = min(edge.x,edge.y);
+            float fr = .5 + .31 * sin(38. * paneUV.x) + .13 * sin(112. * paneUV.x);
+            float ice = 1. - smoothstep(.008,.053 + .081 * fr, paneUV.y);
+            outgoingLight = mix(outgoingLight, vec3(.17,.21,.24) * uSkyLight, ice * .42);
+            outgoingLight *= .38 + .62 * smoothstep(.003,.035,rim);
+            diffuseColor.a = max(diffuseColor.a, .75 * (1. - smoothstep(.005, .029, rim)));
+          ` : ''}
+          #include <opaque_fragment>`);
+    };
+    m.customProgramCacheKey = () => 'winter-glass-' + kind;
+    this.addShiny(m);
+    return m;
+  }
+
+  cabinGlass(dark: boolean) {
+    const key = dark ? 'dark' : 'cabin';
+    const cached = this.materials.get(key);
+    if (cached) return cached;
+    const m = new THREE.MeshStandardMaterial({
+      color: dark ? 0x131e26 : 0x466175, roughness: .085, metalness: .26,
+      depthWrite: dark, transparent: !dark, opacity: dark ? 1 : .35, envMapIntensity: .3,
+    });
+    m.userData.fall = 1;
+    this.materials.set(key, m);
+    return this.winterGlass(m, key);
+  }
 
   /** Нержавейка массажных труб и поручней. */
   steel(): THREE.MeshStandardMaterial {
@@ -49,13 +114,14 @@ export class Surfaces {
   }
 
   /** Прозрачное стекло витражей и дверей здания: почти прозрачное, блестит небом. */
-  clearGlass(): THREE.MeshStandardMaterial {
-    const cached = this.materials.get('clearGlass');
+  clearGlass(indoor = false): THREE.MeshStandardMaterial {
+    const key = indoor ? 'partition' : 'clearGlass';
+    const cached = this.materials.get(key);
     if (cached) return cached;
     const m = new THREE.MeshStandardMaterial({
       color: 0xa8c2d2,
       transparent: true,
-      opacity: 0.2,
+      opacity: indoor ? .18 : .28,
       roughness: 0.04,
       metalness: 0.1,
       side: THREE.DoubleSide,
@@ -63,8 +129,9 @@ export class Surfaces {
       envMapIntensity: 1.2,
     });
     m.userData.hit = 'glass';
-    this.materials.set('clearGlass', m);
-    this.addShiny(m);
+    this.materials.set(key, m);
+    if (indoor) this.addShiny(m);
+    else this.winterGlass(m, 'clear');
     return m;
   }
 
@@ -93,6 +160,14 @@ export class Surfaces {
   /** Отражения неба для стали и стекла (вызывается, когда есть рендерер). */
   setEnvMap(tex: THREE.Texture): void {
     this.envMap = tex;
+    if (!this.forest.value) {
+      this.forest.value = new RGBELoader().load('textures/snowy_forest_path_01_1k.hdr', map => {
+        map.wrapS = THREE.RepeatWrapping;
+        map.generateMipmaps = true;
+        map.minFilter = THREE.LinearMipmapLinearFilter;
+        map.needsUpdate = true;
+      });
+    }
     for (const m of this.shiny) {
       m.envMap = tex;
       m.needsUpdate = true;
@@ -147,8 +222,9 @@ export class Surfaces {
     const d = DEFS[kind];
     const m = new THREE.MeshStandardMaterial({ color: tint ?? d.color ?? 0xffffff, roughness: 1, metalness: 0 });
     // вид поверхности для попаданий (Weapon): снег, дерево, металл, камень
-    m.userData.hit = { planks: 'wood', cladding: 'wood', snow: 'snow', siding: 'metal', tiles: 'stone', stone: 'stone', panels: 'stone' }[kind];
-    m.userData.dust = { planks: 0x8b6b4a, cladding: 0x7a5a3c, snow: 0xf2f6ff, siding: 0x5a6068, tiles: 0xb9b6b0, stone: 0xd3d5d6, panels: 0xd8d6d2 }[kind];
+    m.userData.hit = { larch: 'wood', profile: 'metal', planks: 'wood', cladding: 'wood', snow: 'snow', siding: 'metal', tiles: 'stone', stone: 'stone', panels: 'stone' }[kind];
+    m.userData.dust = { larch: 0x705038, profile: 0x606468, planks: 0x8b6b4a, cladding: 0x7a5a3c, snow: 0xf2f6ff, siding: 0x5a6068, tiles: 0xb9b6b0, stone: 0xd3d5d6, panels: 0xd8d6d2 }[kind];
+    if (kind === 'tiles') m.userData.paving = true;
     if (kind === 'panels') {
       m.map = panelTexture();
       m.roughness = 0.5;
@@ -163,6 +239,12 @@ export class Surfaces {
       m.normalMap = this.texture(`${d.file}_nor_gl_1k.jpg`, false);
       m.roughnessMap = this.texture(`${d.file}_rough_1k.jpg`, false);
       if (d.normalScale !== undefined) m.normalScale.setScalar(d.normalScale);
+      if (kind === 'profile') {
+        m.metalness = 0.34;
+        m.roughness = 0.79;
+        this.addShiny(m);
+      }
+      if (kind === 'larch') m.color.multiplyScalar(1.54);
     }
     this.materials.set(key, m);
     return m;
@@ -202,8 +284,7 @@ export class Surfaces {
     });
     m.userData.hit = 'glass';
     this.materials.set(key, m);
-    this.addShiny(m);
-    return m;
+    return this.winterGlass(m, 'facade');
   }
 
   private readonly glassCanvases = new Map<GlassKind, { color: HTMLCanvasElement; glow: HTMLCanvasElement }>();

@@ -143,6 +143,7 @@ export class Game {
   private victoryT = -1;
   state: GameState = 'menu';
   exploring = false;
+  private photoPending = false;
   readonly debug = new URLSearchParams(location.search).has('debug');
   /** Сенсорный режим: без pointer lock, с виртуальным управлением. */
   touchMode = Game.detectTouch();
@@ -162,11 +163,8 @@ export class Game {
   private readonly earFwd = new THREE.Vector3();
   /** Пауза по Esc, когда мышь не захвачена (input.freeMouse): выходить из захвата нечем. */
   private freePause = false;
-  /**
-   * Адаптивное разрешение: если кадров стабильно < 48/с, внутреннее разрешение
-   * снижается ступенью 0,15 (не ниже 0,6), при запасе (> 57/с три замера подряд) —
-   * возвращается. Окно 2 с; пропуски кадров (свёрнутая вкладка) замер сбрасывают.
-   */
+  // В режиме «Чётко» частота кадров не меняет детализацию кадра.
+  private quality: 'sharp' | 'auto' | 'eco' = this.touchMode ? 'auto' : 'sharp';
   private res = { max: 1, cur: 1, frames: 0, time: 0, good: 0 };
   private menuT = 0;
   private readonly menuTmp = new THREE.Vector3();
@@ -201,11 +199,14 @@ export class Game {
   private constructor(container: HTMLElement, renderer: THREE.WebGLRenderer, level: Level) {
     this.renderer = renderer;
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.res.max = this.res.cur = Math.min(window.devicePixelRatio, this.touchMode ? 1.5 : 2);
+    try {
+      const mode = localStorage.getItem('baden-graphics');
+      if (mode === 'sharp' || mode === 'auto' || mode === 'eco') this.quality = mode;
+    } catch { /* Хранилище браузера отключено. */ }
+    this.res.max = this.res.cur = this.resolution();
     this.renderer.setPixelRatio(this.res.cur);
     this.renderer.shadowMap.enabled = true;
-    // обычный PCF: края теней чуть жёстче мягкого, но кадр на ~8 % дешевле
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.type = this.touchMode ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     // карту теней перерисовываем сами — через кадр: статичные тени стоят на месте, а
     // при автообновлении её заново рисовал и вложенный рендер отражения воды (2 раза за кадр)
     this.renderer.shadowMap.autoUpdate = false;
@@ -311,8 +312,7 @@ export class Game {
     window.addEventListener('resize', () => {
       cam.aspect = window.innerWidth / window.innerHeight;
       cam.updateProjectionMatrix();
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
-      this.level.onResize(this.renderer.getPixelRatio());
+      this.resizeWorld();
     });
 
     document.getElementById('solo')!.onclick = () => this.onOverlayClick();
@@ -331,6 +331,19 @@ export class Game {
     new CharacterSelect();
     this.setupMouseButton();
     this.setupMusicButton();
+    const quality = document.getElementById('btn-quality')!;
+    const label = () => {
+      const mode = { sharp: 'Чётко', auto: 'Авто', eco: 'Эко' }[this.quality];
+      quality.textContent = 'Графика · ' + mode + ' ▸';
+      quality.setAttribute('aria-label', 'Графика, ' + mode);
+    };
+    quality.onclick = () => {
+      this.quality = this.quality === 'sharp' ? 'auto' : this.quality === 'auto' ? 'eco' : 'sharp';
+      try { localStorage.setItem('baden-graphics', this.quality); } catch { /* приватный режим */ }
+      this.resizeWorld();
+      label();
+    };
+    label();
     // меню оружия (B / И, на телефоне — кнопка ОРУЖИЕ): пока открыто — игра стоит, мышь свободна
     this.weaponMenu = new WeaponMenu({
       canOpen: () => this.state === 'playing' && !this.exploring && !this.lastPaused && !this.player.health.isDead,
@@ -563,6 +576,7 @@ export class Game {
 
   private setupTour() {
     const routes = document.getElementById('routes') as HTMLDialogElement;
+    document.getElementById('photo')!.onclick = () => { this.photoPending = true; };
     const hour = document.getElementById('hour') as HTMLSelectElement;
     for (const id of ['explore', 'relocate']) document.getElementById(id)!.onclick = () => routes.showModal();
     document.getElementById('tour-close')!.onclick = () => routes.close();
@@ -894,7 +908,27 @@ export class Game {
     if (dist < 45) this.sound.groan(Math.max(0.15, 1 - dist / 45), this.voiceAt.set(p.x, p.y + 1.6, p.z), z.voice);
   }
 
+  private resolution() {
+    const dpr = window.devicePixelRatio || 1;
+    const pixels = Math.max(1, window.innerWidth * window.innerHeight);
+    if (this.quality === 'eco') return Math.min(1, Math.max(0.65, Math.sqrt(1100000 / pixels)));
+    if (this.quality === 'auto') return Math.min(Math.max(1, dpr), this.touchMode ? 1.5 : 2);
+    // Сглаживание тонких кромок за счёт запаса пикселей на обычном дисплее.
+    const cap = Math.sqrt((this.touchMode ? 3200000 : 5100000) / pixels);
+    return Math.max(1, Math.min(cap, Math.max(1.25, dpr), this.touchMode ? 2 : 2.25));
+  }
+
+  private resizeWorld() {
+    const a = this.res;
+    a.max = a.cur = this.resolution();
+    a.time = a.good = a.frames = 0;
+    this.renderer.setPixelRatio(a.cur);
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.level.onResize(a.cur);
+  }
+
   private adaptResolution(rawDt: number): void {
+    if (this.quality !== 'auto') return;
     const a = this.res;
     if (this.debug || rawDt > 0.25) { a.frames = 0; a.time = 0; return; } // автотесты — фиксированное разрешение
     a.frames++;
@@ -904,12 +938,12 @@ export class Game {
     a.frames = 0;
     a.time = 0;
     let next = a.cur;
-    if (fps < 48 && a.cur > 0.6) {
-      next = Math.max(0.6, a.cur - 0.15);
+    if (fps < 42 && a.cur > 0.9) {
+      next = Math.max(0.9, a.cur - 0.12);
       a.good = 0;
     } else if (fps > 57 && a.cur < a.max) {
       if (++a.good >= 3) {
-        next = Math.min(a.max, a.cur + 0.15);
+        next = Math.min(a.max, a.cur + 0.12);
         a.good = 0;
       }
     } else {
@@ -1085,13 +1119,41 @@ export class Game {
       clock: this.shift.clock(),
       shiftK: this.shift.progress,
     });
+    if (this.exploring && this.input.wasPressed('KeyP') && !document.querySelector('dialog[open]')) this.photoPending = true;
     this.input.endFrame();
     // свет — по часам смены (сам пересчитывается раз в ~0,15 с)
     this.night.apply(this.shift.hours);
     if ((this.shadowFrame++ & 1) === 0) this.renderer.shadowMap.needsUpdate = true;
     this.scene.updateMatrixWorld();
     syncLamps(this.camera.camera.position); // фонари, свет зала, вспышка — в шейдеры
+    if (this.exploring && this.photoPending) {
+      this.photoPending = false;
+      this.takePhoto();
+    }
     this.renderer.render(this.scene, this.camera.camera);
+  }
+
+  // Копируем только 3D-кадр. После снимка восстанавливаем обычную сцену до показа игроку.
+  private takePhoto() {
+    const { renderer, player } = this;
+    const visible = player.mesh.visible;
+    try {
+      player.mesh.visible = false;
+      renderer.shadowMap.needsUpdate = true;
+      renderer.render(this.scene, this.camera.camera);
+      renderer.domElement.toBlob(blob => {
+        if (!blob) return;
+        const link = document.createElement('a');
+        const url = URL.createObjectURL(blob);
+        link.href = url;
+        link.download = 'Baden-' + Date.now() + '.jpg';
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+      }, 'image/jpeg', .96);
+    } finally {
+      player.mesh.visible = visible;
+      renderer.shadowMap.needsUpdate = true;
+    }
   }
 
   /** Кто толкает шезлонги и подвижные предметы: живой герой и живые зомби (объекты переиспользуются). */

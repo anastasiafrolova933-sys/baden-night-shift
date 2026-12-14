@@ -394,10 +394,14 @@
           <span>Прогулка<small>Выбрать место · Без зомби</small></span><i>›</i>
         </button>
       </nav>
-      <button id="relocate">Выбрать другое место</button>
+      <div id="walk-actions">
+        <button id="relocate">Выбрать другое место</button>
+        <button id="photo" title="Сохранить кадр без героя и интерфейса (P)">Сохранить кадр</button>
+      </div>
       <div id="match-options"><p id="pause-code"></p><button class="share">Копировать ссылку</button></div>
       <details id="help"><summary>Управление</summary><div id="overlay-controls">
         F (А) — импульс · Стёкла → каркас → крыша → стены<br />
+        P (З) — сохранить кадр без героя в режиме «Прогулка»<br />
         WASD — движение · SHIFT — бег · ПРОБЕЛ — прыжок<br />
         ЛКМ — огонь · ПКМ — прицел · R — перезарядка · E — дверь<br />
         B (И) — меню оружия · 1–5 или колесо мыши — сменить оружие<br />
@@ -409,6 +413,7 @@
       <div id="tools">
       <div id="btn-char">ПЕРСОНАЖ: АРТЁМ ▸</div>
       <div id="btn-mouse" title="Если камера не крутится мышью или дёргается (удалённый рабочий стол) — выберите «без захвата»">МЫШЬ: С ЗАХВАТОМ ▸</div>
+      <button type="button" id="btn-quality" title="Чётко — высокое разрешение, Авто — подстройка по частоте кадров, Эко — экономия ресурсов">Графика</button>
       <div id="btn-music" title="Музыка волн (фоновые звуки остаются); в игре — клавиша M">МУЗЫКА: ВКЛ ▸</div>
       </div>
     </div>
