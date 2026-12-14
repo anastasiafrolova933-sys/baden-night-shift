@@ -245,11 +245,29 @@ export function buildBath(surf: Surfaces): BathResult {
   k.polyCollide([A, B, C, D], 0, AERO);
   glazing(A, B, HALL_TOP, [], AERO);
   glazing(B, C, HALL_TOP, [[3.9, 6.3, true]], AERO);
-  glazing(C, D, HALL_TOP, [], AERO);
+  // Площадь РЗ лежит на отметке второго этажа. Дверь на длинной стороне витража
+  // открывается на площадь, оставляя проход вдоль гидромассажной ванны.
+  const mirror = surf.shine(Mt.glass.clone());
+  mirror.color.setHex(0x7094a8);
+  mirror.opacity = .51;
+  mirror.metalness = .7;
+  mirror.envMapIntensity = 1.36;
+  glazing(C, D, HALL_TOP, [[2.03, 4.35, true]], AERO, mirror, true);
   // Две независимые двери восточного фасада, на уровне моря и на верхней площадке.
   const de = (s: number) => lerp(D, E, s / Math.hypot(E[0] - D[0], E[1] - D[1]));
   cladWall(de(5.4), E, [], [[0.6, 3]]);
-  glazing(D, de(5.4), ROOF, [[0.48, 3.6, true]], AERO);
+  glazing(D, de(5.4), HALL_TOP, [[0.48, 3.6, true]], AERO, mirror);
+  k.seg(S, Mt.frameBlack, C, D, 8.35, 8.62, .26);
+  k.seg(S, Mt.frameBlack, D, de(5.4), 8.35, 8.62, .26);
+  k.seg(S, Mt.snow, C, D, 8.62, 8.71, .29);
+  k.seg(S, Mt.snow, D, de(5.4), 8.62, 8.71, .29);
+  // Возврат витража над скатом кровли БК.
+  const end = de(5.4);
+  const back: P2 = [end[0] - 3.2, end[1] - .18];
+  const corner: P2 = [D[0] - 3.2, D[1] - .18];
+  k.seg(S, Mt.clad, end, back, 5.98, 8.61, .19);
+  k.seg(S, Mt.clad, back, corner, 5.98, 8.61, .19);
+  k.prism(S, Mt.snowRoof, [D, end, back, corner], 8.55, 8.69, {uv: 2});
   k.box(IN, Mt.granite, 59.65, 61.2, FLOOR, AERO, -5.35, -1.6, { collide: true });
   k.plane(IN, resortSign('ВЫХОД  •  РЕЗИДЕНЦИЯ'), 2.9, 0.43, 60.58, 5.55, -3.48, 'w');
   cladWall(E, F, [[1.5, 3.5], [4.2, 6.2]]);
@@ -537,10 +555,10 @@ export function buildBath(surf: Surfaces): BathResult {
     const nN: P2 = norm([B[0] - A[0], B[1] - A[1]]);
     const at = (across: number, along: number): P2 => [A[0] + e[0] * across + nN[0] * along, A[1] + e[1] * across + nN[1] * along];
     const rot = Math.atan2(e[1], e[0]);
-    const [lx, lz] = at(7.3, 5.75);
+    const [lx, lz] = at(7, 5.75);
     pools.push({ spec: { x: lx, z: lz, base: AERO, w: 2.6, d: 8.5, depth: 1.1, radius: 0.25, rot }, rimW: 0.3, rimH: 0.2 });
     for (const along of [3.2, 8.3]) {
-      const [fx, fz] = at(7.3, along);
+      const [fx, fz] = at(7, along);
       foam.push({ x: fx, z: fz, r: 1.5 });
     }
     for (const along of [3.4, 6.6]) {
@@ -647,7 +665,7 @@ export function buildBath(surf: Surfaces): BathResult {
    * doors: [s0, s1, open] — проём (open: распахнутые створки, прохода не закрывает) или
    * закрытая дверь в раме.
    */
-  function glazing(a: P2, c: P2, top: number, doors: Array<[number, number, boolean]> = [], base = 0): void {
+  function glazing(a: P2, c: P2, top: number, doors: Array<[number, number, boolean]> = [], base = 0, glass = Mt.glass, outside = false): void {
     if (base > 0) k.seg(S, Mt.clad, a, c, 0, base, 0.25, { uv: surf.scale('siding'), collide: true });
     const len = Math.hypot(c[0] - a[0], c[1] - a[1]);
     const u: P2 = [(c[0] - a[0]) / len, (c[1] - a[1]) / len];
@@ -657,18 +675,19 @@ export function buildBath(surf: Surfaces): BathResult {
     let s = 0;
     for (const [o0, o1] of [...openings, [len, len] as P2]) {
       if (o0 > s + 0.02) {
-        k.seg(S, Mt.glass, at(s), at(o0), base + FLOOR, top, 0.04, { solid: true, shadow: false });
+        k.seg(S, glass, at(s), at(o0), base + FLOOR, top, 0.04, { solid: true, shadow: false });
         k.seg(S, Mt.frameBlack, at(s), at(o0), base + FLOOR, base + FLOOR + 0.08, 0.12, { shadow: false });
         k.segCollide(at(s), at(o0), base, Math.max(top, ROOF), 0.4);
       }
       s = o1;
     }
     for (const [o0, o1] of openings) {
-      k.seg(S, Mt.glass, at(o0), at(o1), base + 2.6, top, 0.04, { solid: true, shadow: false });
+      k.seg(S, glass, at(o0), at(o1), base + 2.6, top, 0.04, { solid: true, shadow: false });
       k.seg(S, Mt.frameBlack, at(o0), at(o1), base + 2.5, base + 2.6, 0.16, { shadow: false });
       k.segCollide(at(o0), at(o1), base + 2.5, Math.max(top, ROOF), 0.4);
-      // две створки, распахнуты внутрь (Doors.ts: игрок может закрыть)
+      // Две створки с общей ручкой управления.
       const ni = inwardNormal(a, c, BATH_OUTLINE);
+      if (outside) { ni[0] *= -1; ni[1] *= -1; }
       const w = (o1 - o0) / 2 - 0.04;
       const pair = `bk-${a[0].toFixed(1)}-${o0.toFixed(1)}`;
       doorSpecs.push(

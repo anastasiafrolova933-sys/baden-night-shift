@@ -72,7 +72,7 @@ export function terrainHeight(x: number, z: number): number {
     return 2.85 * rise + 2.3 * Math.min(1, Math.max(0, (-z - 67) / 6));
   }
   // Пляж поднимается над площадью РЗ и плавно спускается к дороге.
-  if (x > 98) return 2.25 * Math.max(0, Math.min(1, (x - 98) / 6, (24 - z) / 7, (z + 30) / 7, (140 - x) / 7));
+  if (x > 95) return 3.45 * Math.max(0, Math.min(1, (x - 95) / 9, (26 - z) / 9, (z + 27) / 8, (140 - x) / 8));
   if (z <= TERRACE_Z || !pointIn(x, z, LOW_ZONE)) return 0;
   let t = 1;
   for (const s of SLOPES) t = Math.min(t, distSeg(x, z, s.a, s.b) / s.w);
@@ -133,7 +133,7 @@ function axis(ranges: Array<[number, number, number]>, extra: number[] = []): nu
  */
 export function buildTerrainGeometry(road: (x: number, z: number) => number, uvScale: number): THREE.BufferGeometry {
   const xs = axis([
-    [-160, -44, 8], [-44, -30, 2], [-30, -17.5, 0.5], [-17.5, -8.5, 0.25], [-8.5, -6, 0.5], [-6, 20, 4], [20, 45, 1], [45, 98, 4], [98, 140, 1], [140, 260, 6],
+    [-160, -44, 8], [-44, -30, 2], [-30, -17.5, 0.5], [-17.5, -8.5, 0.25], [-8.5, -6, 0.5], [-6, 20, 4], [20, 45, 1], [45, 95, 4], [95, 140, 1], [140, 260, 6],
   ]);
   const zs = axis([
     [-180, -74, 6], [-74, -48, 0.5], [-48, -10, 1], [-10, 22, 0.5], [22, 40, 1], [40, 170, 6],

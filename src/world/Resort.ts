@@ -31,6 +31,8 @@ export function resortSign(title: string) {
 // Все настилы и ступени имеют физическую опору. Геометрия объединяется по материалу.
 export class Resort {
   readonly trees: P2[] = [];
+  readonly pines: [number, number, number, number][] = [];
+  private blue = new THREE.MeshStandardMaterial({ color: 0x18619a, metalness: 0.3, roughness: 0.36 });
   private paint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.73 });
   private k = new Kit(this.paint);
   private steel = new THREE.MeshStandardMaterial({ color: dark, metalness: 0.37, roughness: 0.54 });
@@ -172,7 +174,7 @@ export class Resort {
         cz = z + (dz * (i + 0.5)) / n;
       const w = dx ? Math.abs(dx) / n : width,
         d = dz ? Math.abs(dz) / n : width;
-      const bottom = dz === 0 && n > 10 ? low : y - 0.245;
+      const bottom = (n > 10 && dx !== 0) || low === 0 ? low : y - 0.245;
       this.box(this.wood, cx, bottom, cz, w, y - 0.025 - bottom, d);
       this.box(this.frosty, cx, y - 0.025, cz, w, 0.025, d);
       this.k.addCol(cx - w / 2, cx + w / 2, low - 0.05, y, cz - d / 2, cz + d / 2);
@@ -284,7 +286,7 @@ export class Resort {
     for (const x of [-9, 1, 12, 22, 44.7, 51.9, 60.9])
       this.birch(x, -53.8, x > 42 ? 2.95 : terrainHeight(x, -53.8), Math.round(x));
     for (let i = 0; i < 14; i++) {
-      this.trees.push([69.22 + Math.sin(i) * 0.45, -83 + i * 3.98]);
+      if (i < 7) this.trees.push([69.22 + Math.sin(i) * 0.45, -83 + i * 3.98]);
       this.trees.push([-15 + i * 6.28, -86 + Math.sin(i)]);
     }
     for (const x of [5, 10, 15, 20]) {
@@ -425,63 +427,192 @@ export class Resort {
     this.rail([59.7, -20.3], [59.7, -17.26], 2.8);
     this.rail([48.84, -20.3], [55.84, -20.3], 0, 2.8, false);
     this.sign(57.7, 3.61, -20.42, 'АЭРО • ГИДРО', 'n', 2.75);
-    // Проход на уровне земли под мостом вдоль фасада БК.
-    this.deck(66.55, -3.55, 11.3, 3.72, 2.8);
-    for (const z of [-5.3, -1.8]) {
-      this.rail([61.28, z], [72.19, z], 2.8);
-      this.rail([72.19, z], [79.19, z], 2.8, 0, false);
-      for (const x of [63.6, 68.2, 72.05]) this.box(this.steel, x, 0, z, 0.21, 2.67, 0.21, true);
-    }
-    this.steps(79.2, -3.55, -7, 0, 3.69, 0, 2.8, 14);
-    this.box(this.wood, 75.6, 0, -3.55, 6.8, 0.18, 3.68);
+    // Снаружи витража земля на уровне второго этажа. Под краем площади
+    // остаётся проход на первом этаже вдоль старого восточного фасада.
+    const k = this.k;
+    const footprint: P2[] = [
+      [62.72, -16.55],
+      [79, -16.55],
+      [79, -1.55],
+      [60.69, -1.55],
+      [60.88, -5.64],
+    ];
+    k.prism(k.S, this.s.material('tiles', 0xe8ecf1), footprint, 2.52, 2.8, { solid: true, uv: 1.04 });
+    k.polyCollide(footprint, 2.52, 2.8);
+    this.box(this.wood, 73.75, 0, -9.06, 10.5, 2.52, 14.95, true);
+    for (const z of [-15.95, -8, -2.14]) this.box(this.steel, 63.29, 0, z, 0.21, 2.52, 0.21, true);
+    this.rail([61.14, -1.69], [70.08, -1.69], 2.8);
+    this.rail([76.08, -1.69], [78.92, -1.69], 2.8);
+    this.rail([78.92, -16.35], [78.92, -6.5], 2.8);
+    this.steps(73.08, 5.45, 0, -7, 6, 0, 2.8, 14);
+    this.steps(86, -4.04, -7, 0, 4.96, 0, 2.8, 14);
+    for (const z of [-6.53, -1.6]) this.rail([79, z], [86, z], 2.8, 0, false);
     this.sign(61.11, 5.54, -3.5, 'БАННЫЙ КОМПЛЕКС', 'e', 2.81);
-    this.box(this.s.material('tiles', 0xc7c8ca), 86.8, -0.028, -3.55, 22.7, 0.064, 12.42);
-    for (const x of [79.7, 89.8, 96.2]) for (const z of [-9.24, 2.1]) this.lamp(x, z, 0.035);
-    this.sign(81, 2.32, 0.61, 'ПЛЯЖ   ↑     АКВАПАРК   →', 'w', 3.65);
-    this.box(this.timber, 81.1, 1.95, 0.61, 0.16, 0.74, 3.83);
-    for (const z of [-1, 2.22]) this.box(this.steel, 81.1, 0, z, 0.12, 2.1, 0.12, true);
-    this.sign(96.9, 2.22, -7.72, 'РЕЗИДЕНЦИЯ', 'w', 3.7);
-    this.box(this.timber, 96.99, 1.85, -7.72, 0.16, 0.75, 3.96);
-    for (const z of [-9.4, -6.03]) this.box(this.steel, 97, 0, z, 0.15, 2, 0.15, true);
+    // Невысокое крыльцо вдоль стекла, скамья и урна у двери.
+    k.seg(k.S, this.frosty, [63.6, -16.46], [61.82, -5.8], 2.806, 2.936, 1.66, { collide: true, uv: 1.9 });
+    this.sign(62.65, 5.56, -13.35, 'АЭРО • ГИДРО', 'e', 2.2);
+    for (const z of [-14.95, -15.99]) {
+      this.box(this.steel, 64.16, 2.8, z, 0.41, 0.42, 0.07);
+      this.box(this.steel, 63.95, 2.8, z, 0.063, 0.87, 0.073);
+    }
+    for (let i = 0; i < 3; i++) {
+      this.box(this.timber, 63.96 + 0.16 * i, 3.21, -15.47, 0.14, 0.07, 1.54);
+      this.box(this.timber, 63.93, 3.39 + 0.135 * i, -15.47, 0.07, 0.111, 1.54);
+    }
+    this.box(this.wood, 64.31, 2.8, -16.3, 0.42, 0.67, 0.42, true);
+    this.box(this.steel, 64.31, 3.47, -16.3, 0.46, 0.05, 0.46);
+    this.pines.push([66.5, -15.35, 2.79, 1.05], [69.18, -16.27, 2.79, 1.15], [78.3, -13.42, 2.8, 1.2]);
+    // Ступени справа от двери. Верхняя тропа возвращается к настилу над бассейном.
+    this.steps(71.46, -16.55, 0, -3, 14.85, 2.8, 3.8, 6);
+    this.box(this.wood, 71.46, 3.43, -20.56, 14.85, 0.29, 2.02, true);
+    this.box(this.snow, 71.46, 3.72, -20.56, 14.85, 0.08, 2.02, true);
+    this.rail([64.15, -16.58], [64.15, -19.58], 2.8, 3.8, false);
+    this.rail([64.16, -19.58], [64.16, -21.45], 3.8);
+    this.rail([64.16, -21.45], [68.44, -21.45], 3.8);
+    this.box(this.wood, 73.7, 0, -35.16, 10.4, 5.19, 19.18, true);
+    this.box(this.snow, 73.7, 5.19, -35.16, 10.4, 0.11, 19.18, true);
+    this.box(this.wood, 71.19, 0, -23.57, 5.38, 4.98, 4, true);
+    this.box(this.snow, 71.19, 4.98, -23.57, 5.38, 0.32, 4, true);
+    this.steps(75.69, -21.57, 0, -4, 3.57, 3.8, 5.3, 8);
+    this.deck(75.69, -35.1, 3.58, 19.1, 5.34);
+    this.steps(75.69, -50.75, 0, 6, 3.57, 3, 5.3, 12);
+    this.deck(75.69, -52.48, 3.57, 3.46, 3);
+    for (const x of [74.18, 77.2]) {
+      for (const z of [-53.75, -50.75, -48.25, -45.75]) {
+        const ground = terrainHeight(x, z) - 0.1;
+        const top = 2.86 + (Math.max(0, z + 50.75) * 2.3) / 6;
+        this.box(this.timber, x, ground, z, 0.18, top - ground, 0.18, true);
+      }
+      k.beam(k.S, this.timber, new V(x, 2.77, -50.75), new V(x, 5.07, -44.75), 0.18, 0.27);
+    }
+    this.rail([77.44, -50.75], [77.44, -44.75], 3, 5.3, false);
+    this.rail([77.44, -54.1], [77.44, -50.75], 3);
+    this.deck(70.29, -53, 7.23, 2.38, 3);
+    this.deck(67.04, -54.4, 2.18, 3.69, 3);
+    this.rail([68.58, -24.83], [68.58, -44.49], 5.3);
+    this.rail([77.48, -25.6], [77.48, -44.52], 5.34);
+    this.rail([67.6, -51.87], [74.02, -51.87], 3);
+    this.house(71.88, -30.58, 5.3, 0, 0);
+    this.house(71.88, -40.46, 5.3, 0, 0);
+    this.pines.push(
+      [69.35, -25.48, 5.3, 1.1],
+      [78.1, -28.3, 5.3, 1.22],
+      [78.1, -36, 5.3, 1.14],
+      [70.2, -20.4, 3.8, 1.15]
+    );
+    for (const z of [-20, -29, -38]) this.lamp(78, z, z === -20 ? 3.8 : 5.3);
+    this.box(this.s.material('tiles', 0xc7c8ca), 90.4, -0.028, -3.55, 9.21, 0.064, 12.42);
+    for (const x of [87.5, 94.1]) for (const z of [-9.24, 2.1]) this.lamp(x, z, 0.035);
+    this.sign(94.43, 2.14, -7.76, 'РЕЗИДЕНЦИЯ', 'w', 3.65);
+    this.box(this.timber, 94.54, 1.78, -7.76, 0.16, 0.74, 3.83);
+    for (const z of [-9.35, -6.16]) this.box(this.steel, 94.54, 0, z, 0.12, 2.07, 0.12, true);
   }
+  // Жилые модули у пляжа. Длинная сторона и веранда развёрнуты к дорожке.
+  private container(x: number, z: number, turn: number, id: number) {
+    const k = this.k;
+    const c = Math.round(Math.cos((turn * Math.PI) / 2)),
+      s = Math.round(Math.sin((turn * Math.PI) / 2));
+    const at = (u: number, v: number): P2 => [x + c * u + s * v, z - s * u + c * v];
+    const b = (
+      m: THREE.Material,
+      u: number,
+      h: number,
+      v: number,
+      w: number,
+      H: number,
+      d: number,
+      solid = false
+    ) => {
+      const [a, j] = at(u, v);
+      this.box(m, a, h, j, c ? w : d, H, c ? d : w, solid);
+    };
+    const cream = this.s.material('stone', 0xe8c993);
+    const rib = this.s.material('stone', 0xcfb681);
+    b(this.wood, 0, 0, 0.98, 9.82, 0.54, 5.57, true);
+    b(this.frosty, 0, 0.54, 2.7, 9.8, 0.06, 2.14, true);
+    b(cream, 0, 0.54, 0, 9.66, 2.69, 3.54, true);
+    for (let i = 0; i < 36; i++) {
+      const u = -4.68 + i * 0.265;
+      b(rib, u, 0.55, 1.773, 0.05, 2.65, 0.042);
+      b(rib, u, 0.55, -1.773, 0.055, 2.65, 0.042);
+    }
+    for (const u of [-4.84, 4.84]) {
+      b(this.steel, u, 1.25, 0, 0.075, 1.5, 1.87);
+      b(this.window, u + Math.sign(u) * 0.046, 1.32, 0, 0.03, 1.36, 1.72);
+      b(this.steel, u + Math.sign(u) * 0.068, 1.32, 0, 0.04, 1.36, 0.055);
+    }
+    b(this.timber, 0, 3.18, 0.99, 10.04, 0.12, 5.91);
+    b(this.snow, 0, 3.3, 0.99, 10.12, 0.148, 6.01);
+    for (const u of [-4.75, -1.7, 0.98, 3.1, 4.76]) b(this.steel, u, 0.58, 3.61, 0.066, 2.61, 0.081);
+    for (const u of [-1.22, 0.19, 1.22, 2.25, 3.28]) {
+      b(this.steel, u, 0.6, 1.823, 1, 2.23, 0.085);
+      b((id + Math.round(u)) % 4 === 0 ? this.pane : this.window, u, 0.68, 1.88, 0.9, 2.074, 0.042);
+      b(this.steel, u, 1.65, 1.916, 0.94, 0.045, 0.045);
+    }
+    b(this.steel, -0.88, 1.44, 1.96, 0.044, 0.4, 0.074);
+    b(this.steel, -1.22, 0.61, 2.21, 1.06, 0.023, 0.55);
+    this.rail(at(1, 3.6), at(4.76, 3.6), 0.61);
+    for (let i = 0; i < 8; i++) b(this.timber, 3.33 + i * 0.19, 0.61, 3.64, 0.138, 2.6, 0.068);
+    const [a, j] = at(0, 5.27);
+    this.steps(a, j, -s * 1.5, -c * 1.5, 1.52, 0, 0.6, 3);
+    b(this.wood, 0.98, 0, 4, 0.37, 0.64, 0.41, true);
+    b(this.steel, 0.98, 0.64, 4, 0.39, 0.052, 0.44);
+    const [tx, tz] = at(-2.51, 2.12);
+    this.glow(tx, 2.76, tz, 0.075);
+    b(this.timber, -2.61, 0.59, 2.17, 0.71, 0.46, 0.49);
+    for (const u of [0.23, 2.07]) {
+      b(this.wood, u, 0.61, 2.74, 0.65, 0.42, 0.55);
+      b(this.frosty, u, 1.03, 2.74, 0.66, 0.08, 0.56);
+    }
+    const sign = at(-3.76, 1.847);
+    k.plane(k.S, resortSign('ДОМ  ' + id), 1.37, 0.276, sign[0], 2.42, sign[1], (turn * Math.PI) / 2);
+  }
+
   private residences() {
-    this.house(79, -18.3, 0, 0, 0, true);
-    this.deck(79, -11.2, 2.4, 3.35, 0.11);
-    this.house(92, -25, 0, 0, 0);
-    for (const x of [104, 114, 124, 134]) this.house(x, -34, 0, 0, 0);
-    for (const z of [-24, -14, -4, 6, 16, 26, 36]) this.house(148, z, 0, -1, 0);
-    for (const x of [103, 114, 125]) this.house(x, 45, 0, 2, 0);
-    this.house(94, 41, 0, 2, 0);
+    this.house(87.16, -16.46, 0, 0, 0, true);
+    this.deck(87.16, -10.04, 2.4, 2.32, 0.11);
+    for (const [i, x] of [101.4, 112.55, 123.7, 134.85].entries()) this.container(x, -33.13, 0, 12 + i);
+    for (const [i, z] of [-23.4, -12.1, -0.8, 10.5, 21.8, 33.1].entries()) this.container(148, z, -1, 16 + i);
+    for (const [i, x] of [94, 105.6, 117.2, 128.8].entries()) this.container(x, 45.55, 2, 22 + i);
+    const path = this.s.material('tiles', 0xb9c1c6);
+    this.box(path, 118.6, -0.024, -27.1, 46.6, 0.06, 1.89);
+    this.box(path, 141.9, -0.024, 6.24, 2.04, 0.06, 68.6);
+    this.box(path, 113.1, -0.024, 39.7, 55.55, 0.06, 1.51);
+    // Вдоль склона от нижнего конца лестницы к домам.
+    this.box(path, 92.9, -0.021, -17.1, 1.76, 0.054, 21.88);
+    this.box(path, 94.49, -0.021, -27.07, 3.23, 0.054, 1.83);
+    for (const x of [95.3, 106.98, 118.05, 129.24, 140.5]) this.pines.push([x, -29.3, 0, 1.32]);
+    for (let i = 0; i < 6; i++) this.pines.push([144.7, -29 + i * 11.3, 0, 1.17 + 0.12 * Math.sin(i)]);
+    for (let i = 0; i < 9; i++)
+      this.pines.push([99 + i * 4.25, -38.9 + Math.sin(2 * i), 0, 1.22 + 0.16 * Math.cos(i)]);
+    for (let i = 0; i < 18; i++)
+      this.pines.push([159.7 + 2.3 * Math.sin(5 * i), -30 + i * 4.5, 0, 1.16 + 0.2 * Math.cos(i)]);
+    for (const z of [-23.8, -33.5, -39.4, -45.24, -49.75])
+      this.pines.push([80.16, z, terrainHeight(80.16, z), 1.31]);
     this.trees.push(
-      [70, -28],
-      [76, -32],
-      [79, -27],
-      [85, -23],
-      [88, -16],
-      [95, -13],
+      [84, -21],
+      [88, -25],
+      [94, -24],
       [92, -33],
-      [99, -26],
-      [73, -12],
-      [72, 4],
-      [73, 14],
-      [75, 21],
+      [81, -30],
+      [89.4, -10.7],
+      [70, 13],
+      [74, 17],
       [70, 32],
       [86, 31],
       [96, 26],
       [88, 40],
       [100, 48],
-      [119, 41],
-      [130, 36],
-      [137, 39],
+      [121, 41],
+      [136, 36],
+      [138, 39],
       [129, 21],
       [105, 23]
     );
-    for (let i = 0; i < 7; i++) {
-      this.trees.push([144 + (i % 2) * 4, -29 + i * 10]);
-      this.birch(140.3, -21 + i * 9, 0, i);
-    }
-    for (const x of [109, 119, 129]) this.trees.push([x, -32.4]);
-    for (const x of [73, 85, 96, 102]) this.birch(x, -14.5, terrainHeight(x, -14.5), x);
+    for (const x of [84, 96, 102]) this.birch(x, -14.5, terrainHeight(x, -14.5), x);
+    for (const z of [-19.5, -12.2, -4.5, 3.6, 14.1, 20.2]) this.lamp(141.12, z, 0);
+    for (const x of [98, 105.55, 119, 130, 140]) this.lamp(x, -28.17, 0);
+    this.bus();
     const asphalt = this.s.material('stone', 0x757984);
     this.box(asphalt, 111, -0.1, 30.3, 61, 0.118, 5.65);
     this.box(asphalt, 121, -0.09, 36, 32, 0.11, 5.8);
@@ -491,63 +622,165 @@ export class Resort {
     }
     for (const x of [88, 103, 119, 135]) this.lamp(x, 27.2, 0);
   }
+  private bus() {
+    // Зимующий автобус с расписными бортами у дальнего края площадки.
+    const k = this.k,
+      x = 130.7,
+      z = 12.65,
+      y = 3.45;
+    const body = this.s.material('stone', 0xd6e0d5);
+    this.box(body, x, y + 0.48, z, 2.52, 2.18, 8.66, true);
+    this.box(this.snow, x, y + 2.66, z, 2.59, 0.18, 8.76);
+    for (const dir of [-1, 1]) {
+      const u = x + dir * 1.28;
+      for (let i = 0; i < 8; i++) {
+        this.box(this.window, u, y + 1.4, z - 3.72 + i * 1.05, 0.034, 1.04, 0.96);
+        this.color(
+          new THREE.BoxGeometry(0.061, 0.48, 0.96).translate(u, y + 0.99, z - 3.72 + i * 1.05),
+          [0x498fa2, 0xdfb363, 0x829e92, 0xb46046][i % 4]
+        );
+      }
+      for (const v of [-2.7, 2.75]) {
+        this.color(
+          new THREE.CylinderGeometry(0.506, 0.506, 0.26, 16)
+            .rotateZ(Math.PI / 2)
+            .translate(u, y + 0.498, z + v),
+          0x212329
+        );
+        this.color(
+          new THREE.CylinderGeometry(0.24, 0.24, 0.28, 12)
+            .rotateZ(Math.PI / 2)
+            .translate(u, y + 0.498, z + v),
+          0x818188
+        );
+      }
+      this.box(this.window, x, y + 1.4, z + dir * 4.35, 2.35, 1.01, 0.04);
+      this.box(this.steel, x, y + 0.48, z + dir * 4.39, 2.54, 0.21, 0.16);
+      this.glow(x + dir * 0.92, y + 0.91, z - 4.348, 0.12);
+    }
+    this.sign(x, y + 2.54, z - 4.38, 'БАДЕН-БАДЕН', 'n', 1.31);
+    this.box(this.steel, 126.9, y, 11.38, 0.132, 8.86, 0.132, true);
+    for (const a of [0, 2.09, 4.19]) {
+      const end = new V(126.9 + Math.cos(a) * 1.44, y + 8.97, 11.38 + Math.sin(a) * 1.44);
+      k.beam(k.S, this.steel, new V(126.9, y + 8.73, 11.38), end, 0.067, 0.067);
+      this.glow(end.x, end.y, end.z, 0.087);
+    }
+  }
+
+  private rope(a: P2, b: P2, y: number) {
+    const k = this.k,
+      n = Math.ceil(Math.hypot(a[0] - b[0], a[1] - b[1]) / 2.72);
+    const at = (i: number, h: number) =>
+      new V(a[0] + ((b[0] - a[0]) * i) / n, y + h, a[1] + ((b[1] - a[1]) * i) / n);
+    for (let i = 0; i <= n; i++) {
+      const p = at(i, 0);
+      this.box(this.timber, p.x, p.y, p.z, 0.148, 0.98, 0.148);
+      this.box(this.snow, p.x, p.y + 0.98, p.z, 0.164, 0.073, 0.164);
+      if (i)
+        for (const h of [0.46, 0.84]) {
+          const mid = at(i - 0.5, h - 0.095);
+          k.beam(k.S, this.frosty, at(i - 1, h), mid, 0.032, 0.032);
+          k.beam(k.S, this.frosty, mid, at(i, h), 0.032, 0.032);
+        }
+    }
+    k.segCollide(a, b, y, y + 0.82, 0.1);
+  }
   private beach() {
     const k = this.k;
-    this.steps(98, -3.5, 6, 0, 4.7, 0, 2.4, 12);
-    for (const z of [-5.87, -1.13]) this.rail([98, z], [104, z], 0, 2.4, false);
-    this.deck(118, -3.5, 28, 4.66, 2.4);
-    for (const z of [-16, -9, 2, 9, 15]) {
-      for (const x of [108.8, 116.8, 124.8]) {
-        const y = 2.25;
-        k.cyl(k.S, this.steel, 0.057, 2.96, x, y, z, 8);
-        k.addCol(x - 0.07, x + 0.07, y, y + 2.92, z - 0.07, z + 0.07);
-        for (let i = 0; i < 10; i++) {
-          const a = (i * Math.PI) / 5;
-          this.color(
-            new THREE.CylinderGeometry(0.087, 2.06, 0.63, 1 + 2, 1, true, a, Math.PI / 5).translate(
-              x,
-              y + 2.68,
-              z
-            ),
-            i % 2 ? 0x287583 : 0xe4d6b7
-          );
-          k.beam(
-            k.S,
-            this.steel,
-            new V(x, y + 2.98, z),
-            new V(x + 2 * Math.sin(a), y + 2.34, z + 2 * Math.cos(a)),
-            0.03,
-            0.03
-          );
-        }
-        k.S.add(this.snow, new THREE.ConeGeometry(2.12, 0.66, 20).translate(x, y + 2.74, z), false, true);
-        this.glow(x, y + 2.26, z, 0.078);
-        for (const d of [-1, 1]) {
-          const u = x + d * 1.14;
-          this.box(this.timber, u, y + 0.21, z, 0.83, 0.09, 2.13);
-          for (const j of [-0.77, 0.77]) this.box(this.steel, u, y, z + j, 0.69, 0.22, 0.07);
-          this.box(this.snow, u, y + 0.3, z + 0.26, 0.78, 0.065, 1.53);
-          k.S.add(
-            this.frosty,
-            new THREE.BoxGeometry(0.83, 0.096, 0.88).rotateX(0.58).translate(u, y + 0.51, z - 0.81),
-            false,
-            true
-          );
-        }
+    this.steps(95, -3.5, 9, 0, 4.7, 0, 3.6, 18);
+    for (const z of [-5.87, -1.13]) {
+      this.rail([95, z], [104, z], 0, 3.6, false);
+      for (const dx of [0.02, 3, 6, 9]) {
+        const base = dx * 0.386;
+        this.box(this.timber, 95 + dx, base, z, 0.097, 2.26, 0.097);
+        this.box(this.steel, 95 + dx, base + 2.2, z, 0.24, 0.51, 0.24);
+        this.box(this.warm, 95 + dx, base + 2.24, z, 0.249, 0.39, 0.249);
+        this.box(this.snow, 95 + dx, base + 2.71, z, 0.28, 0.1, 0.28);
       }
     }
-    // Три малые сезонные чаши с ледяной коркой.
-    const ice = this.s.shine(
-      new THREE.MeshStandardMaterial({ color: 0x86c8dd, roughness: 0.27, metalness: 0.22 })
-    );
-    for (const z of [-17, -10, 5]) {
-      k.cyl(k.S, this.snow, 2.54, 0.21, 131, 2.24, z, 24);
-      k.cyl(k.S, ice, 2.26, 0.015, 131, 2.45, z, 24);
-      k.addCol(129, 133, 2.24, 2.45, z - 2, z + 2);
+    this.deck(118, -3.5, 28, 4.66, 3.6);
+    this.rope([104.6, -5.85], [129.8, -5.85], 3.54);
+    this.rope([104.6, -1.12], [121, -1.12], 3.54);
+    this.rope([104.1, 0.3], [104.1, 16.3], 3.45);
+    this.rope([104.1, -19.8], [104.1, -7], 3.45);
+    for (const z of [-16, -9, 2, 9, 15]) {
+      for (const x of [108.8, 116.8, 124.8]) {
+        const y = 3.45;
+        k.cyl(k.S, this.timber, 0.075, 2.83, x, y, z, 8);
+        k.addCol(x - 0.07, x + 0.07, y, y + 2.92, z - 0.07, z + 0.07);
+        // Плетёная нижняя поверхность и толстая снежная шапка на каждом зонте.
+        this.color(
+          new THREE.CylinderGeometry(0.17, 2.07, 0.42, 24, 1, false).translate(x, y + 2.59, z),
+          0x49382f
+        );
+        k.S.add(
+          this.snow,
+          new THREE.CylinderGeometry(1.98, 2.085, 0.135, 24).translate(x, y + 2.46, z),
+          false,
+          true
+        );
+        k.S.add(this.snow, new THREE.ConeGeometry(2.01, 0.495, 24).translate(x, y + 2.771, z), false, true);
+        for (let i = 0; i < 12; i++) {
+          const a = (i * Math.PI) / 6;
+          k.beam(
+            k.S,
+            this.timber,
+            new V(x, y + 2.49, z),
+            new V(x + 2 * Math.sin(a), y + 2.33, z + 2 * Math.cos(a)),
+            0.067,
+            0.057
+          );
+        }
+        for (const r of [0.69, 1.35, 1.96, 2.045])
+          this.color(
+            new THREE.TorusGeometry(r, 0.039, 4, 24).rotateX(-Math.PI / 2).translate(x, y + 2.33, z),
+            0x453731
+          );
+      }
     }
-    for (const x of [108, 116, 124, 132]) this.lamp(x, -21, 2.25);
+    for (const z of [-17, -10, 4]) {
+      k.cyl(k.S, this.wood, 2.51, 0.19, 131, 3.43, z, 24);
+      k.cyl(k.S, this.snow, 2.55, 0.059, 131, 3.62, z, 24);
+      k.addCol(129, 133, 3.43, 3.68, z - 2, z + 2);
+    }
+    for (const x of [108, 116, 124, 132]) this.lamp(x, -19.2, 3.45);
   }
   private park() {
+    // Пустая зимняя чаша. Глухие торцы, снег на бортиках, отдельное ограждение.
+    const cream = this.s.material('stone', 0xd6c6ab);
+    this.box(this.snow, 86, 0, 11, 14, 0.052, 10);
+    for (const z of [6.04, 15.95]) {
+      this.box(cream, 86, 0, z, 14, 0.59, 0.34, true);
+      this.box(this.snow, 86, 0.59, z, 14.05, 0.08, 0.37);
+    }
+    for (const x of [79.12, 92.88]) {
+      this.box(cream, x, 0, 11, 0.34, 0.59, 9.78, true);
+      this.box(this.snow, x, 0.59, 11, 0.37, 0.08, 9.8);
+    }
+    this.rope([78, 4.87], [94, 4.87], 0);
+    this.rope([94, 4.87], [94, 17], 0);
+    this.rope([78, 4.87], [78, 17], 0);
+    this.box(this.wood, 84.6, 0.01, 17.1, 15.1, 0.23, 1.97, true);
+    this.box(this.frosty, 84.6, 0.24, 17.1, 15.1, 0.03, 1.97);
+    for (const x of [80.16, 80.8]) {
+      const arc = new THREE.CatmullRomCurve3([
+        new V(x, 0.11, 14.97),
+        new V(x, 1, 15.17),
+        new V(x, 1.22, 15.64),
+        new V(x, 0.67, 16.06),
+      ]);
+      this.k.S.add(this.s.steel(), new THREE.TubeGeometry(arc, 14, 0.03, 7, false), false, false);
+    }
+    for (let i = 0; i < 4; i++)
+      this.k.beam(
+        this.k.S,
+        this.s.steel(),
+        new V(80.16, 0.19 + i * 0.21, 14.99),
+        new V(80.8, 0.19 + i * 0.21, 14.99),
+        0.042,
+        0.042
+      );
+
     const k = this.k;
     const tube = (path: THREE.Vector3[], r: number, col: number, n: number) => {
       const curve = new THREE.CatmullRomCurve3(path);
@@ -555,9 +788,15 @@ export class Resort {
       const geo = new THREE.TubeGeometry(curve, n * 6, r, 12, false).toNonIndexed();
       const colors = new Float32Array(geo.attributes.position.count * 3);
       const a = new THREE.Color(col),
-        b = new THREE.Color(0xf9eedb);
+        b = new THREE.Color(0xf9eedb),
+        snow = new THREE.Color(0xe9f0fd);
       for (let i = 0; i < colors.length / 3; i++)
-        (Math.floor(i / (6 * 12 * 6)) % 4 === 0 ? b : a).toArray(colors, i * 3);
+        (geo.attributes.normal.getY(i) > 0.65
+          ? snow
+          : Math.floor(i / (6 * 12 * 6)) % 2 === 0
+            ? b
+            : a
+        ).toArray(colors, i * 3);
       geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
       k.S.add(this.paint, geo, true, true);
     };
@@ -569,7 +808,7 @@ export class Resort {
       spiral.push(new V(89 + 3.45 * Math.cos(a), 6.49 - i * 0.118, 20.84 - 3.45 * Math.sin(a)));
     }
     spiral.push(new V(92.28, 1.84, 18), new V(89, 1.03, 14.32));
-    tube(spiral, 0.74, 0xef7532, 25);
+    tube(spiral, 0.74, 0xbc302d, 15);
     for (const [x, z, h] of [
       [83, 22, 6.3],
       [83, 18.3, 2.7],
@@ -578,14 +817,38 @@ export class Resort {
       [85.55, 20.84, 3.98],
       [89, 24.3, 2.97],
     ]) {
-      k.cyl(k.S, this.steel, 0.124, h, x, 0, z, 9);
-      this.box(this.steel, x, h - 0.1, z, 1.34, 0.16, 0.34);
+      k.cyl(k.S, this.blue, 0.124, h, x, 0, z, 9);
+      this.box(this.blue, x, h - 0.1, z, 1.34, 0.16, 0.34);
       k.addCol(x - 0.16, x + 0.16, 0, h, z - 0.16, z + 0.16);
     }
     this.deck(84.7, 26.61, 6.15, 2.66, 6.42);
     for (const x of [81.77, 87.6])
-      for (const z of [25.43, 27.75]) this.box(this.steel, x, 0, z, 0.21, 6.4, 0.21, true);
-    this.rail([81.75, 27.79], [87.6, 27.79], 6.42);
+      for (const z of [25.43, 27.75]) this.box(this.blue, x, 0, z, 0.21, 6.4, 0.21, true);
+    for (const z of [25.27, 27.88]) {
+      for (const y of [0.42, 3.38, 6.21]) {
+        this.box(this.blue, 84.7, y, z, 6.15, 0.135, 0.137);
+        if (y > 4) continue;
+        for (const d of [-1, 1])
+          k.beam(
+            k.S,
+            this.blue,
+            new V(84.7 + 2.9 * d, y, z),
+            new V(84.7 - 2.9 * d, y + 2.89, z),
+            0.114,
+            0.114
+          );
+      }
+      this.box(this.blue, 84.7, 7.59, z, 6.15, 0.085, 0.085);
+      for (let i = 0; i <= 36; i++) {
+        const x = 81.72 + i * 0.165;
+        if (z < 26 && (Math.abs(x - 83) < 0.85 || Math.abs(x - 86) < 0.85)) continue;
+        this.box(this.blue, x, 6.42, z, 0.036, 1.19, 0.036);
+      }
+    }
+    for (let i = 0; i < 14; i++) this.box(this.blue, 87.72, 6.42, 25.39 + 0.177 * i, 0.04, 1.19, 0.04);
+    this.box(this.blue, 87.72, 7.59, 26.61, 0.086, 0.084, 2.77);
+    this.box(this.blue, 84.7, 6.16, 26.6, 6.23, 0.16, 2.78);
+    k.segCollide([81.75, 27.79], [87.6, 27.79], 6.42, 7.6, 0.12);
     this.steps(66.62, 26.44, 15, 0, 2.45, 0, 6.42, 30);
     for (const z of [25.21, 27.67]) this.rail([66.62, z], [81.62, z], 0, 6.42, false);
     for (const z of [25.85, 27.18])
@@ -609,6 +872,23 @@ export class Resort {
       // Опора лотка, конец у кромки воды.
       k.cyl(k.S, this.steel, 0.12, 1.16, tip.x, 0.1, tip.z + 0.56, 8);
     }
+    // Короткий тоннель у выхода синей трубы.
+    const cover = this.s.shine(
+      new THREE.MeshStandardMaterial({
+        color: 0xabbcbb,
+        transparent: true,
+        opacity: 0.63,
+        roughness: 0.35,
+        side: THREE.DoubleSide,
+      })
+    );
+    const arch = new THREE.CylinderGeometry(1.11, 1.11, 3.66, 18, 1, true, Math.PI / 2, Math.PI).rotateX(
+      Math.PI / 2
+    );
+    k.S.add(cover, arch.translate(83, 0.9, 12.77), false, true);
+    for (const z of [10.94, 12.17, 13.4, 14.61])
+      this.color(new THREE.TorusGeometry(1.11, 0.048, 5, 16, Math.PI).translate(83, 0.9, z), 0xd6dee2);
+    for (const x of [81.89, 84.11]) this.box(cover, x, 0.05, 12.77, 0.056, 0.85, 3.66, true);
     this.lamp(78.3, 6, 0.03);
     this.lamp(94.4, 6, 0.03);
   }

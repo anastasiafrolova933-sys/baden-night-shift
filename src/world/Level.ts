@@ -125,8 +125,8 @@ const SPAWN_LINES: Array<[number, number, number, number]> = [
   [65.5, -21, 65.5, -11],   // восток, у зала аэро-гидро
   [65.5, 0, 65.5, 24],      // восток, за банным комплексом
   [-15, -56, 64, -56], [-15, -74, 64, -74],
-  [81, -7, 96, -7], [97, 21, 97, 37],
-  [108, -4, 140, -4], [136, -20, 136, 30], [77, 33, 129, 33],
+  [87, -7, 94, -7], [97, 21, 97, 37],
+  [108, -4, 140, -4], [139, -20, 139, 30], [77, 33, 129, 33],
   [-29, -42.9, -23, -42.9], // задворки за западным блоком
   [6, -42.9, 23, -42.9],    // задворки за мужской раздевалкой
 ];
@@ -573,7 +573,6 @@ export class Level {
     // и маленький детский рядом с ним («10»); перед главным входом бассейнов нет
     this.buildSwimPool();
     this.pool(43.5, -18.8, 7, 4.5, 0.6, 1.0);
-    this.pool(86, 11, 14, 10, 1.35, 2.4);
     // крытые бассейны банного комплекса (в т.ч. повёрнутые по осям его залов)
     for (const b of this.bathPools) this.addPool(b.spec, b.rimW, b.rimH);
 
@@ -731,9 +730,8 @@ export class Level {
     const loungers: LoungerSpot[] = [];
     // газон между кафе и банным комплексом (как на схеме): две группы по три
     for (const x0 of [26, 30]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: -9, head: 'n' });
-    // Шезлонги у основного бассейна и аквапарка.
+    // Шезлонги у основного бассейна. Зимой аквапарк законсервирован.
     for (const z0 of [-42, -37, -32]) for (let k = 0; k < 3; k++) loungers.push({ x: 65.0, z: z0 + k, head: 'e' });
-    for (const x0 of [80, 85, 90]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: 4, head: 'n' });
     for (const x0 of [47, 53, 59]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: -23.0, head: 's' });
     const lo = buildLoungers(loungers);
     this.group.add(lo.mesh);
@@ -797,12 +795,17 @@ export class Level {
       // задворки за корпусом
       [-24.3, -38], [-17, -36.5],
       // северо-восток: у забора вокруг бассейна выплыва и перед кафе
-      [66, -13], [36, -10.8], [49.5, -13.5], ...this.resort.trees,
+      [36, -10.8], [49.5, -13.5], ...this.resort.trees,
     ];
     const spots: TreeSpot[] = inside.map(([x, z], i) => ({ x, z, y: terrainHeight(x, z), kind: 'spruce', scale: 0.62 + ((i * 37) % 10) / 36 }));
     for (const [x, z] of inside) {
       const y = terrainHeight(x, z);
       this.colliders.push({ minX: x - 0.35, maxX: x + 0.35, minY: y, maxY: y + 2.4, minZ: z - 0.35, maxZ: z + 0.35 });
+    }
+
+    for (const [x, z, y, scale] of this.resort.pines) {
+      spots.push({ x, z, y, kind: 'pine', scale });
+      this.colliders.push({ minX: x - .24, maxX: x + .24, minZ: z - .24, maxZ: z + .24, minY: y, maxY: y + 6 });
     }
 
     // лес за забором: гуще у забора, реже вдали; сосны выше елей. Дальние тонут в дымке
