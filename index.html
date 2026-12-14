@@ -315,10 +315,12 @@
     .char-card.selected .char-badge { display: block; }
     #char-back { font-size: 14px; color: #ffd589; letter-spacing: .16em; cursor: pointer; }
     #char-back:hover { text-decoration: underline; }
-  </style>
-  <script type="module" crossorigin src="./assets/index-B_gaE690.js"></script>
+  </style>
+  <script type="module" crossorigin src="./assets/index-CJrLGpJn.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-B8SE3UOb.css">
 </head>
 <body>
+  <div id="boot"><b>НОЧНАЯ <em>СМЕНА</em></b><i></i><span id="boot-stage">Загрузка</span></div>
   <div id="app"></div>
   <div id="hud">
     <div id="shade"></div>
@@ -362,21 +364,42 @@
       <div id="wm-grid"></div>
       <p class="wm-hint">1–5 или клик — взять · B — закрыть · в игре: 1–5 и колесо мыши — быстрая смена</p>
     </div>
-    <div id="overlay">
+    <section id="field" hidden>
+      <canvas id="radar" width="256" height="256" aria-label="Мини-карта"></canvas>
+      <div id="objective"><b id="mission"></b><span id="mission-info"></span><i id="mission-fill"></i></div>
+      <div id="results"><span hidden></span><span hidden></span><span hidden></span><span hidden></span></div>
+      <b id="countdown"></b><b id="confirm-hit">×</b>
+      <button id="pause-mobile" aria-label="Меню">Ⅱ</button>
+    </section>
+    <div id="overlay" class="hidden">
       <h1 id="overlay-title">НОЧНАЯ СМЕНА</h1>
       <p id="overlay-sub">Термы «Баден-Баден» · Уктус — прототип</p>
       <p id="overlay-stats" class="hidden"></p>
-      <div id="overlay-controls">
+      <nav id="modes">
+        <button id="solo" class="sun">
+          <svg viewBox="0 0 24 24"><path d="M6 3.8 20 12 6 20.2Z" fill="currentColor"/></svg>
+          <span>Начать смену<small>Один игрок · Дожить до рассвета</small></span><i>›</i>
+        </button>
+        <button id="online">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.6"/><path d="M2 20v-1a7 5 0 0 1 14 0v1M16 5a3 3 0 0 1 0 6M18 15q4 1 4 5"/></svg>
+          <span>Сетевая игра<small>Контроль · 2–4 игрока</small></span><i>›</i>
+        </button>
+      </nav>
+      <div id="match-options"><p id="pause-code"></p><button class="share">Копировать ссылку</button></div>
+      <details id="help"><summary>Управление</summary><div id="overlay-controls">
         WASD — движение · SHIFT — бег · ПРОБЕЛ — прыжок<br />
         ЛКМ — огонь · ПКМ — прицел · R — перезарядка · E — дверь<br />
         B (И) — меню оружия · 1–5 или колесо мыши — сменить оружие<br />
         C (держать) — осмотреться, облететь героя · M — музыка · ESC — пауза
-      </div>
+      </div></details>
       <p id="overlay-hint">Кликните, чтобы начать</p>
+      <button class="home">В главное меню</button>
       <p id="load-status" class="hidden"></p>
+      <div id="tools">
       <div id="btn-char">ПЕРСОНАЖ: АРТЁМ ▸</div>
       <div id="btn-mouse" title="Если камера не крутится мышью или дёргается (удалённый рабочий стол) — выберите «без захвата»">МЫШЬ: С ЗАХВАТОМ ▸</div>
       <div id="btn-music" title="Музыка волн (фоновые звуки остаются); в игре — клавиша M">МУЗЫКА: ВКЛ ▸</div>
+      </div>
     </div>
     <div id="charselect" class="hidden">
       <h2>ВЫБОР ПЕРСОНАЖА</h2>
@@ -400,6 +423,23 @@
       </div>
       <p id="char-back">← НАЗАД</p>
     </div>
-  </div>
+  </div>
+  <dialog id="lobby">
+    <button id="room-back" aria-label="Закрыть">×</button>
+    <span class="overline">СЕТЕВАЯ ИГРА &nbsp; / &nbsp; 2–4 ИГРОКА</span>
+    <h2>КОНТРОЛЬ</h2>
+    <p>Удерживайте круг в одиночку, чтобы получать очко в секунду. За выведение соперника из игры дают ещё 3 очка. Возврат через 4 секунды.</p>
+    <p>Матч длится 3 минуты. Каждые 45 секунд зона перемещается. Отсчёт начнётся, когда на арену выйдут двое.</p>
+    <div id="room-actions">
+      <button class="sun" id="room-create">Создать комнату</button>
+      <div class="join"><input id="room-code" maxlength="6" placeholder="Код комнаты" aria-label="Код комнаты" autocapitalize="characters" spellcheck="false" autocomplete="off"><button id="room-join">Войти</button></div>
+    </div>
+    <div id="room-ready" hidden>
+      <div class="join"><strong id="invite"></strong><button class="share">Копировать ссылку</button></div>
+      <button class="sun" id="room-play">Выйти на арену</button>
+    </div>
+    <p id="lobby-status" role="status"></p>
+  </dialog>
+  <dialog id="final"><span class="overline">КОНТРОЛЬ</span><h2 id="final-title"></h2><p id="final-score"></p><button class="home sun">В главное меню</button></dialog>
 </body>
 </html>
