@@ -186,6 +186,7 @@ export class Glass {
     pane.hp -= damage;
     if (pane.hp > 0) return 0;
     this.shatter(pane, h.point, dir);
+    this.onBreak?.(this.panes.indexOf(pane));
     return 2;
   }
 
@@ -303,6 +304,15 @@ export class Glass {
     }
     const p = list[lo];
     return vi >= p.start && vi < p.start + p.count ? p : null;
+  }
+
+  onBreak?: (index: number) => void;
+
+  sync(index: number): void {
+    const p = this.panes[index];
+    if (!p || p.broken) return;
+    p.mesh.updateWorldMatrix(true, false);
+    this.shatter(p, p.c.clone().applyMatrix4(p.mesh.matrixWorld), new THREE.Vector3(0,0,1));
   }
 
   private shatter(pane: Pane, at: THREE.Vector3, dir: THREE.Vector3): void {

@@ -78,6 +78,11 @@ export class Weapon {
   /** Номер луча для Glass.hit: две грани одного стекла — один урон. */
   private rayId = 0;
 
+  readonly rivals: THREE.Object3D[] = [];
+  onTag?: (id: number) => void;
+  onCrate?: (id: number) => void;
+  private tagged = new Set<number>();
+
   constructor(private effects: Effects, private level: Level, private sound: Sound) {
     this.raycaster.layers.enableAll(); // попадания и в интерьер (слой «только основная камера»)
     this.flash = addLamp(new SceneLamp(0xffb066, 0, 9));
@@ -230,7 +235,8 @@ export class Weapon {
     // старт луча — на уровне игрока, чтобы не задевать препятствия позади камеры
     _origin.copy(cam.position).addScaledVector(_center, camera.lastDist + 0.2);
 
-    const targets: THREE.Object3D[] = [...this.level.raycastTargets];
+    this.tagged.clear();
+    const targets: THREE.Object3D[] = [...this.level.raycastTargets, ...this.rivals];
     for (const z of zombies) {
       if (!z.isDead) targets.push(...z.hitMeshes);
     }
@@ -280,6 +286,18 @@ export class Weapon {
     const ray = ++this.rayId;
     const struck = new Set<Zombie>();
     for (const h of hits) {
+      const {rival, crate} = h.object.userData;
+      if (rival !== undefined || crate !== undefined) {
+        if (!h.object.visible) continue;
+        const key = rival ?? (crate + 10);
+        if (!this.tagged.has(key)) {
+          this.tagged.add(key);
+          if (rival !== undefined) this.onTag?.(rival);
+          else this.onCrate?.(crate);
+        }
+        _end.copy(h.point);
+        return played;
+      }
       const zombie = h.object.userData.zombie as Zombie | undefined;
       if (zombie) {
         if (struck.has(zombie) || zombie.isDead) continue; // второй хитбокс того же зомби

@@ -159,7 +159,8 @@ export class ThirdPersonCamera {
     this.raycaster.set(_pivot, _back);
     this.raycaster.far = this.curDist + 0.3;
     const hits = this.raycaster.intersectObjects(this.camTargets(), false);
-    const hitAt = Math.min(hits.length > 0 ? hits[0].distance : Infinity, this.terrainHit(this.raycaster.far));
+    const block = hits.find(h => h.object.userData.crate === undefined || h.object.visible);
+    const hitAt = Math.min(block?.distance ?? Infinity, this.terrainHit(this.raycaster.far));
     let dist = this.curDist;
     if (hitAt < Infinity) dist = Math.max(hitAt - 0.25, 0.35);
     this.lastDist = dist;

@@ -1,0 +1,669 @@
+[hidden] {
+  display: none !important;
+}
+:root {
+  --sun: #ffbf56;
+  --pale: #f6f7f6;
+  --ink: #09111c;
+  --cyan: #83e5ed;
+  color-scheme: dark;
+}
+#boot {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(ellipse at 60% 100%, #233447, #080f19 70%);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 18px;
+  z-index: 50;
+}
+#boot b {
+  font:
+    italic 1000 clamp(26px, 5vw, 46px) 'Segoe UI',
+    sans-serif;
+  letter-spacing: -0.04em;
+}
+#boot em,
+#overlay.start em {
+  color: var(--sun);
+  font-style: inherit;
+}
+#boot i {
+  width: min(66vw, 340px);
+  height: 3px;
+  background: #fff2;
+}
+#boot i:after {
+  content: '';
+  display: block;
+  width: var(--progress, 5%);
+  background: var(--sun);
+  height: 100%;
+  transition: width 0.3s;
+}
+#boot span,
+.overline,
+#overlay.start #overlay-sub {
+  color: var(--cyan);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+}
+#overlay.start {
+  gap: 0;
+  cursor: default;
+  padding: 4vh 0 6vh clamp(40px, 7vw, 138px);
+  align-items: flex-start;
+  text-align: left;
+  justify-content: center;
+}
+#overlay.start:after {
+  background:
+    linear-gradient(90deg, rgba(5, 12, 23, 0.95), rgba(7, 16, 30, 0.74) 25%, rgba(4, 10, 20, 0.02) 66%),
+    linear-gradient(0deg, #060c15a8, transparent 33%);
+}
+#overlay.start #overlay-sub {
+  order: -2;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  margin: 0 0 19px 6px;
+}
+#overlay.start #overlay-sub:before {
+  content: '';
+  width: 30px;
+  height: 2px;
+  background: var(--cyan);
+  box-shadow:
+    6px -5px var(--cyan),
+    -4px 5px var(--cyan);
+  transform: skewX(-22deg);
+}
+#overlay.start h1 {
+  font:
+    1000 clamp(66px, min(8.6vw, 13.2vh), 146px)/0.87 'Segoe UI Black',
+    'Arial Black',
+    'Segoe UI',
+    sans-serif;
+  letter-spacing: -0.045em;
+  color: var(--pale);
+  transform: skewX(-9deg) scaleX(0.91);
+  transform-origin: left bottom;
+  text-shadow: 0 5px 25px #0f172333;
+  -webkit-text-stroke: 0.015em;
+}
+#overlay.start #overlay-hint,
+#overlay.start .home,
+#overlay:not(.start) #modes,
+#match-options,
+body.online #overlay:not(.start) #overlay-sub,
+body.online #topbar,
+body.online #overlay:not(.start) #btn-char {
+  display: none;
+}
+body.online #overlay:not(.start) #match-options {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+}
+#overlay.start #overlay-stats {
+  margin-top: 14px;
+  color: #ffe1a8;
+}
+#overlay button,
+dialog button,
+#pause-mobile {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background: rgba(15, 26, 41, 0.78);
+  border: 1px solid #e5eff94f;
+  padding: 12px 20px;
+  font:
+    700 15px 'Segoe UI',
+    sans-serif;
+  letter-spacing: 0.01em;
+  color: #fff;
+  transition: 0.18s;
+  border-radius: 8px;
+}
+#modes {
+  width: clamp(314px, 28vw, 400px);
+  display: grid;
+  gap: 11px;
+  margin: clamp(20px, 4.7vh, 54px) 0 18px;
+}
+#overlay #modes button {
+  justify-content: flex-start;
+  gap: 17px;
+  text-align: left;
+  min-height: clamp(62px, 8.5vh, 84px);
+  font-size: clamp(18px, 1.42vw, 22px);
+  box-shadow: 0 6px 24px #02070f22;
+}
+#modes svg {
+  width: 26px;
+  height: 26px;
+}
+#modes i {
+  margin-left: auto;
+  font: 300 32px/1 Arial;
+  opacity: 0.72;
+}
+#modes small {
+  display: block;
+  color: #ccdae7;
+  font-size: 12px;
+  margin-top: 3px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+#overlay button.sun,
+dialog button.sun {
+  background: var(--sun);
+  color: #141821;
+  border-color: transparent;
+}
+#modes .sun small {
+  color: #4b3316;
+}
+#overlay button:hover,
+dialog button:hover {
+  border-color: var(--cyan);
+  filter: brightness(1.13);
+  transform: translateY(-2px);
+}
+#overlay.start #tools {
+  position: absolute;
+  left: 7vw;
+  bottom: 4.7vh;
+  gap: 24px;
+}
+#tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+#overlay #tools > div {
+  cursor: pointer;
+  font-size: 11px;
+  padding: 8px 0;
+  color: #d9e3ed;
+  border: none;
+  margin: 0;
+  letter-spacing: 0.1em;
+  background: none;
+}
+#overlay #tools > div:hover,
+summary:hover {
+  color: var(--sun);
+}
+#overlay #tools #btn-char {
+  color: #ffe1a8;
+}
+#overlay.start #load-status {
+  position: absolute;
+  bottom: 5.7vh;
+  right: 5vw;
+  max-width: 32%;
+  text-align: right;
+  color: #c7d2df;
+}
+#help {
+  color: #ccdae7;
+  font-size: 13px;
+  letter-spacing: 0.05em;
+}
+summary {
+  cursor: pointer;
+  list-style-position: inside;
+}
+#overlay.start #overlay-controls {
+  position: absolute;
+  bottom: 27px;
+  left: 0;
+  padding: 16px;
+  border: 1px solid #ffffff3d;
+  border-radius: 8px;
+  width: min(510px, 85vw);
+  background: #09111cf7;
+  color: #d2dfec;
+  font-size: 12px;
+  line-height: 1.75;
+}
+#overlay:not(.start) {
+  overflow-y: auto;
+  gap: 14px;
+}
+#overlay:not(.start) #overlay-hint {
+  margin: 4px 0;
+  letter-spacing: 0.07em;
+}
+#overlay:not(.start) #tools {
+  gap: 24px;
+}
+#overlay:not(.start) h1 {
+  font-size: clamp(25px, 4vw, 48px);
+}
+body.paused #touch-ui {
+  visibility: hidden;
+}
+dialog {
+  margin: auto;
+  box-shadow: 0 28px 98px #0008;
+  width: min(92vw, 460px);
+  max-height: 92dvh;
+  background: linear-gradient(140deg, #17283c, #09121e 80%);
+  padding: clamp(20px, 4vw, 34px);
+  color: var(--pale);
+  border: 1px solid #b9d1ea40;
+  border-radius: 16px;
+  overflow: auto;
+}
+dialog::backdrop {
+  background: #030912aa;
+  backdrop-filter: blur(7px);
+}
+dialog h2 {
+  font:
+    italic 1000 36px/1.1 'Segoe UI',
+    sans-serif;
+  letter-spacing: -0.035em;
+  margin: 10px 0 16px;
+}
+dialog p {
+  font-size: 14px;
+  color: #c6d3e2;
+  line-height: 1.55;
+  margin-bottom: 12px;
+}
+dialog .sun {
+  width: 100%;
+  min-height: 48px;
+  margin-top: 20px;
+}
+dialog #room-back {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  font-size: 25px;
+  padding: 0 10px;
+  background: none;
+  border: none;
+}
+.join {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  justify-content: space-between;
+}
+#room-code,
+#invite {
+  font:
+    700 17px 'Segoe UI',
+    sans-serif;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #fff;
+  width: 100%;
+  min-width: 0;
+}
+#invite {
+  font-size: 23px;
+  color: var(--sun);
+  width: auto;
+}
+#room-code {
+  border: 1px solid #ffffff47;
+  border-radius: 7px;
+  background: #060b14;
+  padding: 11px;
+}
+#room-code::placeholder {
+  text-transform: none;
+  letter-spacing: 0.02em;
+  font: 400 15px 'Segoe UI';
+}
+#lobby-status {
+  margin: 14px 0 0;
+  color: var(--sun);
+}
+#lobby-status:empty {
+  margin: 0;
+}
+#final-score {
+  white-space: pre-line;
+  font-size: 18px;
+  line-height: 1.95;
+}
+#field {
+  --size: clamp(110px, 11vw, 168px);
+  position: absolute;
+  inset: 0;
+  text-shadow: 0 2px 6px #0008;
+  font-variant-numeric: tabular-nums;
+}
+#radar {
+  position: absolute;
+  top: 24px;
+  left: 24px;
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  border: 2px solid #ccedff8f;
+  box-shadow: 0 3px 14px #0005;
+  opacity: 0.95;
+}
+#objective,
+#results {
+  position: absolute;
+  background: rgba(7, 16, 26, 0.84);
+  border: 1px solid #d5faff30;
+  border-radius: 7px;
+  overflow: hidden;
+  padding: 10px 14px;
+}
+#objective {
+  left: 24px;
+  top: calc(36px + var(--size));
+  min-width: 206px;
+}
+#mission {
+  color: #ffcb6e;
+  font-size: 15px;
+}
+#mission-info {
+  display: block;
+  color: #e0e9f4;
+  font-size: 13px;
+  margin: 3px 0;
+}
+#mission-fill {
+  height: 3px;
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  background: var(--sun);
+}
+#results {
+  display: none;
+  right: 24px;
+  top: 24px;
+  line-height: 1.8;
+  font-weight: 700;
+}
+body.online #results {
+  display: grid;
+}
+#countdown,
+#confirm-hit {
+  position: absolute;
+  top: 36%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 28px;
+  white-space: nowrap;
+}
+#confirm-hit {
+  top: 50%;
+  translate: -50% -50%;
+  transform: none;
+  color: var(--sun);
+  opacity: 0;
+  font: 500 50px Arial;
+}
+#pause-mobile {
+  display: none;
+  pointer-events: auto;
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  padding: 8px 13px;
+  z-index: 3;
+}
+body.touch #pause-mobile {
+  display: flex;
+}
+body.touch #results {
+  right: 60px;
+}
+#overlay.start #tools > div {
+  white-space: nowrap;
+}
+#overlay.start #tools {
+  row-gap: 0;
+}
+#banner {
+  font-size: clamp(21px, 3vw, 40px);
+  letter-spacing: 0.12em;
+}
+#banner small {
+  font-size: clamp(11px, 1vw, 15px);
+  letter-spacing: 0.06em;
+}
+@media (max-width: 850px), (max-height: 580px) {
+  #overlay.start {
+    padding: 10px 0 35px 5vw;
+  }
+  #overlay.start h1 {
+    font-size: clamp(45px, 12.5vh, 73px);
+  }
+  #overlay.start #overlay-sub {
+    margin: 0 0 10px 3px;
+    font-size: 10px;
+  }
+  #overlay.start #tools {
+    bottom: 1.5vh;
+    left: 5vw;
+    gap: 14px;
+  }
+  #overlay.start #load-status {
+    bottom: 2vh;
+    right: 3vw;
+    font-size: 10px;
+  }
+  #overlay #tools > div {
+    font-size: 10px;
+  }
+  #modes {
+    margin: 17px 0 10px;
+    gap: 8px;
+    width: 285px;
+  }
+  #overlay #modes button {
+    font-size: 16px;
+    padding: 7px 14px;
+    min-height: 48px;
+    gap: 12px;
+  }
+  #modes small {
+    font-size: 11px;
+    margin: 0;
+  }
+  #field {
+    --size: 84px;
+  }
+  #radar {
+    top: 9px;
+    left: 10px;
+  }
+  #objective {
+    top: 9px;
+    left: 102px;
+    min-width: 130px;
+    padding: 5px 8px;
+  }
+  #mission {
+    font-size: 12px;
+  }
+  #mission-info {
+    font-size: 11px;
+  }
+  #results {
+    top: 9px;
+    right: 57px;
+    font-size: 11px;
+    padding: 5px 8px;
+    line-height: 1.4;
+  }
+  #topbar,
+  body.touch #topbar {
+    left: auto;
+    top: 10px;
+    right: 62px;
+    gap: 9px;
+    font-size: 11px;
+    letter-spacing: 0.02em;
+  }
+  #overlay:not(.start) {
+    gap: 7px;
+    padding: 12px;
+  }
+  #banner {
+    top: 27%;
+  }
+  .overline {
+    font-size: 10px;
+  }
+}
+@media (orientation: portrait) {
+  #overlay.start {
+    justify-content: flex-end;
+    align-items: center;
+    text-align: center;
+    padding: 0 10px max(86px, 11vh);
+  }
+  #overlay.start:after {
+    background: linear-gradient(0deg, #040b15 0%, #071426c7 38%, transparent 76%);
+  }
+  #overlay.start h1 {
+    font-size: clamp(48px, 14vw, 82px);
+    transform-origin: center;
+  }
+  #overlay.start #tools {
+    left: 0;
+    right: 0;
+    bottom: 32px;
+  }
+  #overlay.start #load-status {
+    bottom: 13px;
+    max-width: 92%;
+    right: auto;
+  }
+  #overlay.start #overlay-controls {
+    left: 50%;
+    transform: translateX(-50%);
+    width: 92vw;
+  }
+  #modes {
+    width: min(88vw, 340px);
+  }
+  #overlay #modes button {
+    padding: 12px 16px;
+  }
+  #results,
+  body.touch #results {
+    right: 10px;
+    top: 76px;
+  }
+  #overlay.start #tools {
+    bottom: 19px;
+    column-gap: 12px;
+  }
+  #overlay.start #tools > div {
+    font-size: clamp(8px, 2.25vw, 11px);
+    padding: 5px 0;
+  }
+  #overlay.start #load-status {
+    bottom: 4px;
+  }
+  #overlay.start {
+    padding-bottom: max(77px, 10.5vh);
+  }
+  #topbar,
+  body.touch #topbar {
+    top: 68px;
+    left: 102px;
+    right: 8px;
+    align-items: center;
+    font-size: 10px;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    background: #07101acc;
+  }
+  #clock i,
+  body.touch #clock i {
+    display: none;
+  }
+  #bottombar #hp-wrap {
+    width: 36vw;
+  }
+  #bottombar #ammo {
+    font-size: 18px;
+  }
+  #keys {
+    max-width: 92vw;
+  }
+  #bottombar {
+    left: 12px;
+    right: 12px;
+  }
+  #overlay:not(.start) #tools {
+    gap: 8px;
+  }
+  #banner {
+    top: 23%;
+  }
+  #banner small {
+    padding: 0 12px;
+  }
+  #invite {
+    font-size: 17px;
+  }
+  .share {
+    font-size: 12px;
+    padding: 10px;
+  }
+}
+@media (max-width: 370px) {
+  #wave {
+    max-width: 80px;
+  }
+  #overlay:not(.start) #tools {
+    gap: 4px;
+  }
+  #overlay:not(.start) #tools > div {
+    font-size: 9px;
+  }
+  #overlay:not(.start) #overlay-sub {
+    font-size: 13px;
+  }
+}
+@media (max-height: 360px) and (orientation: landscape) {
+  #overlay.start #overlay-stats,
+  #overlay.start #load-status {
+    display: none;
+  }
+  #overlay.start h1 {
+    font-size: 39px;
+  }
+  #overlay.start #overlay-sub {
+    font-size: 9px;
+  }
+  #modes {
+    margin-top: 12px;
+  }
+  #overlay:not(.start) {
+    justify-content: flex-start;
+  }
+}

@@ -9,7 +9,7 @@ import type { Surfaces } from './Surfaces';
 // стоит на полу, упирается в стены и опрокидывается. Размеры — те же, что были у
 // неподвижной мебели крыла (Wing.ts) и летнего кафе (Level.buildTerrace).
 
-export type LooseKindId = 'cafeChair' | 'whiteChair' | 'barStool' | 'wetSign' | 'terraceChair' | 'cone' | 'urn';
+export type LooseKindId = 'cafeChair' | 'whiteChair' | 'barStool' | 'wetSign' | 'terraceChair' | 'cone' | 'urn' | 'pail' | 'flask';
 
 /**
  * Где стоит предмет: низ на высоте y, поворот yaw вокруг вертикали (как rotateY); nx, nz —
@@ -257,6 +257,30 @@ function urn(): LooseKind {
   };
 }
 
+/** Инвентарь терм. Для узких предметов две окружности опоры, включая ободок. */
+function poolProp(flask: boolean): LooseKind {
+  const brass=0xe6b46a, metal=0x9ca8b0;
+  const parts=flask ? [
+    cyl(.052,.052,.25,0,12,0x128695), cyl(.033,.052,.036,.25,12,metal),
+    cyl(.038,.038,.045,.286,12,0x21242a), cyl(.054,.054,.032,.141,12,0xf6e6c6),
+    cyl(.053,.053,.02,.005,12,metal)
+  ] : [
+    cyl(.17,.13,.275,0,20,0xab6535), cyl(.175,.175,.023,.24,20,brass),
+    cyl(.147,.147,.025,.048,20,brass), cyl(.152,.152,.003,.275,20,0x462e19),
+    box(.045,.018,.35,0,.313,0,0xcc965a,-.13),
+    cyl(.05,.037,.06,.269,12,0xbc8b4b).translate(0,0,-.1)
+  ];
+  return {
+    id:flask?'flask':'pail', geo:mergeGeometries(parts)!,
+    mat:tag(new THREE.MeshStandardMaterial({vertexColors:true,roughness:.5,metalness:flask?.5:.08}),
+      flask?'metal':'wood',flask?metal:brass),
+    mass:flask?.7:2.1, com:[0,.14,0],
+    inertia:flask?[.009,.002,.009]:[.052,.04,.052],
+    pts:flask?[...ring(.052,0,6),...ring(.04,.331,6)]:[...ring(.13,0,8),...ring(.175,.28,8)],
+    r:flask?.06:.18, mu:.42,bounce:.25,knock:flask?'metal':'wood',shadow:true
+  };
+}
+
 /** Все виды (геометрия строится один раз). */
 export function buildLooseKinds(surf: Surfaces): Record<LooseKindId, LooseKind> {
   return {
@@ -267,5 +291,7 @@ export function buildLooseKinds(surf: Surfaces): Record<LooseKindId, LooseKind> 
     terraceChair: terraceChair(surf),
     cone: cone(),
     urn: urn(),
+    pail: poolProp(false),
+    flask: poolProp(true),
   };
 }

@@ -223,15 +223,33 @@ export class Level {
   private roomFade = 1;
   private roomTime = 0;
   /** Подвижные предметы (LooseProps.ts): стулья, табуреты, знак, конусы, урны. */
-  readonly loose: LooseProps;
+  loose!: LooseProps;
   private looseSpots: LooseSpot[] = [];
 
-  constructor(private lowSpec = false) {
+  private constructor(private lowSpec = false) {}
+
+  static async create(lowSpec: boolean): Promise<Level> {
+    const level = new Level(lowSpec);
+    await level.build();
+    return level;
+  }
+
+  private async stage(label: string, percent: number): Promise<void> {
+    document.getElementById('boot-stage')!.textContent = label;
+    document.getElementById('boot')!.style.setProperty('--progress', percent + '%');
+    // Give the browser a chance to paint the next stage and process input.
+    await new Promise<void>(resolve => setTimeout(resolve, 16));
+  }
+
+  private async build(): Promise<void> {
+    await this.stage('Территория', 12);
     this.buildGround();
     this.buildPerimeter();
-    this.buildBuilding();
+    await this.buildBuilding();
+    await this.stage('Бассейны', 54);
     this.buildPools();
     this.buildFurniture();
+    await this.stage('Зимний парк', 67);
     this.buildTrees();
     this.buildSky();
     this.buildLights();
@@ -251,12 +269,14 @@ export class Level {
     this.group.add(this.doors.group);
     this.raycastTargets.push(...this.doors.raycastTargets);
     // склейка неподвижного (StaticMerge.ts): сотни мешей → десятки вызовов отрисовки
+    await this.stage('Освещение', 80);
     const st = mergeStatic(this.group, { skip: [this.doors.group], isShiny: (m) => this.surf.isShiny(m) });
     console.info(`[static] склеено: ${st.hidden} мешей → ${st.merged}`);
     // ореолы фонарей и гирлянд — один вызов отрисовки (вместо bloom)
     const halos = makeHalos(this.halos, ATMOSPHERE.fogNear, ATMOSPHERE.fogFar);
     this.haloMat = halos.material as THREE.ShaderMaterial;
     this.group.add(halos);
+    await this.stage('Подготовка сцены', 92);
   }
 
   /** Что меняет ход ночи (Night.ts, с 07.12.2026): небо, заливка, солнце-луна, ореолы, вода, стекло. */
@@ -426,7 +446,8 @@ export class Level {
     }
   }
 
-  private buildBuilding(): void {
+  private async buildBuilding(): Promise<void> {
+    await this.stage('Главный корпус', 23);
     // Корпус: сплошные блоки по краям (обшивка тёплой доской горизонтально) и входная
     // группа внутри (Interior.ts) — тамбур за башней, холл, зал, коридор, гардероб.
     // Корпус удлинён на север до z −41,8: интерьер по плану глубже прежних 8 м.
@@ -465,6 +486,7 @@ export class Level {
     this.doorSpecs.push(...interior.doors);
 
     // крыло зон 5–10: раздевалки, душевые, выплыв, кафе, детская
+    await this.stage('Галерея', 32);
     const wing = buildWing(this.surf);
     this.group.add(wing.shell, wing.inside);
     this.colliders.push(...wing.colliders);
@@ -472,6 +494,7 @@ export class Level {
     this.looseSpots.push(...wing.loose);
 
     // банный комплекс к югу: сауны, пулбар, немецкий бар, морской и аэро-гидро бассейны
+    await this.stage('Банный комплекс', 43);
     const bath = buildBath(this.surf);
     this.group.add(bath.shell, bath.inside);
     this.colliders.push(...bath.colliders);
@@ -744,13 +767,11 @@ export class Level {
     this.box(10, -18, 3.9, 0.1, 2.9, 0, { yBase: 2.6, collide: false, shadow: false, surface: 'snow' });
     this.box(10, -16.4, 3.2, 1, 0.15, 0, { yBase: 0.9, collide: false, glass: 'facade' });
 
-    // деревянные ящики — укрытия на площади между корпусом и бассейном
-    const crate: BoxOpts = { surface: 'planks', tint: 0xd6c2a4 };
-    this.box(-4, -10, 1.25, 1.25, 1.25, 0, crate);
-    this.box(-2.6, -10.3, 1.25, 1.25, 1.25, 0, crate);
-    this.box(7, -12, 1.25, 1.25, 1.25, 0, crate);
-    this.box(-16.8, -9.6, 1.25, 1.25, 1.25, 0, crate); // на террасе (раньше стоял на краю)
-    this.box(13, -8, 1.25, 1.25, 1.25, 0, crate);
+  }
+
+  addCover(bounds: AABB, mesh: THREE.Mesh): void {
+    this.colliders.push(bounds);
+    this.raycastTargets.push(mesh);
   }
 
   private buildTrees(): void {
@@ -1143,6 +1164,11 @@ export class Level {
     put('cone', -24.9, 11.0, 0.2);
     put('urn', -11.6, -6.6, 0);
     put('urn', 24.6, -10.4, 0);
+    for (const [x,z] of [[-5,-10.2],[-13.2,-11.7],[10,-15.9],[26,-10.6],[45,-23],[53,-21.5]]) {
+      put('pail',x,z,x*.76);
+      put('flask',x+.31,z+.19,.4);
+    }
+    for (const [x,z] of [[-7.5,-17.5],[7,-13.1],[12.9,-9.2],[32.6,-9],[29.5,-10.5],[59,-21.5]]) put('flask',x,z,0);
   }
 
   /** Уличные фонари вдоль дороги (фото: высокие опоры с LED-головами) — без точечного света. */

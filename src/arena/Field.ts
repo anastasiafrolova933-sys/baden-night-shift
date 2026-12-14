@@ -1,0 +1,290 @@
+import * as THREE from 'three';
+import type { Game } from '../core/Game';
+import map from './map.json';
+import { MAIN_ONLY_LAYER } from '../world/layers';
+
+export const colors = ['#66e6fe', '#ff7a66', '#cf9bff', '#ffdb62'];
+export const names = ['Лёд', 'Искра', 'Сирень', 'Янтарь'];
+export interface Actor {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  score: number;
+  life: number;
+  back: number;
+  safe: boolean;
+}
+export interface Frame {
+  players: Actor[];
+  zone: number;
+  time: number;
+  owner: number;
+}
+const zones = map.zones as [number, number, string][];
+const el = (s: string) => document.getElementById(s)!;
+const write = (node: HTMLElement, t: string) => {
+  if (node.textContent !== t) node.textContent = t;
+};
+const clock = (s: number) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+
+export class Field {
+  private ring = new THREE.Group();
+  private beacon = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.27),
+    new THREE.MeshBasicMaterial({ color: 0xffc15d })
+  );
+  private glow = new THREE.MeshBasicMaterial({
+    color: 0xffc15d,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  private dial = (el('radar') as HTMLCanvasElement).getContext('2d')!;
+  private floor = document.createElement('canvas');
+  private flakes: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  private stage = 0;
+  private hold = 0;
+  private next = 0;
+  private lastZone = -1;
+  private hud = el('field');
+  private message = el('mission');
+  private detail = el('mission-info');
+  private progress = el('mission-fill');
+  private scores = el('results');
+  private timers = el('countdown');
+
+  constructor(private g: Game) {
+    const rim = new THREE.Mesh(new THREE.RingGeometry(map.radius - 0.115, map.radius, 80), this.glow);
+    rim.rotation.x = -Math.PI / 2;
+    const aura = new THREE.Mesh(
+      new THREE.CylinderGeometry(map.radius, map.radius, 0.33, 80, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xffbc53,
+        transparent: true,
+        opacity: 0.14,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    aura.position.y = 0.17;
+    this.ring.add(rim, aura, this.beacon);
+    this.ring.visible = false;
+    g.scene.add(this.ring);
+    this.floor.width = this.floor.height = 640;
+    const c = this.floor.getContext('2d')!;
+    c.setTransform(5, 0, 0, 5, 220, 340);
+    c.fillStyle = '#192b38';
+    c.fillRect(-32, -58, 100, 90);
+    c.fillStyle = '#265773';
+    for (const pool of g.level.pools) {
+      c.save();
+      c.translate(pool.x, pool.z);
+      c.rotate(-(pool.rot ?? 0));
+      c.fillRect(-pool.w / 2, -pool.d / 2, pool.w, pool.d);
+      c.restore();
+    }
+    c.fillStyle = '#59707c';
+    for (const a of g.level.allColliders()) {
+      if (a.off || a.maxY < 1.4 || a.minY > 1.8) continue;
+      c.fillRect(a.minX, a.minZ, Math.max(0.32, a.maxX - a.minX), Math.max(0.32, a.maxZ - a.minZ));
+    }
+    const geo = new THREE.BufferGeometry();
+    const xyz = new Float32Array((g.touchMode ? 560 : 1600) * 3);
+    for (let i = 0; i < xyz.length; i++) xyz[i] = Math.random();
+    geo.setAttribute('position', new THREE.BufferAttribute(xyz, 3));
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { time: { value: 0 }, gust: { value: 0 }, opacity: { value: 0 } },
+      vertexShader:
+        'uniform float time, gust; varying float alpha; void main(){' +
+        'vec3 size=vec3(30.,14.,30.); vec3 vel=vec3(time*(.6+gust*1.65)+sin(3.*position.z+time*.9),-time*(1.+position.x*.8),time*.3);' +
+        'vec3 p=mod(position*size+vel-cameraPosition+size*.5,size)-size*.5; vec4 v=viewMatrix*vec4(p+cameraPosition,1.);' +
+        'alpha=(1.-smoothstep(8.,15.,length(p)))*smoothstep(1.,3.,-v.z)*(.25+.7*position.z);' +
+        'gl_Position=projectionMatrix*v; gl_PointSize=clamp(16./max(1.,-v.z),1.,4.5);}',
+      fragmentShader:
+        'varying float alpha; uniform float opacity; void main(){gl_FragColor=vec4(.9,.95,1.,alpha*opacity*(1.-smoothstep(.2,.5,length(gl_PointCoord-.5))));}',
+      transparent: true,
+      depthWrite: false,
+    });
+    this.flakes = new THREE.Points(geo, mat);
+    this.flakes.layers.set(MAIN_ONLY_LAYER);
+    this.flakes.frustumCulled = false;
+    g.scene.add(this.flakes);
+  }
+
+  reset() {
+    this.stage = this.hold = this.next = 0;
+    this.lastZone = -1;
+  }
+
+  update(dt: number, t: number, live: boolean, frame: Frame | null, id: number, code: string) {
+    const g = this.g,
+      p = g.player.position,
+      u = this.flakes.material.uniforms;
+    const storm = 0.5 - 0.5 * Math.cos(g.shift.hours * 2.7);
+    u.time.value = t;
+    u.gust.value = storm;
+    u.opacity.value = THREE.MathUtils.lerp(
+      u.opacity.value,
+      g.surface.roofed(p.x, p.z, p.y) ? 0 : 0.58 + 0.42 * storm,
+      0.08
+    );
+    this.flakes.visible = u.opacity.value > 0.015;
+    this.hud.hidden = !live;
+    this.ring.visible = false;
+    if (!live) return;
+    const index = frame?.zone ?? this.stage,
+      zone = zones[index];
+    let distance = 0;
+    if (zone) {
+      const [x, z] = zone;
+      distance = Math.hypot(p.x - x, p.z - z);
+      if (index !== this.lastZone) {
+        this.lastZone = index;
+        this.ring.position.set(x, g.level.groundHeightAt(x, z, 0) + 0.07, z);
+        if (frame && frame.time > 0) g.sound.chime();
+      }
+      this.ring.visible = true;
+      this.beacon.position.y = 2.95 + 0.13 * Math.sin(t * 2.5);
+      this.beacon.rotation.y = t * 1.8;
+      this.glow.opacity = 0.67 + 0.21 * Math.cos(4 * t);
+      const color = frame && frame.owner >= 0 ? colors[frame.owner] : '#ffc15d';
+      this.glow.color.set(color);
+      this.beacon.material.color.set(color);
+      if (!frame) {
+        this.hold = THREE.MathUtils.clamp(
+          this.hold + dt * (distance <= map.radius && Math.abs(p.y) < 2 ? 1 : -0.65),
+          0,
+          4
+        );
+        this.progress.style.width = this.hold * 25 + '%';
+        write(this.message, 'Маяк ' + (index + 1) + ' / ' + zones.length + '  ·  ' + zone[2]);
+        write(
+          this.detail,
+          distance > map.radius
+            ? 'Войдите в круг   ·   ' + Math.ceil(distance) + ' м'
+            : 'Удерживайте круг   ·   ' + Math.ceil(4 - this.hold) + ' с'
+        );
+        if (this.hold >= 4) {
+          this.hold = 0;
+          this.stage++;
+          const reward = this.stage === zones.length ? 500 : 150;
+          g.manager.score += reward;
+          g.player.health.heal(25);
+          g.sound.pickup();
+          g.hud.showBanner(
+            this.stage === zones.length ? 'СЕТЬ ЗАПУЩЕНА' : 'МАЯК ВКЛЮЧЁН',
+            '+' + reward + ' очков   ·   восстановлено до 25 здоровья'
+          );
+        }
+      }
+    } else {
+      this.progress.style.width = '100%';
+      write(this.message, 'Все маяки включены');
+      write(this.detail, 'Доживите до рассвета');
+    }
+    if (frame) {
+      const me = frame.players.find((a) => a.id === id);
+      const left = Math.ceil(map.round - Math.max(frame.time, 0));
+      const next = map.rotation - (Math.max(frame.time, 0) % map.rotation);
+      const waiting = frame.players.length < 2;
+      write(
+        this.message,
+        waiting
+          ? 'Ждём соперника  ·  ' + code
+          : clock(left) + '   /   ' + zone[2] + '   ·   ' + Math.ceil(distance) + ' м'
+      );
+      write(
+        this.detail,
+        waiting
+          ? g.touchMode
+            ? 'Ⅱ   ·   Ссылка для друга'
+            : 'Esc   ·   Ссылка для друга'
+          : frame.time < 0
+            ? 'Старт через ' + Math.ceil(-frame.time) + ' с'
+            : (frame.owner === id
+                ? 'Ваша зона  +1/с'
+                : frame.owner === -2
+                  ? 'Идёт спор'
+                  : frame.owner < 0
+                    ? 'Захватите зону'
+                    : names[frame.owner] + ' держит зону') +
+              '  ·  ' +
+              Math.ceil(next) +
+              ' с'
+      );
+      this.progress.style.width = (100 * next) / map.rotation + '%';
+      write(
+        this.timers,
+        me?.back
+          ? 'Возврат через ' + me.back
+          : !waiting && frame.time < 0
+            ? String(Math.ceil(-frame.time))
+            : ''
+      );
+      for (let i = 0; i < 4; i++) {
+        const a = frame.players.find((v) => v.id === i);
+        const row = this.scores.children[i] as HTMLElement;
+        row.hidden = !a;
+        if (a) {
+          row.style.color = colors[i];
+          write(row, (i === id ? 'Вы · ' : '') + names[i] + '  ' + a.score);
+        }
+      }
+    }
+    this.next -= dt;
+    if (this.next <= 0) {
+      this.next = 0.075;
+      this.draw(zone, frame, id);
+    }
+  }
+
+  private draw(zone: [number, number, string] | undefined, frame: Frame | null, id: number) {
+    const ctx = this.dial,
+      p = this.g.player.position;
+    ctx.fillStyle = '#0c161e';
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.drawImage(this.floor, 220 + 5 * p.x - 128, 340 + 5 * p.z - 128, 256, 256, 0, 0, 256, 256);
+    const dot = (x: number, z: number, r: number, color: string, clamp = false) => {
+      let a = (x - p.x) * 5,
+        b = (z - p.z) * 5;
+      const scale = clamp ? Math.max(1, Math.hypot(a, b) / 108) : 1;
+      a /= scale;
+      b /= scale;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(a + 128, b + 128, r, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    for (const b of this.g.cover.boxes) if (b.hp) dot(b.mesh.position.x, b.mesh.position.z, 3, '#b78558');
+    if (zone) {
+      dot(zone[0], zone[1], 15, '#ffc34a55', true);
+      ctx.strokeStyle = '#ffcb59';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      dot(zone[0], zone[1], 5, '#ffcb59', true);
+    }
+    if (frame)
+      for (const a of frame.players) {
+        if (a.id !== id && a.hp) dot(a.x, a.z, 7, colors[a.id]);
+      }
+    else for (const z of this.g.manager.zombies) if (!z.isDead) dot(z.position.x, z.position.z, 5, '#ff685b');
+    ctx.save();
+    ctx.translate(128, 128);
+    ctx.rotate(-this.g.camera.yaw);
+    ctx.fillStyle = 'white';
+    ctx.beginPath();
+    ctx.moveTo(0, -15);
+    ctx.lineTo(10, 11);
+    ctx.lineTo(0, 6);
+    ctx.lineTo(-10, 11);
+    ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 17px Arial';
+    ctx.fillText('С', 122, 22);
+  }
+}

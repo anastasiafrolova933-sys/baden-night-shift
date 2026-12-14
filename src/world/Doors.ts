@@ -192,7 +192,15 @@ export class DoorSystem {
     const pair = this.pairs.get(n.key)!;
     this.set(pair, !n.open);
     this.onToggle?.(pair.center, !n.open);
+    this.onChange?.(n.key, !n.open);
     return true;
+  }
+
+  onChange?: (key: string, open: boolean) => void;
+
+  sync(key: string, open: boolean): void {
+    const pair = this.pairs.get(key);
+    if (pair) this.set(pair, open);
   }
 
   private set(pair: Pair, open: boolean): void {

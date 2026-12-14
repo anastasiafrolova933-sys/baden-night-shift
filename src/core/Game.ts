@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { Input } from './Input';
+import { Arena } from '../arena/Arena';
+import { Cover } from '../arena/Cover';
 import { Effects } from './Effects';
 import { Sound } from './Sound';
 import { loadCharacter } from './ModelLoader';
@@ -183,8 +185,18 @@ export class Game {
   /** Запас дыхания для оптики (1 — полный): Shift в прицеле задерживает дыхание. */
   private breath = 1;
 
-  constructor(container: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+  readonly arena: Arena;
+  readonly cover: Cover;
+
+  static async create(container: HTMLElement) {
+    const touch = Game.detectTouch();
+    const renderer = new THREE.WebGLRenderer({ antialias: !touch });
+    installSceneLight(renderer);
+    return new Game(container, renderer, await Level.create(touch));
+  }
+
+  private constructor(container: HTMLElement, renderer: THREE.WebGLRenderer, level: Level) {
+    this.renderer = renderer;
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.res.max = this.res.cur = Math.min(window.devicePixelRatio, this.touchMode ? 1.5 : 2);
     this.renderer.setPixelRatio(this.res.cur);
@@ -197,7 +209,6 @@ export class Game {
     this.renderer.toneMappingExposure = ATMOSPHERE.exposure;
     // лампы и затенение углов — в шейдерах освещённых материалов, ACES + цветокоррекция
     // (SceneLight.ts); до уровня — материалы компилируются уже с ними
-    installSceneLight(this.renderer);
     container.appendChild(this.renderer.domElement);
 
     // небо рисует купол уровня (Level.buildSky); фон — на случай щелей
@@ -211,7 +222,7 @@ export class Game {
     cam.layers.enable(MAIN_ONLY_LAYER); // лес и интерьер видит основная камера, отражение в воде — нет
 
     this.input = new Input(this.renderer.domElement);
-    this.level = new Level(this.touchMode);
+    this.level = level;
     this.level.applyEnvironment(this.renderer); // блеск стали и стекла — отражение неба
     this.scene.add(this.level.group);
     // свет по часам смены: в начале — тот же вечер (ATMOSPHERE), к ночи темнеет, к 06:00 — заря;
@@ -229,6 +240,7 @@ export class Game {
     this.effects.groundAt = (x, z, y) => this.level.groundHeightAt(x, z, y);
     this.pickups = new Pickups(this.scene, this.sound);
     this.weapon = new Weapon(this.effects, this.level, this.sound);
+    this.cover = new Cover(this);
     this.surface = new SurfaceMap(this.level);
     this.ambience = new Ambience({
       pools: this.level.pools,
@@ -300,7 +312,17 @@ export class Game {
       this.level.onResize(this.renderer.getPixelRatio());
     });
 
-    document.getElementById('overlay')!.addEventListener('click', () => this.onOverlayClick());
+    document.getElementById('solo')!.onclick = () => this.onOverlayClick();
+    document.getElementById('overlay')!.addEventListener('click', (e) => {
+      if (this.state !== 'menu' && !(e.target as HTMLElement).closest('button, details, #tools')) this.onOverlayClick();
+    });
+    document.querySelectorAll<HTMLButtonElement>('.home').forEach(btn => btn.onclick = () => {
+      const url = new URL(location.href);
+      url.searchParams.delete('room');
+      if (url.href === location.href) location.reload();
+      else location.replace(url.href);
+    });
+    document.getElementById('pause-mobile')!.onclick = () => { this.freePause = true; };
 
     new CharacterSelect();
     this.setupMouseButton();
@@ -323,6 +345,7 @@ export class Game {
         }
       },
     });
+    this.arena = new Arena(this);
     this.hud.touchMode = this.touchMode;
     if (this.touchMode) this.touch = new TouchControls(this.input, () => this.weaponMenu.toggle());
     // ПК с тач-экраном стартует на мыши; коснулись экрана — включаем сенсорное управление
@@ -352,6 +375,7 @@ export class Game {
     });
     // затенение углов и свет неба под крышами — после первого кадра, кусками между кадрами
     // (заставка не ждёт и не замирает), проявляется плавно
+    document.getElementById('boot')?.remove();
     buildAmbientVolume(this.level).catch((e) => console.warn('[light]', e));
   }
 
@@ -515,7 +539,7 @@ export class Game {
       const hero = await loadCharacter(heroDef.model, heroDef.anims, line('Загрузка героя'));
       // шейдеры героя — до показа: иначе первый кадр с ним ждал бы компиляцию
       if (hero) await this.warm(hero.scene);
-      if (hero) this.player.attachModel(hero);
+      if (hero) { this.player.attachModel(hero); this.arena.setHero(hero); }
       show('Загрузка зомби…');
       const zombie = await loadCharacter(ZOMBIE.model, ZOMBIE.anims, line('Загрузка зомби'));
       // и зомби: первая волна иначе подтормаживала бы на появлении (клоны материалов — те же шейдеры)
@@ -546,7 +570,7 @@ export class Game {
     } else {
       // пауза — вернуть захват мыши
       this.freePause = false;
-      void this.input.requestLock();
+      if (!this.debug && !this.touchMode) void this.input.requestLock();
       this.hud.hideOverlay();
     }
   }
@@ -603,6 +627,7 @@ export class Game {
   }
 
   startGame(): void {
+    (document.activeElement as HTMLElement)?.blur();
     this.state = 'playing';
     document.body.classList.remove('menu');
     this.weaponMenu.close(false);
@@ -613,6 +638,8 @@ export class Game {
     this.level.doors.reset();
     this.effects.clear();
     this.glass.reset();
+    this.cover.reset();
+    this.arena.reset();
     this.shells.clear();
     this.loungers?.reset();
     this.level.loose.reset();
@@ -628,7 +655,7 @@ export class Game {
     this.shift.reset(); // новая смена — снова 22:00 и вечерний свет
     this.night.apply(0, true);
     this.victoryT = -1;
-    this.manager.startGame();
+    if (!this.arena.active) this.manager.startGame();
     this.touch?.resetToggles();
     this.hud.hideOverlay();
     if (!this.debug && !this.touchMode) void this.input.requestLock();
@@ -712,7 +739,7 @@ export class Game {
 
   /**
    * Камера заставки: перед героем, чуть ниже глаз, медленно «дышит» по кругу.
-   * На узком экране (телефон стоя) герой по центру и камера дальше — влезает в рост.
+   * Для телефона камера внутри ограждения лестницы, над заголовком виден портрет.
    */
   private applyMenuCamera(): void {
     const cam = this.camera.camera;
@@ -720,14 +747,14 @@ export class Game {
     const t = this.menuT;
     const sway = 0.07 * Math.sin(t * 0.33);
     const f = this.menuTmp.copy(MENU.face).applyAxisAngle(_menuUp, sway);
-    const dist = (narrow ? 5.6 : MENU.dist) + 0.1 * Math.sin(t * 0.21);
+    const dist = (narrow ? 2.85 : MENU.dist) + 0.1 * Math.sin(t * 0.21);
     cam.fov = MENU.fov;
     cam.updateProjectionMatrix();
     const p = this.player.position;
     cam.position.set(p.x + f.x * dist, p.y + (narrow ? 1.25 : MENU.height) + 0.03 * Math.sin(t * 0.5), p.z + f.z * dist);
     // вправо от взгляда камеры (взгляд = −f): (f.z, 0, −f.x); смотрим левее героя
     const shift = narrow ? 0 : MENU.shift;
-    this.menuLook.set(p.x - f.z * shift, p.y + (narrow ? 1.0 : MENU.lookY), p.z + f.x * shift);
+    this.menuLook.set(p.x - f.z * shift, p.y + (narrow ? 1.05 : MENU.lookY), p.z + f.x * shift);
     cam.lookAt(this.menuLook);
   }
 
@@ -860,13 +887,14 @@ export class Game {
     const inMenu = playing && (this.weaponMenu.isOpen || this.relockWait > 0);
     if (playing && !inMenu && this.input.freeMouse && this.input.wasPressed('Escape')) this.freePause = true;
     // без захвата мыши (запрещён браузером) пауза только по Esc, иначе — пока мышь не захвачена
-    const paused = playing && !inMenu && !this.debug && !this.touchMode
-      && (this.input.freeMouse ? this.freePause : !this.input.locked);
+    const paused = playing && !inMenu && !this.debug && !this.arena.done
+      && (this.touchMode || this.input.freeMouse ? this.freePause : !this.input.locked);
+    document.body.classList.toggle('paused', paused);
     this.lastPaused = paused;
     if (!playing || paused || inMenu) this.camera.setOrbiting(false);
     this.syncWeapon();
 
-    if (playing && !paused && !inMenu) {
+    if (playing && !paused && !inMenu && !this.arena.down) {
       // страховка от гонки: захват мыши пришёл асинхронно, а «ПАУЗА» уже
       // успела перерисоваться — при захваченной мыши по ней не кликнуть
       if (this.hud.overlayMode === 'pause') this.hud.hideOverlay();
@@ -907,14 +935,19 @@ export class Game {
         this.shotCtx
       );
       // часы смены идут, пока герой жив; 06:00 — рассвет, смена окончена
-      if (!this.player.health.isDead && this.shift.update(dt)) this.onDawn();
-      this.manager.update(dt, this.player.position, !this.player.health.isDead);
-      this.pickups.update(dt, this.player.position, this.player.health);
-      this.updateGroans(dt);
+      if (!this.arena.active) {
+        if (!this.player.health.isDead && this.shift.update(dt)) this.onDawn();
+        this.manager.update(dt, this.player.position, !this.player.health.isDead);
+        this.pickups.update(dt, this.player.position, this.player.health);
+        this.updateGroans(dt);
+      }
       // E (или кнопка «ДВЕРЬ») — закрыть/открыть ближайшую дверь
       if (this.input.wasPressed('KeyE')) this.level.doors.toggleNear(this.player.position);
       const door = this.player.health.isDead ? null : this.level.doors.nearest(this.player.position);
       this.hud.setDoorHint(door ? door.open : null);
+    } else if (playing && !paused && this.arena.down) {
+      if (this.player.health.isDead) this.player.updateDeath(dt);
+      this.hud.setDoorHint(null);
     } else if (this.state === 'gameover') {
       // зомби добредают — камера смотрит на последствия
       this.player.updateDeath(dt);
@@ -961,13 +994,15 @@ export class Game {
       this.updateVapor(dt, playing);
       this.ripples.update(dt);
     }
+    if (!paused && !inMenu) this.cover.update(dt);
+    this.arena.update(dt, this.clock.elapsedTime, this.state === 'playing' && !paused && !inMenu);
     this.camera.update(dt, this.player.position);
     if (this.state === 'menu') this.applyMenuCamera();
     // объёмный звук: слушатель — голова героя, «вперёд» — взгляд камеры (что слева на экране — слева в ушах)
     this.camera.camera.getWorldDirection(this.earFwd);
     const ear = this.player.position;
     this.sound.setListener(ear.x, ear.y + 1.6, ear.z, this.earFwd.x, this.earFwd.z);
-    if (this.input.wasPressed('KeyM')) this.toggleMusic();
+    if (this.input.wasPressed('KeyM') && !(document.activeElement instanceof HTMLInputElement)) this.toggleMusic();
     this.updateAudio(paused, inMenu);
     if (!inMenu) this.effects.update(dt);
     if (!inMenu && !paused) this.shells.update(dt, this.player.position);
@@ -996,7 +1031,7 @@ export class Game {
       score: this.manager.score,
       threat: this.manager.remainingThreat,
       aiming: this.camera.isAiming,
-      inGame: playing && !paused && !inMenu,
+      inGame: playing && !paused && !inMenu && !this.arena.down,
       zombiesLoading: Zombie.loading,
       clock: this.shift.clock(),
       shiftK: this.shift.progress,

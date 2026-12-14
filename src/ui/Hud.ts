@@ -142,6 +142,8 @@ export class Hud {
     if (open !== null) this.el.doorHintText.textContent = open ? 'закрыть дверь' : 'открыть дверь';
   }
 
+  flash(): void { this.hurt = 1; }
+
   showBanner(main: string, sub: string): void {
     this.el.banner.innerHTML = `${main}<small>${sub}</small>`;
     this.el.banner.classList.add('show');
@@ -159,12 +161,12 @@ export class Hud {
     const record = (d: ShiftSummary) => d.best === undefined ? ''
       : d.record ? '<br><span class="rec">НОВЫЙ РЕКОРД</span>' : `<br>рекорд ${fmt(d.best)}`;
     if (mode === 'start') {
-      this.el.overlayTitle.textContent = 'НОЧНАЯ СМЕНА';
-      this.el.overlaySub.textContent = 'Термы «Баден-Баден» · Уктус — прототип';
-      stats = `Смена 22:00 → 06:00 — продержитесь до рассвета${data?.best ? ` · рекорд ${fmt(data.best)}` : ''}`;
+      this.el.overlayTitle.innerHTML = 'НОЧНАЯ<br><em>СМЕНА</em>';
+      this.el.overlaySub.textContent = 'БАДЕН-БАДЕН   /   УКТУС';
+      stats = data?.best ? 'Лучший счёт   ·   ' + fmt(data.best) : '';
       this.el.overlayHint.textContent = `${tap}, чтобы начать`;
     } else if (mode === 'pause') {
-      this.el.overlayTitle.textContent = 'ПАУЗА';
+      this.el.overlayTitle.textContent = document.body.classList.contains('online') ? 'МЕНЮ МАТЧА' : 'ПАУЗА';
       this.el.overlaySub.textContent = data
         ? `${data.time ? `${data.time} · ` : ''}волна ${data.wave} · счёт ${fmt(data.score)} · зомби убито ${data.kills ?? 0}`
         : 'Мышь освобождена';

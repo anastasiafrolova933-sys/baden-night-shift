@@ -137,10 +137,11 @@ export class PlayerController {
   private readonly gripQuat = new THREE.Quaternion();
   private gripReady = false;
 
-  constructor(private input: Input, private camera: ThirdPersonCamera, private level: Level) {
+  online = false;
+  constructor(private input: Input, private camera: ThirdPersonCamera, private level: Level, remote = false) {
     this.mesh = this.buildMesh();
     this.health.onDamage(() => { this.sinceDamage = 0; });
-    events.on('shotFired', () => this.onShot());
+    if (!remote) events.on('shotFired', () => this.onShot());
   }
 
   /** Подключить Mixamo-модель: low-poly части прячутся, но якорь дула продолжает работать. */
@@ -761,7 +762,7 @@ export class PlayerController {
 
     // регенерация после паузы без урона
     this.sinceDamage += dt;
-    if (this.sinceDamage > P.regenDelay && !this.health.isDead) {
+    if (!this.online && this.sinceDamage > P.regenDelay && !this.health.isDead) {
       this.health.heal(P.regenRate * dt);
     }
 
@@ -824,6 +825,12 @@ export class PlayerController {
   }
 
   /** Тик анимации вне геймплея (меню/пауза), чтобы модель не застывала в T-позе. */
+  remotePose(dt: number, moving: boolean): void {
+    this.mesh.position.copy(this.position);
+    if (this.mixer) this.play(moving ? 'rifle_run' : 'rifle_idle', .17);
+    this.tickIdle(dt);
+  }
+
   tickIdle(dt: number): void {
     this.mixer?.update(dt);
     this.updateProps(dt);

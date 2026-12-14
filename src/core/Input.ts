@@ -39,7 +39,8 @@ export class Input {
 
   constructor(private lockTarget: HTMLElement) {
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'Space') e.preventDefault();
+      if (e.target instanceof HTMLInputElement) return;
+      if (e.code === 'Space' && !(e.target instanceof HTMLButtonElement)) e.preventDefault();
       if (!this.keys.has(e.code)) this.pressed.add(e.code);
       this.keys.add(e.code);
     });
