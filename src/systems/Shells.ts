@@ -360,7 +360,7 @@ export class Shells {
 
   /** Упала в воду: «плюх», брызги, медленно идёт ко дну. */
   private plop(s: Shell): void {
-    const wy = this.level.waterY;
+    const wy = this.level.waterYAt(s.p.x, s.p.z);
     this.tmp.set(s.p.x, wy + 0.01, s.p.z);
     this.effects.burst(this.tmp, 0x9fe8f2, { count: 3, speed: 0.5, size: 0.016, up: 1.1, ttl: 0.35 });
     this.onPlop?.(s.p.x, s.p.z);

@@ -267,7 +267,7 @@ export class Zombie {
   /** Насколько ноги ниже зеркала воды, м (0 — не в чаше или мёртв): бурун и брызги (Wading.ts). */
   get wadeDepth(): number {
     if (this.state === 'dead') return 0;
-    const s = this.level.waterY - this.position.y;
+    const s = this.level.waterYAt(this.position.x, this.position.z) - this.position.y;
     return s > 0.02 && this.level.swimFloorAt(this.position.x, this.position.z) !== null ? s : 0;
   }
 
@@ -276,7 +276,7 @@ export class Zombie {
 
   /** Высота уровня точки (для «игрок на другом уровне»): в чаше под водой — зеркало воды. */
   private levelY(p: THREE.Vector3): number {
-    const wy = this.level.waterY;
+    const wy = this.level.waterYAt(p.x, p.z);
     return p.y < wy && this.level.swimFloorAt(p.x, p.z) !== null ? wy : p.y;
   }
 
@@ -790,7 +790,7 @@ export class Zombie {
     let y = this.position.y;
     if (this.level.swimFloorAt(this.position.x, this.position.z) !== null) {
       if (t > this.deathDur * 0.45) {
-        this.floatY += (this.level.waterY - FLOAT_DEPTH - this.floatY) * (1 - Math.exp(-1.6 * dt));
+        this.floatY += (this.level.waterYAt(this.position.x, this.position.z) - FLOAT_DEPTH - this.floatY) * (1 - Math.exp(-1.6 * dt));
         const nx = this.position.x + this.drift.x * dt;
         const nz = this.position.z + this.drift.z * dt;
         if (this.level.swimFloorAt(nx, nz, -0.4) !== null) this.position.set(nx, this.position.y, nz);

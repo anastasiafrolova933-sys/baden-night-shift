@@ -18,6 +18,7 @@ const vertexShader = /* glsl */ `
   uniform float uWaterY;
   attribute vec4 aR;   // центр x, z; рождение; сила
   attribute vec4 aB;   // чаша: центр x, z; половины зеркала по осям чаши
+  attribute float aBase;
   attribute vec4 aC;   // cos и sin поворота чаши, скругление углов, радиус квадрата
   varying vec2 vRel;
   varying vec2 vPool;
@@ -33,7 +34,7 @@ const vertexShader = /* glsl */ `
       return;
     }
     vec2 rel = position.xz * aC.w;
-    vec3 wp = vec3(aR.x + rel.x, uWaterY + ${LIFT}, aR.y + rel.y);
+    vec3 wp = vec3(aR.x + rel.x, uWaterY + aBase + ${LIFT}, aR.y + rel.y);
     vec2 dp = wp.xz - aB.xy;
     vPool = vec2(dp.x * aC.x + dp.y * aC.y, -dp.x * aC.y + dp.y * aC.x);
     vRel = rel;
@@ -88,6 +89,7 @@ export class Ripples {
   private readonly mat: THREE.ShaderMaterial;
   private readonly aR: THREE.InstancedBufferAttribute;
   private readonly aB: THREE.InstancedBufferAttribute;
+  private readonly aBase: THREE.InstancedBufferAttribute;
   private readonly aC: THREE.InstancedBufferAttribute;
   private next = 0;
   private dirty = false;
@@ -107,6 +109,8 @@ export class Ripples {
     this.aR = mk();
     this.aB = mk();
     this.aC = mk();
+    this.aBase = new THREE.InstancedBufferAttribute(new Float32Array(this.cap), 1);
+    geo.setAttribute('aBase', this.aBase);
     for (let i = 0; i < this.cap; i++) this.aR.setZ(i, -1e6);
     geo.setAttribute('aR', this.aR);
     geo.setAttribute('aB', this.aB);
@@ -151,6 +155,7 @@ export class Ripples {
     this.next = (i + 1) % this.cap;
     this.aR.setXYZW(i, x, z, this.time, s);
     this.aB.setXYZW(i, p.x, p.z, p.w / 2, p.d / 2);
+    this.aBase.setX(i, p.base ?? 0);
     this.aC.setXYZW(i, Math.cos(rot), Math.sin(rot), Math.min(p.radius, p.w / 2, p.d / 2), maxR);
     this.dirty = true;
   }
@@ -161,6 +166,7 @@ export class Ripples {
     if (this.dirty) {
       this.aR.needsUpdate = true;
       this.aB.needsUpdate = true;
+      this.aBase.needsUpdate = true;
       this.aC.needsUpdate = true;
       this.dirty = false;
     }

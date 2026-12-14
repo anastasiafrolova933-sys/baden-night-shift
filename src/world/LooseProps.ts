@@ -449,7 +449,7 @@ export class LooseProps {
   private step(b: Body, h: number): void {
     const K = b.k;
     const L = this.level!;
-    const wet = b.p.y < L.waterY && L.swimFloorAt(b.p.x, b.p.z) !== null;
+    const wet = b.p.y < L.waterYAt(b.p.x, b.p.z) && L.swimFloorAt(b.p.x, b.p.z) !== null;
     b.v.y -= G * h * (wet ? 0.3 : 1);
     if (wet) {
       const f = Math.exp(-3 * h);

@@ -745,9 +745,12 @@ export class PlayerController {
       this.vy = P.jumpSpeed;
       this.grounded = false;
     }
+    // На земле высоту следующей ступени сравниваем с предыдущей опорой.
+    // При 20 кадрах/с гравитация иначе отнимает 5 см от допустимого шага.
+    const support = this.position.y;
     this.vy -= P.gravity * dt;
     this.position.y += this.vy * dt;
-    const gh = this.level.groundHeightAt(this.position.x, this.position.z, this.position.y);
+    const gh = this.level.groundHeightAt(this.position.x, this.position.z, this.grounded ? support : this.position.y);
     if (this.position.y <= gh && this.vy <= 0) {
       this.position.y = gh;
       this.vy = 0;

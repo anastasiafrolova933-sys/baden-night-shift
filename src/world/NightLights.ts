@@ -173,11 +173,11 @@ export class NightLights {
     // --- бирюзовая подсветка над уличными чашами ----------------------------------------------
     for (const p of level.pools) {
       // под крышей (зал, купели, морской) — там горит свет помещения
-      rc.set(new THREE.Vector3(p.x, level.waterY + 1.2, p.z), new THREE.Vector3(0, 1, 0));
+      rc.set(new THREE.Vector3(p.x, level.waterYAt(p.x, p.z) + 1.2, p.z), new THREE.Vector3(0, 1, 0));
       rc.far = 20;
       if (rc.intersectObject(level.group, true).some((i) => i.object.visible && !skipHit(i))) continue;
       const lamp = addLamp(new SceneLamp(POOL, 0, Math.min(13, Math.max(p.w, p.d) / 2 + 3)));
-      lamp.position.set(p.x, level.waterY + 0.4, p.z);
+      lamp.position.set(p.x, level.waterYAt(p.x, p.z) + 0.4, p.z);
       this.lamps.push({ lamp, base: p.depth < 0.8 ? 9 : 16 });
       this.info.pools++;
     }

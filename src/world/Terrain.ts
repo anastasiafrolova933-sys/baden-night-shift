@@ -65,6 +65,14 @@ export function distSeg(x: number, z: number, a: P2, b: P2): number {
 
 /** Высота земли (без построек) — для игрока, зомби, поиска пути и расстановки. */
 export function terrainHeight(x: number, z: number): number {
+  // Два яруса над бассейном. Углу детского крыла оставляем ровный цоколь.
+  if (z < -48) {
+    const cut = Math.min(1, Math.max(0, (x - 20) / 6), Math.max(0, (44 - x) / 5));
+    const rise = Math.min(1, Math.max(0, (-z - 48 - 4.5 * cut) / (7 - 4.5 * cut)));
+    return 2.85 * rise + 2.3 * Math.min(1, Math.max(0, (-z - 67) / 6));
+  }
+  // Пляж поднимается над площадью РЗ и плавно спускается к дороге.
+  if (x > 98) return 2.25 * Math.max(0, Math.min(1, (x - 98) / 6, (24 - z) / 7, (z + 30) / 7, (140 - x) / 7));
   if (z <= TERRACE_Z || !pointIn(x, z, LOW_ZONE)) return 0;
   let t = 1;
   for (const s of SLOPES) t = Math.min(t, distSeg(x, z, s.a, s.b) / s.w);
@@ -120,15 +128,15 @@ function axis(ranges: Array<[number, number, number]>, extra: number[] = []): nu
 }
 
 /**
- * Сетка земли 320 × 320 м с рельефом. Цвет вершин: укатанный снег дороги и двора
+ * Сетка земли с рельефом. Цвет вершин: укатанный снег дороги и двора
  * темнее чистого снега (маска road(x, z) ∈ [0, 1]).
  */
 export function buildTerrainGeometry(road: (x: number, z: number) => number, uvScale: number): THREE.BufferGeometry {
   const xs = axis([
-    [-160, -44, 8], [-44, -30, 2], [-30, -17.5, 0.5], [-17.5, -8.5, 0.25], [-8.5, -6, 0.5], [-6, 160, 8],
+    [-160, -44, 8], [-44, -30, 2], [-30, -17.5, 0.5], [-17.5, -8.5, 0.25], [-8.5, -6, 0.5], [-6, 20, 4], [20, 45, 1], [45, 98, 4], [98, 140, 1], [140, 260, 6],
   ]);
   const zs = axis([
-    [-160, -48, 8], [-48, -10, 2], [-10, 22, 0.5], [22, 40, 2], [40, 160, 8],
+    [-180, -74, 6], [-74, -48, 0.5], [-48, -10, 1], [-10, 22, 0.5], [22, 40, 1], [40, 170, 6],
   ], [TERRACE_Z - 0.32, TERRACE_Z - 0.28]);
   const nx = xs.length;
   const nz = zs.length;

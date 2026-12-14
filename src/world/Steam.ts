@@ -15,7 +15,7 @@ import { SKY_LIGHT } from './SkyLight';
 // пар не залеплял обзор, когда герой заходит в бассейн.
 
 /** Зеркало воды: центр, размеры, скругление углов и поворот (как у PoolSpec). */
-export interface SteamArea { x: number; z: number; w: number; d: number; radius?: number; rot?: number; }
+export interface SteamArea { base?: number; x: number; z: number; w: number; d: number; radius?: number; rot?: number; }
 
 /** Точка над водой (отступ 0,5 м от края, углы скруглены как у чаши)? lx, lz — в осях чаши. */
 function overWater(ar: SteamArea, lx: number, lz: number): boolean {
@@ -29,6 +29,7 @@ const vertexShader = /* glsl */ `
   uniform float time;
   uniform float waterY;
   ${WIND_GLSL}
+  attribute float aBase;
   attribute vec4 aSpawn;   // x, z, фаза 0..1, размер
   attribute vec4 aSeed;    // жизнь (с), скорость подъёма, завихрение, случайное 0..1
   varying vec2 vUv;
@@ -40,7 +41,7 @@ const vertexShader = /* glsl */ `
     float life = aSeed.x;
     float age = fract(time / life + aSpawn.z);
     float rnd = aSeed.w;
-    vec3 c = vec3(aSpawn.x, waterY + 0.35 + age * aSeed.y * life, aSpawn.y);
+    vec3 c = vec3(aSpawn.x, waterY + aBase + 0.35 + age * aSeed.y * life, aSpawn.y);
     float t = age * life;
     c.xz += uWindDir * (uWindSpeed * 0.6 * (0.5 + 0.5 * age)
           * (windTravelAt(aSpawn.xy, time) - windTravelAt(aSpawn.xy, time - t)));
@@ -56,7 +57,7 @@ const vertexShader = /* glsl */ `
     // одна из четырёх форм клуба в атласе 2×2
     float cell = floor(rnd * 3.999);
     vUv = (position.xy + 0.5) * 0.5 + vec2(mod(cell, 2.0), floor(cell / 2.0)) * 0.5;
-    vWorldY = wp.y;
+    vWorldY = wp.y - aBase;
     float camDist = distance(c, cameraPosition);
     vAlpha = smoothstep(0.0, 0.22, age) * (1.0 - smoothstep(0.45, 1.0, age))
            * smoothstep(1.2, 4.5, camDist);
@@ -109,6 +110,7 @@ export class Steam {
       return s / 4294967296;
     };
     const density = lowSpec ? 0.3 : 0.6; // клубов на м² зеркала
+    const levels: number[] = [];
     const spawn: number[] = [];
     const seed: number[] = [];
     for (const ar of areas) {
@@ -123,10 +125,12 @@ export class Steam {
         }
         const c = Math.cos(ar.rot ?? 0);
         const s = Math.sin(ar.rot ?? 0);
+        levels.push(ar.base ?? 0);
         spawn.push(ar.x + lx * c - lz * s, ar.z + lx * s + lz * c, rnd(), 1.3 + rnd() * 1.5);
         seed.push(7 + rnd() * 6, 0.1 + rnd() * 0.14, 0.25 + rnd() * 0.5, rnd());
       }
     }
+    geo.setAttribute('aBase', new THREE.InstancedBufferAttribute(new Float32Array(levels), 1));
     geo.setAttribute('aSpawn', new THREE.InstancedBufferAttribute(new Float32Array(spawn), 4));
     geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(new Float32Array(seed), 4));
     geo.instanceCount = spawn.length / 4;

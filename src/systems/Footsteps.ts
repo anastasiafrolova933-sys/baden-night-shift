@@ -196,7 +196,7 @@ export class Footsteps {
     if (g === 'water') {
       // брызги и круг — у героя и у ближних зомби (дальше 32 м капли меньше пикселя)
       if (hero || dist < PRINT_R) {
-        const wy = this.level.waterY;
+        const wy = this.level.waterYAt(fx, fz);
         if (this.onWaterSpray) this.onWaterSpray(fx, wy + 0.02, fz, 3, run ? 0.8 : 0.6);
         else this.effects.burst(this.tmp.set(fx, wy + 0.02, fz), 0x9fe8f2, { count: 3, speed: 0.6, size: 0.02, up: 1.2, ttl: 0.35 });
         this.onWaterStep?.(fx, fz, run ? 1.0 : 0.75);

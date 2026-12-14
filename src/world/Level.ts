@@ -13,6 +13,8 @@ import { createSkyMaterial, makeEnvironmentMap } from './Environment';
 import { FLOOR_Y, buildInterior } from './Interior';
 import { SWIM, buildWing } from './Wing';
 import { buildBath, type BathResult } from './Bath';
+import map from '../arena/map.json';
+import { Resort } from './Resort';
 import { pointInPoly, rectPoly, scanStrips } from './Kit';
 import { BK_NW, TERRACE_X0, TERRACE_Z, Y_LOW, buildTerrainGeometry, terrainHeight } from './Terrain';
 import { DoorSystem, type DoorSpec } from './Doors';
@@ -107,8 +109,8 @@ const SUN_POS = new THREE.Vector3(30, 38, 18);
 /** Полуширина теневой камеры: она ездит за игроком, тени чёткие на всей большой арене. */
 const SHADOW_HALF = 48;
 
-/** Забор арены (обход по контуру): вся площадка с БК, северо-восток с крылом и бассейном выплыва. */
-export const FENCE: Array<[number, number]> = [[-32, 32], [68, 32], [68, -58], [24, -58], [24, -44], [-32, -44]];
+/** Контур общей территории для прогулки, смены и сетевого режима. */
+export const FENCE = map.fence as Array<[number, number]>;
 /** Бассейн у выплыва («9» на схеме): зеркало воды. Канал из здания входит в западную сторону. */
 const POOL9 = { x0: 43.5, x1: 62.5, z0: -44.5, z1: -25.5, radius: 3.5, depth: 1.4 };
 /**
@@ -121,8 +123,10 @@ const SPAWN_LINES: Array<[number, number, number, number]> = [
   [30, -13, 48, -13],       // между кафе и банным комплексом
   [65.5, -55, 65.5, -46],   // восток, севернее шезлонгов
   [65.5, -21, 65.5, -11],   // восток, у зала аэро-гидро
-  [65.5, 0, 65.5, 27],      // восток, за банным комплексом
-  [27, -55.5, 65, -55.5],   // север за детской и бассейном
+  [65.5, 0, 65.5, 24],      // восток, за банным комплексом
+  [-15, -56, 64, -56], [-15, -74, 64, -74],
+  [81, -7, 96, -7], [97, 21, 97, 37],
+  [108, -4, 140, -4], [136, -20, 136, 30], [77, 33, 129, 33],
   [-29, -42.9, -23, -42.9], // задворки за западным блоком
   [6, -42.9, 23, -42.9],    // задворки за мужской раздевалкой
 ];
@@ -173,7 +177,7 @@ interface BoxOpts {
 export class Level {
   readonly group = new THREE.Group();
   readonly raycastTargets: THREE.Object3D[] = [];
-  /** Прямоугольник, в который вписан забор-«Г» (сетка поиска пути, ограничение движения). */
+  /** Прямоугольник, в который вписан забор (сетка поиска пути, ограничение движения). */
   readonly bounds = {
     minX: -CONFIG.arena.west, maxX: CONFIG.arena.east,
     minZ: -CONFIG.arena.north, maxZ: CONFIG.arena.south,
@@ -181,7 +185,7 @@ export class Level {
   private colliders: AABB[] = [];
   private waterZones: Rect[] = [];
   /** Чаши, где плавают: точный контур зеркала воды (со скруглением) и пол под водой. */
-  private swimZones: Array<Rect & { r: number; depth: number }> = [];
+  private swimZones: Array<Rect & { r: number; depth: number; base: number }> = [];
   private poolSpecs: PoolSpec[] = [];
   private water: PoolWater | null = null;
   private steam: Steam | null = null;
@@ -190,6 +194,8 @@ export class Level {
   private readonly surf = new Surfaces();
   private sun!: THREE.DirectionalLight;
   private hemi!: THREE.HemisphereLight;
+  private skyDome!: THREE.Mesh;
+  private resort!: Resort;
   private skyMat!: THREE.ShaderMaterial;
   private haloMat!: THREE.ShaderMaterial;
   private bathPools: BathResult['pools'] = [];
@@ -249,7 +255,10 @@ export class Level {
     await this.stage('Бассейны', 54);
     this.buildPools();
     this.buildFurniture();
-    await this.stage('Зимний парк', 67);
+    await this.stage('Барнхаусы и резиденция', 62);
+    this.resort = new Resort(this.surf, this.halos);
+    this.resort.build(this.group, this.raycastTargets, this.colliders);
+    await this.stage('Зимний парк', 70);
     this.buildTrees();
     this.buildSky();
     this.buildLights();
@@ -411,7 +420,7 @@ export class Level {
   }
 
   private buildPerimeter(): void {
-    // деревянный забор: доски вертикально; контур «Г» — старая площадь и северо-восток
+    // По границе терм, посёлка и резиденции. Все участки параллельны осям.
     // по рельефу — ступенями по 1 м там, где земля идёт под уклон (пандус дороги, спуск на юге)
     const fence: BoxOpts = { surface: 'planks' };
     for (let i = 0; i < FENCE.length; i++) {
@@ -564,6 +573,7 @@ export class Level {
     // и маленький детский рядом с ним («10»); перед главным входом бассейнов нет
     this.buildSwimPool();
     this.pool(43.5, -18.8, 7, 4.5, 0.6, 1.0);
+    this.pool(86, 11, 14, 10, 1.35, 2.4);
     // крытые бассейны банного комплекса (в т.ч. повёрнутые по осям его залов)
     for (const b of this.bathPools) this.addPool(b.spec, b.rimW, b.rimH);
 
@@ -661,7 +671,8 @@ export class Level {
     const rot = spec.rot ?? 0;
     const rim = rimWithGaps(-spec.w / 2, spec.w / 2, -spec.d / 2, spec.d / 2, spec.radius, rimW, rimH);
     rim.geometry.rotateY(-rot);
-    rim.geometry.translate(spec.x, 0, spec.z);
+    const base = spec.base ?? 0;
+    rim.geometry.translate(spec.x, base, spec.z);
     applyWorldUV(rim.geometry, new THREE.Vector3(), this.surf.scale('stone'));
     const mesh = new THREE.Mesh(rim.geometry, this.surf.material('stone'));
     mesh.castShadow = true;
@@ -669,15 +680,15 @@ export class Level {
     this.group.add(mesh);
     this.raycastTargets.push(mesh);
     if (rimH > STEP_UP) {
-      for (const c of scanStrips(rectPoly(spec.x, spec.z, spec.w + 2 * rimW, spec.d + 2 * rimW, rot), 0, rimH, 0.25)) this.colliders.push(c);
+      for (const c of scanStrips(rectPoly(spec.x, spec.z, spec.w + 2 * rimW, spec.d + 2 * rimW, rot), base, base + rimH, 0.25)) this.colliders.push(c);
     }
     this.waterZones.push({ x: spec.x, z: spec.z, w: spec.w - 0.4, d: spec.d - 0.4, rot });
     // купели с высоким бортиком — препятствие (в них не заходят); в остальных плавают
-    if (rimH <= STEP_UP) this.addSwimZone(spec.x, spec.z, spec.w, spec.d, spec.depth, spec.radius, rot);
+    if (rimH <= STEP_UP) this.addSwimZone(spec.x, spec.z, spec.w, spec.d, spec.depth, spec.radius, rot, base);
   }
 
-  private addSwimZone(x: number, z: number, w: number, d: number, depth: number, radius: number, rot = 0): void {
-    this.swimZones.push({ x, z, w, d, rot, r: Math.min(radius, w / 2, d / 2), depth });
+  private addSwimZone(x: number, z: number, w: number, d: number, depth: number, radius: number, rot = 0, base = 0): void {
+    this.swimZones.push({ x, z, w, d, rot, base, r: Math.min(radius, w / 2, d / 2), depth });
   }
 
   private pool(x: number, z: number, w: number, d: number, depth: number, radius: number): void {
@@ -720,9 +731,9 @@ export class Level {
     const loungers: LoungerSpot[] = [];
     // газон между кафе и банным комплексом (как на схеме): две группы по три
     for (const x0 of [26, 30]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: -9, head: 'n' });
-    // бассейн у выплыва: ряды по трём сторонам (как на фото — вдоль дальнего края)
+    // Шезлонги у основного бассейна и аквапарка.
     for (const z0 of [-42, -37, -32]) for (let k = 0; k < 3; k++) loungers.push({ x: 65.0, z: z0 + k, head: 'e' });
-    for (const x0 of [46, 51, 56]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: -47.0, head: 'n' });
+    for (const x0 of [80, 85, 90]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: 4, head: 'n' });
     for (const x0 of [47, 53, 59]) for (let k = 0; k < 3; k++) loungers.push({ x: x0 + k, z: -23.0, head: 's' });
     const lo = buildLoungers(loungers);
     this.group.add(lo.mesh);
@@ -786,7 +797,7 @@ export class Level {
       // задворки за корпусом
       [-24.3, -38], [-17, -36.5],
       // северо-восток: у забора вокруг бассейна выплыва и перед кафе
-      [66, -13], [66, -52], [45, -55.5], [58, -55.8], [36, -10.8], [49.5, -13.5], [41.5, -54],
+      [66, -13], [36, -10.8], [49.5, -13.5], ...this.resort.trees,
     ];
     const spots: TreeSpot[] = inside.map(([x, z], i) => ({ x, z, y: terrainHeight(x, z), kind: 'spruce', scale: 0.62 + ((i * 37) % 10) / 36 }));
     for (const [x, z] of inside) {
@@ -794,13 +805,13 @@ export class Level {
       this.colliders.push({ minX: x - 0.35, maxX: x + 0.35, minY: y, maxY: y + 2.4, minZ: z - 0.35, maxZ: z + 0.35 });
     }
 
-    // лес за забором «Г»: гуще у забора, реже вдали; сосны выше елей. Дальние тонут в дымке
+    // лес за забором: гуще у забора, реже вдали; сосны выше елей. Дальние тонут в дымке
     let s = 0x5eed1234;
     const rnd = () => {
       s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
       return s / 4294967296;
     };
-    const want = this.lowSpec ? 65 : 175;
+    const want = this.lowSpec ? 100 : 255;
     const pts: Array<[number, number, number]> = [];
     const gap = 3.5; // от забора до первых деревьев
     const edges = FENCE.map((a, i) => {
@@ -840,8 +851,7 @@ export class Level {
   private buildSky(): void {
     this.skyMat = createSkyMaterial({ top: ATMOSPHERE.skyTop, mid: ATMOSPHERE.skyMid, horizon: ATMOSPHERE.skyHorizon });
     const sky = new THREE.Mesh(new THREE.SphereGeometry(120, 32, 16), this.skyMat);
-    // центр купола — в центре арены: с любого угла дальний край неба ближе плоскости отсечения
-    sky.position.set((this.bounds.minX + this.bounds.maxX) / 2, 0, (this.bounds.minZ + this.bounds.maxZ) / 2);
+    this.skyDome = sky;
     sky.renderOrder = -1;
     sky.frustumCulled = false;
     this.group.add(sky);
@@ -1198,6 +1208,8 @@ export class Level {
 
   /** Каждый кадр: рябь, каустика и пар живут от общего времени; тени — вокруг игрока. */
   update(time: number, focus?: THREE.Vector3): void {
+    if (focus) this.skyDome.position.copy(focus);
+    this.resort.update(time);
     this.water?.update(time);
     this.steam?.update(time);
     this.jets?.update(time);
@@ -1251,8 +1263,10 @@ export class Level {
   groundHeightAt(x: number, z: number, feetY: number, sink = SWIM_SINK): number {
     // в чаше — «пол» под водой (плывём); у края в воде — выбираемся на бортик
     const sf = this.swimFloorAt(x, z, 0, sink);
+    // На верхнем этаже пол под чашей не должен выталкивать пловца.
+    if (sf !== null && sf > 0 && feetY < this.waterYAt(x, z) + 1.8) return sf;
     let h = sf ?? this.baseHeightAt(x, z);
-    const step = feetY < WATER_Y - 0.3 && (sf !== null || this.swimFloorAt(x, z, WET_MARGIN) !== null) ? CLIMB_OUT : STEP_UP;
+    const step = this.climbStep(x, z, feetY);
     for (const c of this.colliders) {
       if (c.off) continue;
       if (x >= c.minX - 0.05 && x <= c.maxX + 0.05 && z >= c.minZ - 0.05 && z <= c.maxZ + 0.05) {
@@ -1276,17 +1290,31 @@ export class Level {
       const qx = Math.abs(dx * c + dz * s) - (r.w / 2 - r.r);
       const qz = Math.abs(-dx * s + dz * c) - (r.d / 2 - r.r);
       // скруглённый прямоугольник (как зеркало воды), расширенный на margin
-      if (Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0) < r.r + margin) return WATER_Y - Math.min(r.depth, sink);
+      if (Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0) < r.r + margin) return WATER_Y + r.base - Math.min(r.depth, sink);
     }
     return null;
   }
 
   /** Плывёт ли персонаж (ноги под водой в чаше) — для брызг и звука. */
   isSwimming(pos: THREE.Vector3): boolean {
-    return pos.y < WATER_Y - 0.25 && this.swimFloorAt(pos.x, pos.z) !== null;
+    return pos.y < this.waterYAt(pos.x, pos.z) - 0.25 && this.swimFloorAt(pos.x, pos.z) !== null;
   }
 
-  /** Высота зеркала воды. */
+  waterYAt(x: number, z: number): number {
+    for (const p of this.poolSpecs) {
+      if (!p.base) continue;
+      const a = p.rot ?? 0, c = Math.cos(a), s = Math.sin(a);
+      const dx = x - p.x, dz = z - p.z;
+      if (Math.abs(dx * c + dz * s) <= p.w / 2 + WET_MARGIN && Math.abs(dz * c - dx * s) <= p.d / 2 + WET_MARGIN) return WATER_Y + p.base;
+    }
+    return WATER_Y;
+  }
+
+  private climbStep(x: number, z: number, feetY: number) {
+    return feetY < this.waterYAt(x, z) - 0.3 && this.swimFloorAt(x, z, WET_MARGIN) !== null ? CLIMB_OUT : STEP_UP;
+  }
+
+  /** Высота зеркала воды на первом этаже. */
   get waterY(): number {
     return WATER_Y;
   }
@@ -1414,7 +1442,7 @@ export class Level {
   /** Горизонтальное выталкивание капсулы из препятствий + границы арены. */
   resolveCapsule(pos: THREE.Vector3, radius: number, height: number): void {
     // в воде у края чаши бортик не держит — на него выбираются (см. groundHeightAt)
-    const step = pos.y < WATER_Y - 0.3 && this.swimFloorAt(pos.x, pos.z, WET_MARGIN) !== null ? CLIMB_OUT : STEP_UP;
+    const step = this.climbStep(pos.x, pos.z, pos.y);
     // в узкой двери (сауна) — протиснуться: косяки не ловят ни игрока, ни толпу
     for (const p of this.passages) {
       if (Math.abs(pos.y - p.y) > 0.5) continue;

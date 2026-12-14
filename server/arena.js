@@ -257,7 +257,8 @@ export class MatchRoom {
       const [x, y, z, yaw] = m.pos;
       const allowance = Math.min(15, (p.buffer ?? 1.6) + (10 * (now - p.moved)) / 1000);
       const distance = Math.hypot(x - p.x, z - p.z);
-      if (x < -33 || x > 69 || z < -59 || z > 33 || y < -12 || y > 18 || distance > allowance) {
+      const b = map.bounds;
+      if (x < -b.west - 1 || x > b.east + 1 || z < -b.north - 1 || z > b.south + 1 || y < -12 || y > 18 || distance > allowance) {
         packet(ws, { warp: [p.x, p.y, p.z] });
         return;
       }

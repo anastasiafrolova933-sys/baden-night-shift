@@ -141,6 +141,7 @@ export class Game {
   /** С рассвета, с (−1 — смена ещё идёт). */
   private victoryT = -1;
   state: GameState = 'menu';
+  exploring = false;
   readonly debug = new URLSearchParams(location.search).has('debug');
   /** Сенсорный режим: без pointer lock, с виртуальным управлением. */
   touchMode = Game.detectTouch();
@@ -313,6 +314,7 @@ export class Game {
     });
 
     document.getElementById('solo')!.onclick = () => this.onOverlayClick();
+    this.setupTour();
     document.getElementById('overlay')!.addEventListener('click', (e) => {
       if (this.state !== 'menu' && !(e.target as HTMLElement).closest('button, details, #tools')) this.onOverlayClick();
     });
@@ -329,7 +331,7 @@ export class Game {
     this.setupMusicButton();
     // меню оружия (B / И, на телефоне — кнопка ОРУЖИЕ): пока открыто — игра стоит, мышь свободна
     this.weaponMenu = new WeaponMenu({
-      canOpen: () => this.state === 'playing' && !this.lastPaused && !this.player.health.isDead,
+      canOpen: () => this.state === 'playing' && !this.exploring && !this.lastPaused && !this.player.health.isDead,
       current: () => this.weapon.targetIndex,
       mags: () => this.weapon.mags,
       onOpen: () => {
@@ -556,6 +558,44 @@ export class Game {
     }
   }
 
+  private setupTour() {
+    const routes = document.getElementById('routes') as HTMLDialogElement;
+    const hour = document.getElementById('hour') as HTMLSelectElement;
+    for (const id of ['explore', 'relocate']) document.getElementById(id)!.onclick = () => routes.showModal();
+    document.getElementById('tour-close')!.onclick = () => routes.close();
+    const stops: [string, number, number, number, number, number][] = [
+      ['Основной бассейн', 51.3, 0, -24.68, -0.07, -0.09],
+      ['К барнхаусам', 65, 0, -44.4, 0.02, 0.06],
+      ['Барнхаус № 1', 62.9, 3, -56, 0.78, -0.04],
+      ['Над водопадом', 53, 3.04, -47, Math.PI, -0.29],
+      ['Лестница в БК', 52.96, 0, -4.78, -1.66, 0.045],
+      ['Аэро-гидро', 56.52, 2.8, -9.05, 0, -0.17],
+      ['Резиденция', 83.3, 0.04, -3.58, -Math.PI / 2, -0.06],
+      ['Пляж', 104.7, 2.4, -3.55, -1.75, -0.13],
+      ['Аквапарк', 86, 0.04, 2.69, Math.PI, -0.09],
+      ['Выход в РЗ', 59.86, 2.8, -4.43, -Math.PI / 2, -0.045],
+    ];
+    for (const [label, x, y, z, yaw, pitch] of stops) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      button.onclick = () => {
+        routes.close();
+        this.exploring = true;
+        document.body.classList.add('walking');
+        this.sound.ensure();
+        this.startGame();
+        this.shift.set(Number(hour.value));
+        this.night.apply(this.shift.hours, true);
+        this.player.position.set(x, y, z);
+        this.heroPrev.copy(this.player.position);
+        this.camera.yaw = yaw;
+        this.camera.pitch = pitch;
+        this.player.mesh.rotation.y = yaw;
+      };
+      document.getElementById('tour-grid')!.append(button);
+    }
+  }
+
   private onOverlayClick(): void {
     this.sound.ensure();
     if (this.state === 'menu') {
@@ -598,7 +638,7 @@ export class Game {
       this.shownWeapon = d.id;
       this.player.setWeapon(d.id);
     }
-    this.player.weaponLower = w.switchLower;
+    this.player.weaponLower = this.exploring ? 1 : w.switchLower;
     this.player.weaponReload = w.reloadProgress;
     this.player.weaponCycle = w.cycleProgress;
   }
@@ -655,7 +695,7 @@ export class Game {
     this.shift.reset(); // новая смена — снова 22:00 и вечерний свет
     this.night.apply(0, true);
     this.victoryT = -1;
-    if (!this.arena.active) this.manager.startGame();
+    if (!this.arena.active && !this.exploring) this.manager.startGame();
     this.touch?.resetToggles();
     this.hud.hideOverlay();
     if (!this.debug && !this.touchMode) void this.input.requestLock();
@@ -766,7 +806,7 @@ export class Game {
     const p = this.player.position;
     const swimming = this.level.isSwimming(p);
     if (swimming !== this.wasSwimming) {
-      const at = this.menuTmp.set(p.x, this.level.waterY + 0.05, p.z);
+      const at = this.menuTmp.set(p.x, this.level.waterYAt(p.x, p.z) + 0.05, p.z);
       this.effects.splash(at, swimming);
       this.sound.splash(swimming);
     }
@@ -915,7 +955,7 @@ export class Game {
       }
       // пока камера не за спиной, прицел смотрит не туда — не целимся и не стреляем
       const orbiting = this.camera.isOrbiting;
-      this.camera.setAiming(this.input.aimHeld && !orbiting);
+      this.camera.setAiming(!this.exploring && this.input.aimHeld && !orbiting);
       this.player.update(dt, this.weapon.reloading);
       this.heroVel.subVectors(this.player.position, this.heroPrev).divideScalar(Math.max(dt, 1e-3));
       if (this.heroVel.lengthSq() > 64) this.heroVel.set(0, 0, 0); // телепорт / рестарт — не скорость
@@ -927,7 +967,7 @@ export class Game {
       this.shotCtx.airborne = !this.player.grounded;
       this.weapon.update(
         dt,
-        this.input.fireHeld && !orbiting,
+        !this.exploring && this.input.fireHeld && !orbiting,
         this.input.wasPressed('KeyR'),
         this.camera,
         this.player.muzzleWorld(this.muzzleTmp),
@@ -935,7 +975,7 @@ export class Game {
         this.shotCtx
       );
       // часы смены идут, пока герой жив; 06:00 — рассвет, смена окончена
-      if (!this.arena.active) {
+      if (!this.arena.active && !this.exploring) {
         if (!this.player.health.isDead && this.shift.update(dt)) this.onDawn();
         this.manager.update(dt, this.player.position, !this.player.health.isDead);
         this.pickups.update(dt, this.player.position, this.player.health);

@@ -1,6 +1,21 @@
 import * as THREE from 'three';
 import type { Game } from '../core/Game';
 import map from './map.json';
+import { terrainHeight } from '../world/Terrain';
+
+function locationName(x: number, z: number, y: number) {
+  if (x > 42 && x < 62.3 && z < -45 && z >= -53 && y > 2.5) return 'Над водопадом';
+  if (x >= 62.3 && x < 69 && z < -43 && z >= -53) return 'К барнхаусам';
+  if (z < -53) return z < -68 ? 'Верхние барнхаусы' : 'Барнхаусы';
+  if (x >= 98 && x < 138 && z >= -23 && z <= 18) return 'Пляж';
+  if (x > 74 && x < 97 && z > 2.4 && z < 29) return 'Аквапарк';
+  if (x > 69) return 'Резиденция';
+  if (z < -21 && x > 42) return 'Основной бассейн';
+  if (x > 51 && z < -5.8 && z > -18 && x < 63 && y > 1) return 'Аэро-гидро';
+  if (x > 49 && x < 61 && z > -5.8 && z < 7 && y < 1) return 'Морской бассейн';
+  if (x > 58 && y > 2 && z > -6 && z < -1) return 'Выход в РЗ';
+  return 'Баден-Баден';
+}
 import { MAIN_ONLY_LAYER } from '../world/layers';
 
 export const colors = ['#66e6fe', '#ff7a66', '#cf9bff', '#ffdb62'];
@@ -74,11 +89,25 @@ export class Field {
     this.ring.add(rim, aura, this.beacon);
     this.ring.visible = false;
     g.scene.add(this.ring);
-    this.floor.width = this.floor.height = 640;
+    this.floor.width = (map.bounds.west + map.bounds.east) * 5 + 256;
+    this.floor.height = (map.bounds.north + map.bounds.south) * 5 + 256;
     const c = this.floor.getContext('2d')!;
-    c.setTransform(5, 0, 0, 5, 220, 340);
+    c.setTransform(5, 0, 0, 5, map.bounds.west * 5 + 128, map.bounds.north * 5 + 128);
     c.fillStyle = '#192b38';
-    c.fillRect(-32, -58, 100, 90);
+    c.beginPath();
+    for (const [x, z] of map.fence) c.lineTo(x, z);
+    c.closePath();
+    c.fill();
+    c.fillStyle = '#394754';
+    for (const [x, z, w, d] of [
+      [-16, -57, 83, 2.4],
+      [-16, -75, 83, 2.4],
+      [64, -75, 2.5, 28],
+      [61, -5.5, 72, 4],
+      [80, 27, 62, 6],
+      [103, -22, 30, 39],
+    ])
+      c.fillRect(x, z, w, d);
     c.fillStyle = '#265773';
     for (const pool of g.level.pools) {
       c.save();
@@ -89,7 +118,8 @@ export class Field {
     }
     c.fillStyle = '#59707c';
     for (const a of g.level.allColliders()) {
-      if (a.off || a.maxY < 1.4 || a.minY > 1.8) continue;
+      const base = terrainHeight((a.minX + a.maxX) / 2, (a.minZ + a.maxZ) / 2);
+      if (a.off || a.maxY < base + 1.4 || a.minY > base + 1.8) continue;
       c.fillRect(a.minX, a.minZ, Math.max(0.32, a.maxX - a.minX), Math.max(0.32, a.maxZ - a.minZ));
     }
     const geo = new THREE.BufferGeometry();
@@ -136,6 +166,16 @@ export class Field {
     this.hud.hidden = !live;
     this.ring.visible = false;
     if (!live) return;
+    if (g.exploring) {
+      write(this.message, locationName(p.x, p.z, p.y));
+      write(this.detail, g.touchMode ? 'Ⅱ  ·  Сменить место' : 'Esc  ·  Сменить место');
+      this.next -= dt;
+      if (this.next <= 0) {
+        this.next = 0.075;
+        this.draw(undefined, null, id);
+      }
+      return;
+    }
     const index = frame?.zone ?? this.stage,
       zone = zones[index];
     let distance = 0;
@@ -247,7 +287,17 @@ export class Field {
       p = this.g.player.position;
     ctx.fillStyle = '#0c161e';
     ctx.fillRect(0, 0, 256, 256);
-    ctx.drawImage(this.floor, 220 + 5 * p.x - 128, 340 + 5 * p.z - 128, 256, 256, 0, 0, 256, 256);
+    ctx.drawImage(
+      this.floor,
+      5 * (map.bounds.west + p.x),
+      5 * (map.bounds.north + p.z),
+      256,
+      256,
+      0,
+      0,
+      256,
+      256
+    );
     const dot = (x: number, z: number, r: number, color: string, clamp = false) => {
       let a = (x - p.x) * 5,
         b = (z - p.z) * 5;

@@ -42,7 +42,7 @@ import { buildNightMap, type NightMap } from './NightMap';
 /** Сколько ламп одновременно в шейдере (ближайшие к камере). */
 const SL_MAX = 12;
 /** Объёмная карта: шаг, высоты, запас за границей арены, м. */
-const VOX = 0.5;
+const VOX = 0.8; // 188 м по X с полями укладываются в 256 слоёв WebGL2
 const VOL_Y0 = -4;
 const VOL_Y1 = 12;
 const VOL_PAD = 2;

@@ -488,7 +488,7 @@ export class Glass {
         s.water = pr.g === 'water';
       } else {
         s.water = this.level.swimFloorAt(x, z) !== null;
-        s.floor = s.water ? this.level.waterY : base;
+        s.floor = s.water ? this.level.waterYAt(x, z) : base;
       }
     }
     return s.floor;

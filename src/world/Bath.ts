@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { AABB } from './Level';
+import { resortSign } from './Resort';
 import type { PoolSpec } from './Water';
 import { applyWorldUV, type Surfaces } from './Surfaces';
 import { Kit, inwardNormal, pointInPoly, rectPoly, scanStrips, type KitOpts, type P2 } from './Kit';
@@ -61,8 +62,9 @@ const E_ROOF: P2[] = [P4, Q2, A, D, E, F, G, P5];
 
 const FLOOR = 0.03;     // плитка поверх земли (площадь рядом — на 0,02)
 const ROOF = 6.0;       // низ плоской кровли
-const HALL_TOP = 5.6;   // карниз зала аэро-гидро
-const RIDGE = 8.2;      // конёк зала аэро-гидро
+export const AERO = 2.8; // общая площадка над морским бассейном
+const HALL_TOP = AERO + 5.6;   // карниз зала аэро-гидро
+const RIDGE = AERO + 8.2;      // конёк зала аэро-гидро
 const POOLBAR_CEIL = 4.6;
 const BAR_CEIL = 3.6;
 const SAUNA_CEIL = 2.7;
@@ -238,10 +240,18 @@ export function buildBath(surf: Surfaces): BathResult {
   use(kE);
   glazing(P4, Q2, 5.4); // второй коридор: витраж во всю высоту (фото с северной стороны)
   cladWall(Q2, A, []);
-  glazing(A, B, HALL_TOP);
-  glazing(B, C, HALL_TOP, [[3.9, 6.3, true]]);
-  glazing(C, D, HALL_TOP);
-  cladWall(D, E, [], [[6.0, 8.4]]);
+  // Под купелями сплошной цоколь. Дверь к открытому бассейну выходит на наружное крыльцо.
+  k.prism(IN, Mt.floor, [A, B, C, D], 0, AERO, { solid: true, uv: 1.2, shadow: false });
+  k.polyCollide([A, B, C, D], 0, AERO);
+  glazing(A, B, HALL_TOP, [], AERO);
+  glazing(B, C, HALL_TOP, [[3.9, 6.3, true]], AERO);
+  glazing(C, D, HALL_TOP, [], AERO);
+  // Две независимые двери восточного фасада, на уровне моря и на верхней площадке.
+  const de = (s: number) => lerp(D, E, s / Math.hypot(E[0] - D[0], E[1] - D[1]));
+  cladWall(de(5.4), E, [], [[0.6, 3]]);
+  glazing(D, de(5.4), ROOF, [[0.48, 3.6, true]], AERO);
+  k.box(IN, Mt.granite, 59.65, 61.2, FLOOR, AERO, -5.35, -1.6, { collide: true });
+  k.plane(IN, resortSign('ВЫХОД  •  РЕЗИДЕНЦИЯ'), 2.9, 0.43, 60.58, 5.55, -3.48, 'w');
   cladWall(E, F, [[1.5, 3.5], [4.2, 6.2]]);
   cladWall(F, G, []);
   cladWall(G, P5, []);
@@ -423,13 +433,16 @@ export function buildBath(surf: Surfaces): BathResult {
     const n: P2 = [-u[1], u[0]]; // к югу — в конец коридора
     const angAD = Math.atan2(u[1], u[0]);
     const at = (s: number, off = 0): P2 => [A[0] + u[0] * s + n[0] * off, A[1] + u[1] * s + n[1] * off];
-    // стена: проём 0…2,2 от угла A — дверь в зал аэро-гидро (створка распахнута)
-    k.seg(IN, Mt.veneer, at(2.2), at(lenAD), FLOOR, HALL_TOP, 0.2, { collide: true, uv: 2.4, shadow: false });
-    k.seg(IN, Mt.veneer, at(0), at(2.2), 2.5, HALL_TOP, 0.2, { uv: 2.4, shadow: false });
-    // двустворчатая стеклянная дверь, распахнута в конец коридора (Doors.ts)
+    // Слева от лестницы — стеклянное ограждение, вход в зал с верхней площадки.
+    k.seg(IN, Mt.veneer, A, D, FLOOR, AERO, 0.2, { collide: true, uv: 2.4, shadow: false });
+    railSeg(A, at(7.23), AERO);
+    k.seg(IN, Mt.frameBlack, at(7.24), D, 5.26, 5.38, 0.18);
+    k.seg(IN, Mt.frameBlack, at(7.24), at(7.34), AERO, 5.3, 0.18);
+    k.plane(IN, resortSign('АЭРО • ГИДРО'), 1.6, 0.32, 60, 5.43, -5.52, 's');
+    const into: P2 = [-n[0], -n[1]];
     doorSpecs.push(
-      { hinge: at(0.12), dir: u, openTo: n, w: 1.0, y0: FLOOR, h: 2.45, kind: 'glass', pair: 'bk-aero', frame: 0x1d2024 },
-      { hinge: at(2.14), dir: [-u[0], -u[1]], openTo: n, w: 1.0, y0: FLOOR, h: 2.45, kind: 'glass', pair: 'bk-aero', frame: 0x1d2024 },
+      { hinge: at(7.34), dir: u, openTo: into, w: 0.8, y0: AERO, h: 2.45, kind: 'glass', pair: 'bk-aero', frame: 0x1d2024 },
+      { hinge: at(lenAD - 0.1), dir: [-u[0], -u[1]], openTo: into, w: 0.8, y0: AERO, h: 2.45, kind: 'glass', pair: 'bk-aero', frame: 0x1d2024 },
     );
     // лестница: 10 ступеней по 0,28 вдоль стены, площадка-антресоль с перилами.
     // Проступь 0,5 м = клетка поиска пути: соседние клетки — соседние ступени (перепад
@@ -464,7 +477,7 @@ export function buildBath(surf: Surfaces): BathResult {
       for (const off of [2.69, 5.0]) railSeg(at(sTop - (i + 1) * run, off), at(sTop - i * run, off), top);
     }
     railSeg(at(sTop, 5.0), at(landEnd, 5.0), landTop);
-    closedDoorAt(at(lenAD - 1.4, 0.12), at(lenAD - 0.5, 0.12), landTop);
+    k.obox(IN, Mt.granite, 60, -5.5, 1.85, 0.65, FLOOR, AERO, angAD, { collide: true, shadow: false });
   }
   // антресоль: плита двумя частями (по половинам БК — для отсечения по видимости), пол плиткой,
   // стеклянные ограждения по краям над пустотой, свет под галереей
@@ -525,22 +538,22 @@ export function buildBath(surf: Surfaces): BathResult {
     const at = (across: number, along: number): P2 => [A[0] + e[0] * across + nN[0] * along, A[1] + e[1] * across + nN[1] * along];
     const rot = Math.atan2(e[1], e[0]);
     const [lx, lz] = at(7.3, 5.75);
-    pools.push({ spec: { x: lx, z: lz, w: 2.6, d: 8.5, depth: 1.1, radius: 0.25, rot }, rimW: 0.3, rimH: 0.2 });
+    pools.push({ spec: { x: lx, z: lz, base: AERO, w: 2.6, d: 8.5, depth: 1.1, radius: 0.25, rot }, rimW: 0.3, rimH: 0.2 });
     for (const along of [3.2, 8.3]) {
       const [fx, fz] = at(7.3, along);
       foam.push({ x: fx, z: fz, r: 1.5 });
     }
     for (const along of [3.4, 6.6]) {
       const [px, pz] = at(2.2, along);
-      pools.push({ spec: { x: px, z: pz, w: 2.2, d: 2.6, depth: 1.4, radius: 0.15, rot }, rimW: 0.45, rimH: 0.5 });
+      pools.push({ spec: { x: px, z: pz, base: AERO, w: 2.2, d: 2.6, depth: 1.4, radius: 0.15, rot }, rimW: 0.45, rimH: 0.5 });
     }
-    runner(at(4.6, 0.8), at(4.6, 10.4), 1.3);
+    k.seg(IN, Mt.runner, at(4.6, 0.8), at(4.6, 10.4), AERO, AERO + 0.012, 1.3, { shadow: false });
     for (const [ac, al] of [[0.45, 4.8], [9.2, 4.8]] as P2[]) {
       const [cx, cz] = at(ac, al);
-      k.obox(IN, Mt.column, cx, cz, 0.6, 0.6, FLOOR, HALL_TOP, rot, { collide: true, shadow: false });
+      k.obox(IN, Mt.column, cx, cz, 0.6, 0.6, AERO, HALL_TOP, rot, { collide: true, shadow: false });
     }
     const [sx, sz] = at(0.78, 4.8);
-    k.plane(IN, Mt.signs, 0.45, 0.9, sx, 1.7, sz, Math.atan2(e[0], e[1]));
+    k.plane(IN, Mt.signs, 0.45, 0.9, sx, AERO + 1.7, sz, Math.atan2(e[0], e[1]));
     // фермы: стропила к коньку, нижний пояс, стойка и раскосы
     for (const f of [0.1, 0.35, 0.6, 0.85]) {
       const w = lerp(A, B, f);
@@ -577,9 +590,9 @@ export function buildBath(surf: Surfaces): BathResult {
     const [dx1, dz1] = lerp(B, C, 6.4 / Math.hypot(C[0] - B[0], C[1] - B[1]));
     const no = inwardNormal(B, C, BATH_OUTLINE);
     for (const [px, pz] of [[dx0, dz0], [dx1, dz1]] as P2[]) {
-      k.box(IN, Mt.wood, px + no[0] * 0.3 - 0.12, px + no[0] * 0.3 + 0.12, FLOOR, 2.6, pz + no[1] * 0.3 - 0.12, pz + no[1] * 0.3 + 0.12, { shadow: false });
+      k.box(IN, Mt.wood, px + no[0] * 0.3 - 0.12, px + no[0] * 0.3 + 0.12, AERO, AERO + 2.6, pz + no[1] * 0.3 - 0.12, pz + no[1] * 0.3 + 0.12, { shadow: false });
     }
-    k.seg(IN, Mt.wood, [dx0 + no[0] * 0.3, dz0 + no[1] * 0.3], [dx1 + no[0] * 0.3, dz1 + no[1] * 0.3], 2.6, 3.0, 0.3, { shadow: false });
+    k.seg(IN, Mt.wood, [dx0 + no[0] * 0.3, dz0 + no[1] * 0.3], [dx1 + no[0] * 0.3, dz1 + no[1] * 0.3], AERO + 2.6, AERO + 3.0, 0.3, { shadow: false });
   }
 
   // =====================================================================
@@ -634,7 +647,8 @@ export function buildBath(surf: Surfaces): BathResult {
    * doors: [s0, s1, open] — проём (open: распахнутые створки, прохода не закрывает) или
    * закрытая дверь в раме.
    */
-  function glazing(a: P2, c: P2, top: number, doors: Array<[number, number, boolean]> = []): void {
+  function glazing(a: P2, c: P2, top: number, doors: Array<[number, number, boolean]> = [], base = 0): void {
+    if (base > 0) k.seg(S, Mt.clad, a, c, 0, base, 0.25, { uv: surf.scale('siding'), collide: true });
     const len = Math.hypot(c[0] - a[0], c[1] - a[1]);
     const u: P2 = [(c[0] - a[0]) / len, (c[1] - a[1]) / len];
     const at = (s: number): P2 => [a[0] + u[0] * s, a[1] + u[1] * s];
@@ -643,37 +657,37 @@ export function buildBath(surf: Surfaces): BathResult {
     let s = 0;
     for (const [o0, o1] of [...openings, [len, len] as P2]) {
       if (o0 > s + 0.02) {
-        k.seg(S, Mt.glass, at(s), at(o0), FLOOR, top, 0.04, { solid: true, shadow: false });
-        k.seg(S, Mt.frameBlack, at(s), at(o0), FLOOR, FLOOR + 0.08, 0.12, { shadow: false });
-        k.segCollide(at(s), at(o0), 0, ROOF, 0.4);
+        k.seg(S, Mt.glass, at(s), at(o0), base + FLOOR, top, 0.04, { solid: true, shadow: false });
+        k.seg(S, Mt.frameBlack, at(s), at(o0), base + FLOOR, base + FLOOR + 0.08, 0.12, { shadow: false });
+        k.segCollide(at(s), at(o0), base, Math.max(top, ROOF), 0.4);
       }
       s = o1;
     }
     for (const [o0, o1] of openings) {
-      k.seg(S, Mt.glass, at(o0), at(o1), 2.6, top, 0.04, { solid: true, shadow: false });
-      k.seg(S, Mt.frameBlack, at(o0), at(o1), 2.5, 2.6, 0.16, { shadow: false });
-      k.segCollide(at(o0), at(o1), 2.5, ROOF, 0.4);
+      k.seg(S, Mt.glass, at(o0), at(o1), base + 2.6, top, 0.04, { solid: true, shadow: false });
+      k.seg(S, Mt.frameBlack, at(o0), at(o1), base + 2.5, base + 2.6, 0.16, { shadow: false });
+      k.segCollide(at(o0), at(o1), base + 2.5, Math.max(top, ROOF), 0.4);
       // две створки, распахнуты внутрь (Doors.ts: игрок может закрыть)
       const ni = inwardNormal(a, c, BATH_OUTLINE);
       const w = (o1 - o0) / 2 - 0.04;
       const pair = `bk-${a[0].toFixed(1)}-${o0.toFixed(1)}`;
       doorSpecs.push(
-        { hinge: at(o0 + 0.04), dir: u, openTo: ni, w, y0: FLOOR, h: 2.46, kind: 'glass', pair, frame: 0x1d2024 },
-        { hinge: at(o1 - 0.04), dir: [-u[0], -u[1]], openTo: ni, w, y0: FLOOR, h: 2.46, kind: 'glass', pair, frame: 0x1d2024 },
+        { hinge: at(o0 + 0.04), dir: u, openTo: ni, w, y0: base + FLOOR, h: 2.46, kind: 'glass', pair, frame: 0x1d2024 },
+        { hinge: at(o1 - 0.04), dir: [-u[0], -u[1]], openTo: ni, w, y0: base + FLOOR, h: 2.46, kind: 'glass', pair, frame: 0x1d2024 },
       );
     }
     const n = Math.max(1, Math.round(len / 1.6));
     for (let i = 0; i <= n; i++) {
       const si = (len * i) / n;
       if (openings.some(([o0, o1]) => si > o0 + 0.05 && si < o1 - 0.05)) continue;
-      k.seg(S, Mt.frameBlack, at(Math.max(0, si - 0.04)), at(Math.min(len, si + 0.04)), FLOOR, top, 0.14, { shadow: false });
+      k.seg(S, Mt.frameBlack, at(Math.max(0, si - 0.04)), at(Math.min(len, si + 0.04)), base + FLOOR, top, 0.14, { shadow: false });
     }
     // ригели — сетка ~1,8 м по высоте, как на фото; ниже 2,7 м — только между дверями
     const gaps = doors.map((d) => [d[0], d[1]] as P2).sort((p, q) => p[0] - q[0]);
-    const rows = Math.max(1, Math.round(top / 1.8));
+    const rows = Math.max(1, Math.round((top - base) / 1.8));
     for (let i = 1; i < rows; i++) {
-      const y = (top * i) / rows;
-      if (y < 2.7) {
+      const y = base + ((top - base) * i) / rows;
+      if (y < base + 2.7) {
         let s0 = 0;
         for (const [o0, o1] of [...gaps, [len, len] as P2]) {
           if (o0 > s0 + 0.02) k.seg(S, Mt.frameBlack, at(s0), at(o0), y, y + 0.07, 0.12, { shadow: false });
@@ -685,8 +699,8 @@ export function buildBath(surf: Surfaces): BathResult {
     if (top < ROOF - 0.01) k.seg(S, Mt.clad, a, c, top, ROOF, 0.3, { uv: surf.scale('siding'), rotateUV: true });
     for (const [d0, d1, open] of doors) {
       if (open) continue;
-      for (const sd of [d0, d1]) k.seg(S, Mt.frameBlack, at(sd - 0.05), at(sd + 0.05), FLOOR, 2.5, 0.16, { shadow: false });
-      k.seg(S, Mt.frameBlack, at(d0), at(d1), 2.4, 2.5, 0.16, { shadow: false });
+      for (const sd of [d0, d1]) k.seg(S, Mt.frameBlack, at(sd - 0.05), at(sd + 0.05), base + FLOOR, base + 2.5, 0.16, { shadow: false });
+      k.seg(S, Mt.frameBlack, at(d0), at(d1), base + 2.4, base + 2.5, 0.16, { shadow: false });
     }
   }
 
@@ -1091,11 +1105,6 @@ export function buildBath(surf: Surfaces): BathResult {
       S.add(Mt.ice, g, false, false);
       s += 0.18 + r() * 0.55;
     }
-  }
-
-  /** Закрытая дверь на косой стене между точками (на высоте пола y0). */
-  function closedDoorAt(p: P2, q: P2, y0: number): void {
-    k.seg(IN, Mt.doorDark, p, q, y0, y0 + 2.2, 0.05, { shadow: false });
   }
 
   /** Стеклянное ограждение с поручнем по отрезку p→q; y — уровень пола. */

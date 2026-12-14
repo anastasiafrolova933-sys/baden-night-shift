@@ -11,6 +11,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 // фонари, а толща воды по пути гасит красный канал (бирюза глубже, светлее у бортика).
 
 export interface PoolSpec {
+  /** Отметка площадки, на которой стоит чаша. */
+  base?: number;
   x: number; z: number;   // центр зеркала воды
   w: number; d: number;   // размер зеркала воды по X и Z
   depth: number;          // глубина чаши, м
@@ -323,7 +325,8 @@ const fragmentShader = /* glsl */ `
     // --- отражение
     #ifdef USE_MIRROR
       vec2 muv = vMirrorCoord.xy / vMirrorCoord.w + N.xz * 0.09;
-      vec3 refl = texture2D(tDiffuse, muv).rgb;
+      // Общее отражение рассчитано по нижней плоскости. В верхнем зале отражается свод.
+      vec3 refl = vWorldPos.y > waterY + 0.1 ? vec3(0.17, 0.22, 0.24) : texture2D(tDiffuse, muv).rgb;
     #else
       vec3 refl = skyColor(reflect(-V, N));
     #endif
@@ -334,7 +337,7 @@ const fragmentShader = /* glsl */ `
     // луч — в осях чаши (центр в нуле, чаша может быть повёрнута)
     vec2 cs = vec2(cos(vRot), sin(vRot));
     vec2 dp = p - vPool.xy;
-    vec3 o = vec3(dp.x * cs.x + dp.y * cs.y, waterY, -dp.x * cs.y + dp.y * cs.x);
+    vec3 o = vec3(dp.x * cs.x + dp.y * cs.y, vWorldPos.y, -dp.x * cs.y + dp.y * cs.x);
     T = vec3(T.x * cs.x + T.z * cs.y, T.y, -T.x * cs.y + T.z * cs.x);
     vec2 lo = -vPool.zw;
     vec2 hi = vPool.zw;
@@ -393,7 +396,7 @@ const fragmentShader = /* glsl */ `
       light += glowC * (L.w / (1.0 + 2.2 * d2));
       light += vec3(0.75, 1.0, 1.0) * L.w * 2.2 * (1.0 - smoothstep(0.004, 0.03, d2)); // сам фонарь
     }
-    float lightDepth = waterY - hit.y;
+    float lightDepth = vWorldPos.y - hit.y;
     vec3 trans = exp(-absorbC * (t + lightDepth));
     vec3 body = surf * light * trans + (scatterC + glowC * 0.08) * (1.0 - trans);
 
@@ -530,7 +533,7 @@ function buildGeometry(pools: PoolSpec[]): THREE.BufferGeometry {
     const rot = pl.rot ?? 0;
     const g = new THREE.ShapeGeometry(roundedRectPath(new THREE.Shape(), 0, 0, pl.w, pl.d, pl.radius), 12);
     g.rotateZ(-rot);
-    g.translate(pl.x, -pl.z, 0);
+    g.translate(pl.x, -pl.z, pl.base ?? 0);
     const n = g.attributes.position.count;
     const pool = new Float32Array(n * 4);
     const shape = new Float32Array(n * 3);
@@ -559,7 +562,7 @@ function buildGeometry(pools: PoolSpec[]): THREE.BufferGeometry {
 function placeLamps(pools: PoolSpec[], waterY: number): THREE.Vector4[] {
   const lamps: THREE.Vector4[] = [];
   for (const pl of pools) {
-    const y = waterY - Math.min(0.55, pl.depth * 0.6);
+    const y = waterY + (pl.base ?? 0) - Math.min(0.55, pl.depth * 0.6);
     const inset = 0.03;
     const c = Math.cos(pl.rot ?? 0);
     const s = Math.sin(pl.rot ?? 0);

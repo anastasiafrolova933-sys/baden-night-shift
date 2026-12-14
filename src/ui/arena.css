@@ -1,6 +1,50 @@
 [hidden] {
   display: none !important;
 }
+@media (max-height: 510px) and (orientation: landscape) {
+  #routes {
+    width: min(94vw, 760px);
+    padding: 14px 18px;
+  }
+  #routes h2 {
+    font-size: 25px;
+    margin: 0 0 6px;
+  }
+  #routes p {
+    font-size: 12px;
+    margin-bottom: 8px;
+  }
+  #tour-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+  }
+  #tour-grid button {
+    font-size: 13px;
+    padding: 6px 3px;
+  }
+  #tour-light {
+    margin-top: 10px;
+  }
+  #overlay.start #overlay-stats {
+    display: none;
+  }
+  #modes {
+    margin: 8px 0;
+    gap: 5px;
+  }
+}
+@media (max-height: 380px) and (orientation: landscape) {
+  #overlay.start h1 {
+    font-size: 38px;
+  }
+  #overlay #modes button {
+    min-height: 40px;
+    padding: 5px 10px;
+  }
+  #modes small {
+    display: none;
+  }
+}
 :root {
   --sun: #ffbf56;
   --pale: #f6f7f6;
@@ -289,6 +333,56 @@ dialog .sun {
   min-height: 48px;
   margin-top: 20px;
 }
+#overlay #relocate,
+body.walking #btn-fire,
+body.walking #btn-aim,
+body.walking #btn-weapon,
+body.walking #btn-reload,
+body.walking #topbar,
+body.walking #bottombar,
+body.walking #crosshair,
+body.walking #keys,
+body.walking #overlay-sub,
+body.walking #mission-fill {
+  display: none;
+}
+body.walking #overlay:not(.start) #relocate {
+  display: flex;
+}
+#routes {
+  pointer-events: auto;
+}
+#tour-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+#tour-grid button {
+  font-size: 14px;
+  padding: 9px 5px;
+  min-height: 46px;
+}
+#tour-grid button:hover {
+  color: var(--sun);
+  border-color: var(--sun);
+}
+#tour-light {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 18px;
+  color: #ccdbe6;
+  font-size: 14px;
+}
+#hour {
+  padding: 7px 12px;
+  font: inherit;
+  border: 1px solid #ffffff36;
+  color: var(--sun);
+  border-radius: 6px;
+  background: #142639;
+}
+#tour-close,
 dialog #room-back {
   position: absolute;
   right: 10px;
@@ -699,7 +793,7 @@ body.touch #results {
     font-size: 9px;
   }
   #modes {
-    margin-top: 12px;
+    margin-top: 8px;
   }
   #overlay:not(.start) {
     justify-content: flex-start;

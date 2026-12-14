@@ -84,7 +84,7 @@ export class SurfaceMap {
    * если луч сверху первой встречает воду, а не бортик.
    */
   isWater(x: number, z: number, y: number): boolean {
-    const wy = this.level.waterY;
+    const wy = this.level.waterYAt(x, z);
     if (y > wy + 0.06) return false;
     if (this.level.swimFloorAt(x, z) !== null) return true;
     if (!this.level.isInWater(x, z)) return false;

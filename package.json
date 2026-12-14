@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
+    "test:routes": "esbuild tests/routes.ts --bundle --platform=node --format=esm | node --input-type=module",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview"
   },

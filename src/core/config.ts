@@ -1,4 +1,5 @@
 // Все игровые константы в одном месте — для быстрой балансировки.
+import map from '../arena/map.json';
 export const CONFIG = {
   player: {
     speed: 5.2,
@@ -64,7 +65,7 @@ export const CONFIG = {
   },
   // прямоугольник, в который вписан забор-«Г» (см. FENCE в Level.ts): x от −west до east,
   // z от −north (северо-восток с крылом и бассейном выплыва) до south
-  arena: { west: 32, east: 68, north: 58, south: 32 },
+  arena: map.bounds,
 };
 
 // ── Оружие (с 05.12.2026 — пять видов, меню на B, клавиши 1–5) ─────────────────────────

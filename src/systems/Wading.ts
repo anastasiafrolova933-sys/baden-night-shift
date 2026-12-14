@@ -60,7 +60,7 @@ const vertexShader = /* glsl */ `
     vL = L;
     vW = w;
     vP = aP;
-    vec4 mvPosition = viewMatrix * vec4(w.x, uWaterY + ${LIFT}, w.y, 1.0);
+    vec4 mvPosition = viewMatrix * vec4(w.x, uWaterY + aC.w + ${LIFT}, w.y, 1.0);
     gl_Position = projectionMatrix * mvPosition;
     #include <fog_vertex>
   }
@@ -294,7 +294,6 @@ export class Wading {
     this.time += dt;
     this.mat.uniforms.uTime.value = this.time;
     (this.drops.material as THREE.MeshBasicMaterial).color.setHex(0x9fe8f2).multiplyScalar(SKY_LIGHT.uniforms.uSkyLight.value);
-    const wy = this.level.waterY;
     this.nSlots = 0;
     for (const z of zombies) {
       const p = z.position;
@@ -317,7 +316,7 @@ export class Wading {
         if (w.fall >= 0) {
           w.fall += dt;
           const h = z.headWorld(this.tmp);
-          if (h.y < wy + 0.3 || w.fall > 2.2) {
+          if (h.y < this.level.waterYAt(h.x, h.z) + 0.3 || w.fall > 2.2) {
             w.fall = -1;
             if (far < SEE && this.level.swimFloorAt(h.x, h.z) !== null) this.plunk(h.x, h.z, 1.5, far);
           }
@@ -443,7 +442,7 @@ export class Wading {
       this.aA.setXYZW(k, s.x, s.z, w.hx, w.hz);
       this.aP.setXYZW(k, Math.min(w.spd / SPD_FULL, 1), s.r, w.travel, w.fade);
       this.aB.setXYZW(k, pool.x, pool.z, pool.w / 2, pool.d / 2);
-      this.aC.setXYZW(k, Math.cos(rot), Math.sin(rot), Math.min(pool.radius, pool.w / 2, pool.d / 2), 0);
+      this.aC.setXYZW(k, Math.cos(rot), Math.sin(rot), Math.min(pool.radius, pool.w / 2, pool.d / 2), pool.base ?? 0);
       k++;
     }
     this.geo.instanceCount = k;
@@ -490,7 +489,7 @@ export class Wading {
 
   /** Плюх: зомби спрыгнул в воду (k = 1), выбрался (≈0,5), упал замертво (1,5). */
   private plunk(x: number, z: number, k: number, far: number): void {
-    const wy = this.level.waterY;
+    const wy = this.level.waterYAt(x, z);
     this.spray(x, wy + 0.02, z, Math.round(6 + 8 * k), k);
     this.ripples.add(x, z, Math.min(1.5, 0.5 + 0.7 * k));
     if (far < HEAR) this.sound.splash(k > 1.2, this.at.set(x, wy + 0.1, z), (k > 0.8 ? 0.85 : 0.5) * (1 - far / HEAR));
