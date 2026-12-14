@@ -40,6 +40,9 @@ export class ThirdPersonCamera {
   private aiming = false;
   private orbiting = false;
   private curDist = C.dist;
+  private height = NaN;
+  private previous = new THREE.Vector3();
+  private followDistance = C.dist;
   private curShoulder = C.shoulder;
   private raycaster = new THREE.Raycaster();
   private targets: THREE.Object3D[] | null = null;
@@ -115,7 +118,7 @@ export class ThirdPersonCamera {
     this.recoilYaw += (Math.random() - 0.5) * 2 * yaw;
   }
 
-  update(dt: number, playerPos: THREE.Vector3): void {
+  update(dt: number, playerPos: THREE.Vector3, grounded = true): void {
     const k = 1 - Math.exp(-12 * dt);
     const ap = this.aimProfile;
     this.curDist += ((this.aiming ? ap.dist : C.dist) - this.curDist) * k;
@@ -143,8 +146,16 @@ export class ThirdPersonCamera {
     const yaw = this.yaw + this.orbit;
 
     // точка над плечом игрока
+    // Сглаживаем только небольшие перепады опоры. Прыжок и смена места остаются мгновенными.
+    const warp = !Number.isFinite(this.height) || this.previous.distanceToSquared(playerPos) > 2.25;
+    if (warp || !grounded || this.aiming || Math.abs(playerPos.y - this.height) > 0.56) {
+      this.height = playerPos.y;
+    } else {
+      this.height = THREE.MathUtils.damp(this.height, playerPos.y, 13, dt);
+    }
+    this.previous.copy(playerPos);
     _pivot.copy(playerPos);
-    _pivot.y += C.height;
+    _pivot.y = this.height + C.height;
     _right.set(Math.cos(yaw), 0, -Math.sin(yaw));
     _pivot.addScaledVector(_right, this.curShoulder);
 
@@ -163,7 +174,11 @@ export class ThirdPersonCamera {
     const hitAt = Math.min(block?.distance ?? Infinity, this.terrainHit(this.raycaster.far));
     let dist = this.curDist;
     if (hitAt < Infinity) dist = Math.max(hitAt - 0.25, 0.35);
-    this.lastDist = dist;
+    // Перед препятствием сдвинуться сразу, после его исчезновения плавно отъехать.
+    if (!warp && !this.aiming && dist > this.followDistance) {
+      dist = THREE.MathUtils.damp(this.followDistance, dist, 9.5, dt);
+    }
+    this.followDistance = this.lastDist = dist;
 
     this.camera.position.copy(_pivot).addScaledVector(_back, dist);
     _look.copy(_pivot).addScaledVector(_back, -8);

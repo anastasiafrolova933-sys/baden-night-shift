@@ -70,6 +70,8 @@ export class Batch {
       }
       merged.computeBoundingSphere();
       const mesh = new THREE.Mesh(merged, mat);
+      if (mat.userData.fall === 2 || mat.userData.fall === 3)
+        mesh.userData.pieces = e.geos.map(g => g.attributes.position.count * 3);
       mesh.castShadow = castShadows && e.shadow;
       mesh.receiveShadow = true;
       if (layer !== null) mesh.layers.set(layer);
@@ -167,13 +169,15 @@ export function buildInterior(surf: Surfaces): InteriorResult {
   const S = new Batch(); // оболочка, слой 0
   const I = new Batch(); // интерьер, слой «только основная камера»
   const M = makeMaterials(surf);
+  M.frame.userData.fall = 2;
+  for (const m of [M.roof, M.ceiling]) m.userData.fall = 3;
 
   const box = (b: Batch, mat: THREE.Material, x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, o: BoxOpts = {}) => {
     const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0);
     g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
     if (o.uv) applyWorldUV(g, new THREE.Vector3(), o.uv, o.rotateUV);
     b.add(mat, g, o.solid ?? !!o.collide, o.shadow ?? true);
-    if (o.collide) colliders.push({ minX: x0, maxX: x1, minY: y0, maxY: y1, minZ: z0, maxZ: z1 });
+    if (o.collide) colliders.push({ fall: mat === M.glass ? 1 : undefined, minX: x0, maxX: x1, minY: y0, maxY: y1, minZ: z0, maxZ: z1 });
   };
   const put = (b: Batch, mat: THREE.Material, g: THREE.BufferGeometry, solid = false) => b.add(mat, g, solid, true);
   /** Плоскость w×h с центром c, лицом на сторону света (s = +z, n = −z, e = +x, w = −x). */

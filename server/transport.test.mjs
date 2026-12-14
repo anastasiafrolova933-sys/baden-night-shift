@@ -55,9 +55,12 @@ try {
   await wait(400);
   assert.equal(owner.data.at(-1).players.length, 2);
   owner.act({ life: 1, crate: 0 });
+  owner.act({ life: 1, pulse: [3, -23, 1, -14] });
   await wait(320);
   const event = await post(backup, b + 1);
   assert.deepEqual(event.packets.find((m) => m.crate).crate, [0, 2]);
+  assert.deepEqual(event.packets.find((m) => m.pulse).pulse, [3, 0, -23, 1, -14]);
+  await post(backup, b + 1, '', [{ life: 1, pulse: [0, -10, 2, -23.5] }]);
   owner.close();
   await wait(250);
   const resume = await ws(backup, a + 2, '?resume');
@@ -65,6 +68,10 @@ try {
   assert.equal(resume.data[0].crates[0], 2);
   const guest2 = await post(primary, b + 2, '?resume');
   assert.equal(guest2.packets[0].hello, 1);
+  assert.equal(resume.data[0].buildings[3], 0);
+  assert.equal(guest2.packets[0].buildings[3], 0);
+  assert.equal(resume.data[0].buildings[0], 3);
+  assert.equal(guest2.packets[0].buildings[0], 3);
   assert.equal((await post(backup, b + 1)).err, 'stale');
   await wait(300);
   assert.equal(resume.data.at(-1).players.length, 2);
@@ -75,7 +82,7 @@ try {
   const httpsOnly = await post(backup, c + 2, '?create');
   assert.equal(httpsOnly.packets[0].hello, 0);
   await post(backup, c + 2, '', [], true);
-  console.log('PASS WS, fallback, mixed clients, state, resume, stale session, cleanup, HTTPS create');
+  console.log('PASS WS, fallback, mixed clients, collapsed buildings, resume, stale session, cleanup, HTTPS create');
 } finally {
   clearTimeout(timer);
   for (const socket of sockets) socket.close();

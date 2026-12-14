@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { MAIN_ONLY_LAYER } from '../world/layers';
 import { SKY_LIGHT } from '../world/SkyLight';
+import { WIND, windGustAt } from '../world/Wind';
 
 /** Свет неба сейчас (ночью меньше): брызги, кровь, пыль и следы не светятся в темноте (Night.ts). */
 const skyLight = (): number => SKY_LIGHT.uniforms.uSkyLight.value;
@@ -209,6 +210,46 @@ export class Effects {
     const k = size * 2.4; // радиус сферы → размер спрайта с мягким краем
     spr.scale.setScalar(k);
     this.add(spr, ttl, opacity, grow, k);
+  }
+
+  pulse(at: THREE.Vector3, stage: number): void {
+    if (stage === 1) {
+      this.puff(at, 0xcbf9ff, 1.65, 0.19, 0.98, 1.5, true);
+      this.burst(at, 0xe9fdff, { count: 18, speed: 5.2, size: 0.032, up: 3.8, ttl: 0.42, glow: true, shape: [1, 0.25, 2.4] });
+      return;
+    }
+    if (stage === 2) {
+      this.puff(at, 0xffd48e, 1.32, 0.22, 0.95, 1.2, true);
+      this.burst(at, 0xffb248, { count: 34, speed: 5, size: 0.023, up: 5, ttl: 0.87, shape: [1, 4, 1], glow: true });
+      return;
+    }
+    if (stage === 3) {
+      this.burst(at, 0xdce9f7, { count: 26, speed: 3.4, size: 0.067, up: 4, ttl: 1.36, drag: 0.87, shape: [1, 0.53, 1.2] });
+      this.puff(at, 0xe6f3ff, 1.7, 1.06, 0.81, 2.6);
+      return;
+    }
+    this.puff(at, 0xbcfaff, 3.2, 0.21, 1, 1.4, true);
+    this.puff(at, 0xffc66a, 2, 0.4, 0.8, 1.8, true);
+    this.burst(at, 0x98faff, { count: 15, speed: 6, up: 5, size: 0.045, glow: true, ttl: 0.54, shape: [1, 3, 1] });
+    this.burst(at, 0x82766c, { count: 11, speed: 3.1, size: 0.13, up: 3.4, ttl: 1.3, shape: [1.5, 0.6, 1] });
+    const ring = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(Array.from({ length: 48 }, (_, j) =>
+        new THREE.Vector3(Math.cos(j * Math.PI / 24), 0, Math.sin(j * Math.PI / 24)))),
+      new THREE.LineBasicMaterial({ color: 0xaafaff, transparent: true, opacity: 1, depthWrite: false, toneMapped: false })
+    );
+    ring.position.copy(at);
+    this.add(ring, 0.46, 1, 6);
+    this.dust(at);
+  }
+
+  dust(at: THREE.Vector3, stage = 4) {
+    const snow = stage === 3, frame = stage === 2;
+    const wind = WIND.speed * windGustAt(WIND.uniforms.uWindTime.value, at.x, at.z);
+    this.puff(at, snow ? 0xd8e7f7 : frame ? 0xbfc4c8 : 0xddd4c6,
+      frame ? 0.42 : 1.1, frame ? 0.68 : 1.7, frame ? 0.58 : 0.78, snow ? 3.2 : 2.7);
+    this.list[this.list.length - 1].vel = new THREE.Vector3(
+      WIND.dir.x * wind, snow ? 0.46 : 0.86, WIND.dir.y * wind
+    );
   }
 
   impact(at: THREE.Vector3, color = 0xffb066, size = 0.07): void {

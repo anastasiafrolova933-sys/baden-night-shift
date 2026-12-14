@@ -19,7 +19,7 @@ const messages: Record<string, string> = {
   stale: 'Это подключение уже заменено. Попробуйте войти снова.',
   invalid: 'Обновите страницу. Версия игры не совпадает с версией сервера.',
 };
-type World = { panes: number[]; doors: [string, boolean][]; crates: number[] };
+type World = { buildings?: number[]; panes: number[]; doors: [string, boolean][]; crates: number[] };
 export type Update = Partial<World & Frame> & {
   position?: [number, number, number];
   hello?: number;
@@ -28,6 +28,7 @@ export type Update = Partial<World & Frame> & {
   hit?: [number, number, number];
   pane?: number;
   door?: [string, boolean];
+  pulse?: [number, number, number, number, number];
   crate?: [number, number];
 };
 
@@ -101,6 +102,10 @@ export class Arena {
   constructor(private g: Game) {
     this.field = new Field(g);
     g.weapon.onTag = (tag) => this.send({ tag });
+    g.demolition.onPulse = (id, x, y, z) => {
+      if (this.active) this.send({ pulse: [id, x, y, z] });
+      else g.demolition.apply(id, g.level.buildings.parts[id].hp - 1, x, y, z);
+    };
     g.weapon.onCrate = (crate) => (this.active ? this.send({ crate }) : g.cover.hit(crate));
     g.glass.onBreak = (pane) => this.send({ pane });
     g.level.doors.onChange = (door, open) => this.send({ door, open });
@@ -200,6 +205,7 @@ export class Arena {
     this.world.crates.forEach((v, i) => this.g.cover.hit(i, v, true));
     this.world.panes.forEach((v) => this.g.glass.sync(v));
     this.world.doors.forEach(([key, open]) => this.g.level.doors.sync(key, open));
+    this.world.buildings?.forEach((hp, id) => this.g.demolition.apply(id, hp));
   }
   private receive(m: Update) {
     if (m.err) {
@@ -223,6 +229,10 @@ export class Arena {
     if (m.pane !== undefined) {
       if (this.active) this.g.glass.sync(m.pane);
       else this.world.panes.push(m.pane);
+    }
+    if (m.pulse) {
+      if (this.active) this.g.demolition.apply(...m.pulse);
+      else if (this.world.buildings) this.world.buildings[m.pulse[0]] = m.pulse[1];
     }
     if (m.crate) {
       if (this.active) this.g.cover.hit(...m.crate);

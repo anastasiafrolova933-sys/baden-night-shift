@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { Vector3 } from 'three';
 import { Level } from '../src/world/Level';
+import { Demolition } from '../src/systems/Demolition';
 import { FlowField } from '../src/world/FlowField';
 import { PlayerController } from '../src/player/PlayerController';
 import { CONFIG } from '../src/core/config';
@@ -208,25 +209,30 @@ const routes = [
     ],
   ],
 ] as const;
+function walk(name, start, goals, fps) {
+  avatar.reset();
+  const v = avatar.position.set(...start);
+  for (const [x, z, y] of goals) {
+    for (let i = 0; i < 30 * fps; i++) {
+      const dx = x - v.x,
+        dz = z - v.z,
+        r = Math.hypot(dx, dz);
+      if (r < 0.055) break;
+      input.touchMove.x = dx / Math.max(r, CONFIG.player.speed / fps);
+      input.touchMove.z = dz / Math.max(r, CONFIG.player.speed / fps);
+      avatar.update(1 / fps);
+    }
+    assert(
+      Math.hypot(x - v.x, z - v.z) < 0.1 && Math.abs(v.y - y) < 0.15,
+      name + ' ' + fps + ' fps, ожидалось ' + [x, y, z] + ' получено ' + v.toArray()
+    );
+  }
+  return v;
+}
+
 for (const fps of [20, 60]) {
   for (const [name, start, goals] of routes) {
-    avatar.reset();
-    const v = avatar.position.set(...start);
-    for (const [x, z, y] of goals) {
-      for (let i = 0; i < 30 * fps; i++) {
-        const dx = x - v.x,
-          dz = z - v.z,
-          r = Math.hypot(dx, dz);
-        if (r < 0.055) break;
-        input.touchMove.x = dx / Math.max(r, CONFIG.player.speed / fps);
-        input.touchMove.z = dz / Math.max(r, CONFIG.player.speed / fps);
-        avatar.update(1 / fps);
-      }
-      assert(
-        Math.hypot(x - v.x, z - v.z) < 0.1 && Math.abs(v.y - y) < 0.15,
-        name + ' ' + fps + ' fps, ожидалось ' + [x, y, z] + ' получено ' + v.toArray()
-      );
-    }
+    const v = walk(name, start, goals, fps);
     assert(flow.pathMeters(v.x, v.z, v.y) > 0, 'Нет пути от площади — ' + name);
   }
   // Нельзя попасть под площадь в обход зала, пройти насквозь стену или выйти
@@ -259,3 +265,128 @@ for (const fps of [20, 60]) {
     }
   console.log('PASS', fps, 'fps', routes.length, 'routes');
 }
+
+// Каждый объект можно разрушить отдельно, в том числе в общих буферах статики.
+const buildings = level.buildings, parts = buildings.parts;
+assert.equal(parts.length, 34);
+const focus = (pos: number[], yaw: number) => buildings.focus(
+  new Vector3(...pos), new Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), new Vector3()
+);
+assert.equal(focus([62.9, 4.65, -56], 0.78), 7);
+assert.equal(focus([91.75, 4.45, -3.78], -0.54), 20);
+assert.equal(focus([64.5, 1.65, -38], -Math.PI / 2), -1);
+const copy = (f) => f.position.array.slice(f.start, f.start + f.length);
+const original = parts.map(p => p.spans.map(copy));
+const states = parts.map(p => p.meshes.map(m => [m.visible, m.raycast]));
+const sample = new Vector3(58, 3, -64);
+const resolve = () => {
+  const pos = sample.clone();
+  level.resolveCapsule(pos, 0.35, 1.75);
+  return pos.distanceTo(sample);
+};
+assert(resolve() > 0.1);
+for (let stage = 1; stage <= 3; stage++) {
+  assert(buildings.damage(7, 4 - stage));
+  assert(!buildings.damage(7, 4 - stage));
+  buildings.update(0.38);
+  if (stage > 1) {
+    const moving = parts[7].spans.find(f => f.stage === stage)!;
+    const values = copy(moving);
+    assert(values.every(Number.isFinite));
+    assert(values.some(v => v !== 0));
+    assert.notDeepEqual(values, moving.saved);
+  }
+  buildings.update(0.55);
+  for (const f of parts[7].spans) {
+    if (f.stage <= stage) assert(copy(f).every(v => v === 0));
+    else assert.deepEqual(copy(f), original[7][parts[7].spans.indexOf(f)]);
+  }
+  assert(resolve() > 0.1);
+}
+assert(resolve() > 0.1);
+assert(buildings.damage(7, 0));
+buildings.update(0.25);
+assert.equal(resolve(), 0);
+assert.deepEqual(parts[8].spans.map(copy), original[8]);
+assert.equal(parts[8].hp, 4);
+assert(parts[8].cols.some(c => !c.off));
+for (const p of parts) {
+  assert(p.meshes.length && p.cols.length, p.spec.name);
+  for (const c of p.cols) {
+    const dist = Math.hypot(
+      Math.max(Math.abs(c.minX - p.spec.x), Math.abs(c.maxX - p.spec.x)),
+      Math.max(Math.abs(c.minZ - p.spec.z), Math.abs(c.maxZ - p.spec.z))
+    );
+    assert(dist <= p.spec.radius, p.spec.name + ' радиус ' + dist);
+  }
+  if (p.spec.hp === 4) {
+    for (const stage of [1, 2, 3, 4]) assert(p.meshes.some(m => m.userData.fall === stage), p.spec.name);
+    if (p.hp) {
+      assert(buildings.damage(p.id, 3));
+      assert(p.cols.every(c => c.fall !== 1 || c.off));
+      assert(p.cols.some(c => !c.off));
+      assert(buildings.damage(p.id, 2));
+      buildings.update(0.8);
+      assert(buildings.damage(p.id, 1));
+      buildings.update(0.8);
+    }
+  }
+  if (p.hp) assert(buildings.damage(p.id, 0, p.id % 2 === 0));
+  assert(p.cols.every(c => c.off));
+  assert(p.meshes.every(m => !m.visible));
+  assert(!buildings.damage(p.id, 0));
+}
+buildings.update(1);
+for (const p of parts) for (const f of p.spans) assert(copy(f).every(v => v === 0), p.spec.name);
+assert(level.doors.group.children.every(o => !o.visible));
+flow.update(1, new Vector3(-10, 0, -16));
+assert(Math.abs(level.groundHeightAt(59.86, -4.43, COURT_Y) - COURT_Y) < 0.001);
+for (const [name, start, goals] of routes) {
+  if (name === 'Лестница к выходу РЗ' || name === 'Из БК на пляж' || name === 'Вход в воду на втором этаже и выход') {
+    walk(name, start, goals, 60);
+  }
+}
+level.doors.reset();
+buildings.reset();
+for (const p of parts) {
+  assert.equal(p.hp, p.spec.hp);
+  assert.deepEqual(p.spans.map(copy), original[p.id]);
+  assert.deepEqual(p.meshes.map(m => [m.visible, m.raycast]), states[p.id]);
+  assert(p.cols.every(c => !c.off));
+}
+assert(resolve() > 0.1);
+assert(buildings.damage(7, 1));
+buildings.reset();
+assert.deepEqual(parts[7].spans.map(copy), original[7]);
+assert(level.doors.group.children.every(o => o.visible));
+console.log('PASS', parts.length, 'buildings, collision, lighting, geometry restore');
+
+// Сравниваем полностью сыгранный раунд и вход зрителя после обрушения всех зданий.
+window.matchMedia = () => ({ matches: false });
+document.getElementById = () => ({ querySelector: element });
+const demo = new Demolition({
+  level, scene: level.group, player: { position: new Vector3() }, effects: dummy, sound: dummy, touchMode: true,
+});
+for (const p of parts) {
+  for (let hp = p.spec.hp - 1; hp >= 0; hp--) {
+    demo.apply(p.id, hp, p.spec.x, p.spec.base + 2, p.spec.z);
+    demo.update(0.35, false);
+    demo.update(0.45, false);
+  }
+}
+demo.update(3, false);
+const count = demo.rubble.count;
+assert(count > 0 && count <= demo.rubble.instanceMatrix.count);
+assert.equal(demo.shadows.count, count);
+assert(demo.rubble.instanceMatrix.array.every(Number.isFinite));
+assert(demo.shadows.instanceMatrix.array.every(Number.isFinite));
+assert(demo.shards.instanceMatrix.array.every(Number.isFinite));
+const snapshot = demo.rubble.instanceMatrix.array.slice();
+demo.reset();
+level.doors.reset();
+assert.equal(demo.rubble.count + demo.shadows.count + demo.shards.count, 0);
+for (const p of parts) demo.apply(p.id, 0);
+assert.equal(demo.flying.length, 0);
+assert.equal(demo.rubble.count, count);
+assert.deepEqual(demo.rubble.instanceMatrix.array, snapshot);
+console.log('PASS', count, 'fragments, reset, deterministic late join');

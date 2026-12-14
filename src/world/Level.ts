@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { Buildings } from './Buildings';
 import { CONFIG } from '../core/config';
 import { PoolWater, rimWithGaps, roundedRimGeometry, type PoolSpec, type RimGap, type RimSide } from './Water';
 import { Steam } from './Steam';
@@ -60,6 +61,8 @@ export const ATMOSPHERE = {
 };
 
 export interface AABB {
+  building?: number;
+  fall?: number;
   minX: number; maxX: number;
   minY: number; maxY: number;
   minZ: number; maxZ: number;
@@ -176,6 +179,13 @@ interface BoxOpts {
 }
 
 export class Level {
+  readonly buildings = new Buildings(this);
+  get obstacles(): readonly AABB[] { return this.colliders; }
+
+  private capture(id: number) {
+    const start = this.group.children.length, first = this.colliders.length;
+    return () => this.buildings.register(id, this.group.children.slice(start), this.colliders.slice(first));
+  }
   readonly group = new THREE.Group();
   readonly raycastTargets: THREE.Object3D[] = [];
   /** Прямоугольник, в который вписан забор (сетка поиска пути, ограничение движения). */
@@ -257,7 +267,7 @@ export class Level {
     this.buildPools();
     this.buildFurniture();
     await this.stage('Барнхаусы и резиденция', 62);
-    this.resort = new Resort(this.surf, this.halos);
+    this.resort = new Resort(this.surf, this.halos, this.buildings);
     this.resort.build(this.group, this.raycastTargets, this.colliders);
     await this.stage('Зимний парк', 70);
     this.buildTrees();
@@ -277,15 +287,19 @@ export class Level {
     // двери — последними: их коллайдеры в общем списке, выключены, пока створки открыты
     this.doors = new DoorSystem(this.doorSpecs, this.surf.clearGlass(), this.colliders);
     this.group.add(this.doors.group);
+    this.doorSpecs.forEach((s, i) => {
+      if (s.building !== undefined) this.buildings.register(s.building, [this.doors.group.children[i]], []);
+    });
     this.raycastTargets.push(...this.doors.raycastTargets);
     // склейка неподвижного (StaticMerge.ts): сотни мешей → десятки вызовов отрисовки
     await this.stage('Освещение', 80);
-    const st = mergeStatic(this.group, { skip: [this.doors.group], isShiny: (m) => this.surf.isShiny(m) });
+    const st = mergeStatic(this.group, { onMerge: this.buildings.merged, skip: [this.doors.group], isShiny: (m) => this.surf.isShiny(m) });
     console.info(`[static] склеено: ${st.hidden} мешей → ${st.merged}`);
     // ореолы фонарей и гирлянд — один вызов отрисовки (вместо bloom)
     const halos = makeHalos(this.halos, ATMOSPHERE.fogNear, ATMOSPHERE.fogFar);
     this.haloMat = halos.material as THREE.ShaderMaterial;
     this.group.add(halos);
+    this.buildings.bindLights(halos);
     await this.stage('Подготовка сцены', 92);
   }
 
@@ -319,6 +333,7 @@ export class Level {
     }
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, yBase + h / 2, z);
+    if (!collide && yBase >= 2.6 && h <= 0.5) mesh.userData.fall = 3;
     mesh.castShadow = shadow;
     mesh.receiveShadow = true;
     this.group.add(mesh);
@@ -461,6 +476,7 @@ export class Level {
     // Корпус: сплошные блоки по краям (обшивка тёплой доской горизонтально) и входная
     // группа внутри (Interior.ts) — тамбур за башней, холл, зал, коридор, гардероб.
     // Корпус удлинён на север до z −41,8: интерьер по плану глубже прежних 8 м.
+    const main = this.capture(0);
     const clad: BoxOpts = { surface: 'cladding', rotateTex: true };
     this.box(-16.875, -27.5, 8.25, 6, 8, 0, clad);    // западный блок: x −21…−12,75
     this.box(-5.225, -25.25, 4.55, 6, 3.5, 0, clad);  // блок туалетов: x −7,5…−2,95 (по плану)
@@ -482,6 +498,7 @@ export class Level {
     this.box(-10, -23.1, 2.6, 9.5 - doorTop, 0.8, 0, { ...panels, yBase: doorTop });
     this.box(-10, -23.1, 6.3, 0.12, 0.7, 0, { yBase: 9.5, collide: false, shadow: false, surface: 'snow' });
     this.buildSign();
+    main();
 
     // терраса перед входом (уровень пола здания) и плитка в нише перед стеклянной стеной зала
     // и окнами женской раздевалки
@@ -493,7 +510,8 @@ export class Level {
     this.group.add(interior.shell, interior.inside);
     this.colliders.push(...interior.colliders);
     this.raycastTargets.push(...interior.raycastTargets);
-    this.doorSpecs.push(...interior.doors);
+    this.buildings.register(0, [interior.shell, interior.inside], interior.colliders);
+    this.doorSpecs.push(...interior.doors.map(d => ({ ...d, building: 0 })));
 
     // крыло зон 5–10: раздевалки, душевые, выплыв, кафе, детская
     await this.stage('Галерея', 32);
@@ -502,6 +520,7 @@ export class Level {
     this.colliders.push(...wing.colliders);
     this.raycastTargets.push(...wing.raycastTargets);
     this.looseSpots.push(...wing.loose);
+    this.buildings.register(1, [wing.shell, wing.inside], wing.colliders);
 
     // банный комплекс к югу: сауны, пулбар, немецкий бар, морской и аэро-гидро бассейны
     await this.stage('Банный комплекс', 43);
@@ -509,7 +528,10 @@ export class Level {
     this.group.add(bath.shell, bath.inside);
     this.colliders.push(...bath.colliders);
     this.raycastTargets.push(...bath.raycastTargets);
-    this.doorSpecs.push(...bath.doors);
+    this.group.add(bath.foundation);
+    this.colliders.push(...bath.supports);
+    this.buildings.register(2, [bath.shell, bath.inside], bath.colliders);
+    this.doorSpecs.push(...bath.doors.map(d => ({ ...d, building: 2 })));
     this.passages.push(...bath.passages);
     this.roomSpots = bath.rooms;
     this.bathPools = bath.pools;
@@ -740,13 +762,17 @@ export class Level {
     this.colliders.push(...lo.colliders);
 
     // геодезический купол-глэмпинг (треугольные панели, снег на пологих)
+    const endDome = this.capture(3);
     const dome = geodesicDome(3);
     dome.position.set(-23, 0, -14);
     this.group.add(dome);
     this.raycastTargets.push(dome);
     this.colliders.push({ minX: -25.6, maxX: -20.4, minY: 0, maxY: 3, minZ: -16.6, maxZ: -11.4 });
 
+    endDome();
+
     // синий шатёр на газоне: стойки, подзор, пирамидальная крыша
+    const endTent = this.capture(4);
     const tent = gazebo(3.2, 2.3, this.surf.steel());
     const [tx, tz] = [40, 24];
     tent.position.set(tx, 0, tz);
@@ -754,6 +780,8 @@ export class Level {
     for (const [dx, dz] of [[-1.6, -1.6], [1.6, -1.6], [-1.6, 1.6], [1.6, 1.6]]) {
       this.colliders.push({ minX: tx + dx - 0.06, maxX: tx + dx + 0.06, minY: 0, maxY: 2.3, minZ: tz + dz - 0.06, maxZ: tz + dz + 0.06 });
     }
+
+    endTent();
 
     // оранжевый зонт на южном настиле
     const umbrella = new THREE.Mesh(
@@ -767,15 +795,20 @@ export class Level {
 
     // бревенчатая сауна во дворе за БК (с юго-запада её вытеснила дорога под уклон):
     // брёвна горизонтально, на крыше снег, дверь — на север, к БК
+    const endSauna = this.capture(5);
     this.box(-12.5, 23.2, 7, 3.4, 5.5, 0, { surface: 'planks', rotateTex: true, tint: 0xc9a882 });
     this.box(-12.5, 23.2, 8, 0.4, 6.5, 0x241a10, { yBase: 3.4, collide: false });
     this.box(-12.5, 23.2, 7.6, 0.12, 6.1, 0, { yBase: 3.8, collide: false, shadow: false, surface: 'snow' });
     this.box(-12.5, 20.38, 1.2, 2, 0.14, 0, { collide: false, glass: 'door' });
 
+    endSauna();
+
     // бар-киоск на площади: обшивка как у корпуса, снег на крыше (место у кухни занял её блок)
+    const endBar = this.capture(6);
     this.box(10, -18, 4, 2.6, 3, 0, { surface: 'cladding', rotateTex: true });
     this.box(10, -18, 3.9, 0.1, 2.9, 0, { yBase: 2.6, collide: false, shadow: false, surface: 'snow' });
     this.box(10, -16.4, 3.2, 1, 0.15, 0, { yBase: 0.9, collide: false, glass: 'facade' });
+    endBar();
 
   }
 
@@ -931,7 +964,8 @@ export class Level {
       }
     } else this.roomFade = Math.min(1, this.roomFade + dt / 0.3);
     const s = this.roomAt < 0 ? this.hallSpot : this.roomSpots[this.roomAt];
-    L.intensity = s.intensity * this.roomFade;
+    const part = this.buildings.parts[this.roomAt < 0 ? 0 : 2];
+    L.intensity = part.hp === part.spec.hp ? s.intensity * this.roomFade : 0;
   }
 
   private buildGarlands(): void {
@@ -962,9 +996,15 @@ export class Level {
     let coldI = 0;
     this.bulbPositions.forEach((p, idx) => {
       m.setPosition(p);
-      if (idx < coldCount) coldInst.setMatrixAt(coldI++, m);
-      else inst.setMatrixAt(warmI++, m);
       const isCold = idx < coldCount;
+      const mesh = isCold ? coldInst : inst;
+      const i = isCold ? coldI++ : warmI++;
+      mesh.setMatrixAt(i, m);
+      const owner = isCold ? (p.x < 0 ? 0 : 1) : idx < coldCount + 14 ? 0 : idx < coldCount + 26 ? 1 : -1;
+      if (owner >= 0) {
+        this.buildings.fixture(owner, mesh, i);
+        this.buildings.parts[owner].lights.push(this.halos.length);
+      }
       this.halos.push({ x: p.x, y: p.y, z: p.z, size: 0.42, color: isCold ? 0xcfe4ff : 0xffb066, strength: isCold ? 0.5 : 0.6 });
     });
     inst.count = warmI;
@@ -1264,7 +1304,7 @@ export class Level {
    * сколько ноги уходят под зеркало в чаше: герой плывёт (SWIM_SINK), зомби бредут по пояс
    * (своя глубина, с 07.12.2026); в мелкой чаше и те и другие стоят на дне.
    */
-  groundHeightAt(x: number, z: number, feetY: number, sink = SWIM_SINK): number {
+  groundHeightAt(x: number, z: number, feetY: number, sink = SWIM_SINK, permanentOnly = false): number {
     // в чаше — «пол» под водой (плывём); у края в воде — выбираемся на бортик
     const sf = this.swimFloorAt(x, z, 0, sink);
     // На верхнем этаже пол под чашей не должен выталкивать пловца.
@@ -1272,7 +1312,8 @@ export class Level {
     let h = sf ?? this.baseHeightAt(x, z);
     const step = this.climbStep(x, z, feetY);
     for (const c of this.colliders) {
-      if (c.off) continue;
+      // Обломки должны приземлиться одинаково и после восстановления сетевого матча.
+      if (c.off || (permanentOnly && (c.building !== undefined || c.movable || c.door))) continue;
       if (x >= c.minX - 0.05 && x <= c.maxX + 0.05 && z >= c.minZ - 0.05 && z <= c.maxZ + 0.05) {
         if (c.maxY <= feetY + step && c.maxY > h) h = c.maxY;
       }
@@ -1368,11 +1409,14 @@ export class Level {
     const half = hu - 0.05; // импосты по краям стёклышка
     const cut: AABB[] = [];
     const pieces: AABB[] = [];
+    let building: number | undefined, fall: number | undefined;
     const piece = (minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number): void => {
-      if (maxX - minX > 0.01 && maxY - minY > 0.01 && maxZ - minZ > 0.01) pieces.push({ minX, maxX, minY, maxY, minZ, maxZ, piece: true });
+      if (maxX - minX > 0.01 && maxY - minY > 0.01 && maxZ - minZ > 0.01) pieces.push({ minX, maxX, minY, maxY, minZ, maxZ, piece: true, building, fall });
     };
     for (const col of this.colliders) {
       if (col.off || col.door || col.movable || col.noFloor) continue;
+      building = col.building;
+      fall = col.fall;
       // стена — на всю высоту проёма (мебель у стекла не режем)
       if (col.minY > floor + sill + 0.2 || col.maxY < top - 0.2) continue;
       const ex = (col.maxX - col.minX) / 2;

@@ -32,6 +32,10 @@ a.sendData({ ready: true });
 b.sendData({ ready: true });
 assert.equal(a.history[0].hello, 0);
 assert.equal(b.history[0].hello, 1);
+assert.equal(a.history[0].buildings.length, 34);
+a.sendData({ pulse: [20, 94, 4, -11] }); // слишком далеко
+a.sendData({ pulse: [6, 10, 1, -17] });
+a.sendData({ pulse: [6, 10, 1, -17] }); // повтор во время перезарядки
 for (let i = 0; i < 3; i++) {
   a.sendData({ crate: 0 });
   await wait(250);
@@ -42,7 +46,10 @@ for (let i = 1; i <= 5; i++) {
   await wait(300);
   a.sendData({ pos: [-11 + i * 1.8, 0, -15, 0] });
 }
+assert.deepEqual(b.history.filter(m => m.pulse).map(m => m.pulse.slice(0, 2)), [[6, 1]]);
+b.sendData({ pulse: [6, 10, 1, -17] });
 await wait(3800);
+assert.deepEqual(a.history.findLast(m => m.pulse).pulse.slice(0, 2), [6, 0]);
 assert.deepEqual(b.history.findLast((m) => m.crate).crate, [0, 0]);
 assert(b.history.some((m) => m.pane === 17));
 assert(a.history.some((m) => m.door?.[0] === 'a'));
@@ -58,6 +65,8 @@ assert.equal(b.state.players[1].life, 2);
 assert.equal(b.state.players[1].hp, 100);
 const c = await connect();
 assert.equal(c.history[0].crates[0], 0);
+assert.equal(c.history[0].buildings[6], 0);
+assert.equal(c.history[0].buildings[20], 4);
 assert.equal(c.history[0].panes[0], 17);
 const d = await connect(),
   e = await connect();

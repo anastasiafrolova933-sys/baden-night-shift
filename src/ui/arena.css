@@ -1,6 +1,37 @@
 [hidden] {
   display: none !important;
 }
+#pulse {
+  position: absolute;
+  bottom: 12%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 50px;
+  padding: 8px 14px;
+  overflow: hidden;
+  border: 1px solid #9deff56b;
+  border-radius: 9px;
+  background: #071724e8;
+  color: #a4edf4;
+  text-align: left;
+  font: 600 13px/1.3 system-ui, sans-serif;
+  pointer-events: auto;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+#pulse kbd { color: #fff; padding: 0 4px; border: 1px solid #ffffff73; border-radius: 3px; }
+#pulse small { display: block; font-size: 11px; color: #fff3d7; white-space: nowrap; }
+#pulse i { position: absolute; inset: auto 0 0; height: 3px; background: currentColor; transform-origin: left; }
+#pulse.charging { color: #e8b776; }
+#pulse.ready:active { background: #195363; }
+body.touch #pulse { bottom: 16px; }
+body.touch #pulse kbd { display: none; }
+@media (max-width: 760px), (max-height: 460px) {
+  body.touch #pulse { bottom: auto; top: 28%; left: 14px; transform: none; padding: 5px 8px; min-height: 44px; }
+}
 :root {
   --sun: #ffbf56;
   --pale: #f6f7f6;

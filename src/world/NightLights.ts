@@ -42,11 +42,11 @@ const DOORS: ReadonlyArray<readonly [string, number]> = [
   ['bk-61.0-6.0', 1],   // боковая дверь БК у ограды
 ];
 
-interface Fixture { x: number; y: number; z: number; nx: number; nz: number }
+interface Fixture { owner: number; x: number; y: number; z: number; nx: number; nz: number }
 
 export class NightLights {
   readonly group = new THREE.Group();
-  private readonly lamps: Array<{ lamp: SceneLamp; base: number }> = [];
+  private readonly lamps: Array<{ lamp: SceneLamp; base: number; on?: boolean }> = [];
   private readonly bulbMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
   private readonly coneMat: THREE.MeshBasicMaterial;
   private readonly spotMat: THREE.MeshBasicMaterial;
@@ -76,7 +76,7 @@ export class NightLights {
       const nx = n.x;
       const nz = n.z;
       const gy = level.baseHeightAt(h.point.x + nx * 0.8, h.point.z + nz * 0.8);
-      walls.push({ x: h.point.x, y: gy, z: h.point.z, nx, nz });
+      walls.push({ owner: x < 0 ? 0 : 1, x: h.point.x, y: gy, z: h.point.z, nx, nz });
     }
     this.info.walls = walls.length;
 
@@ -114,6 +114,9 @@ export class NightLights {
         for (const [k, dy] of [[0, 0.18], [1, -0.18]] as const) {
           bulbs.setMatrixAt(i * 2 + k, m.compose(p.set(w.x + w.nx * 0.07, fy + dy, w.z + w.nz * 0.07), q, s.set(1, 1, 1)));
         }
+        for (const mesh of [cones, spots, bodies]) level.buildings.fixture(w.owner, mesh, i);
+        level.buildings.fixture(w.owner, bulbs, i * 2);
+        level.buildings.fixture(w.owner, bulbs, i * 2 + 1);
         halos.push({ x: w.x + w.nx * 0.12, y: fy - 0.2, z: w.z + w.nz * 0.12, size: 0.9, color: WARM, strength: 0.5 });
       });
       cones.renderOrder = 1;
@@ -148,10 +151,16 @@ export class NightLights {
         cx = h.point.x;
         cz = h.point.z;
       }
-      doors.push({ x: cx, y: top, z: cz, nx: o.x, nz: o.y });
+      const owner = leaves[0].building ?? 2;
+      doors.push({ owner, x: cx, y: top, z: cz, nx: o.x, nz: o.y });
       const lamp = addLamp(new SceneLamp(WARM, 0, 8));
       lamp.position.set(cx + o.x * 0.55, top + 0.2, cz + o.y * 0.55);
-      this.lamps.push({ lamp, base: 12 });
+      const entry = { lamp, base: 12, on: true };
+      this.lamps.push(entry);
+      level.buildings.parts[owner].power.push(on => {
+        entry.on = on;
+        lamp.intensity = on ? entry.base * this.k : 0;
+      });
       halos.push({ x: cx + o.x * 0.3, y: top + 0.24, z: cz + o.y * 0.3, size: 1.1, color: WARM, strength: 0.5 });
     }
     this.info.doors = doors.length;
@@ -166,6 +175,8 @@ export class NightLights {
         q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(d.nx, d.nz));
         bodies.setMatrixAt(i, m.compose(p.set(d.x, d.y + 0.36, d.z), q, one));
         glows.setMatrixAt(i, m.compose(p.set(d.x + d.nx * 0.13, d.y + 0.31, d.z + d.nz * 0.13), q, one));
+        level.buildings.fixture(d.owner, bodies, i);
+        level.buildings.fixture(d.owner, glows, i);
       });
       this.group.add(bodies, glows);
     }
@@ -186,6 +197,7 @@ export class NightLights {
       const hm = makeHalos(halos, ATMOSPHERE.fogNear, ATMOSPHERE.fogFar);
       this.haloMat = hm.material as THREE.ShaderMaterial;
       this.group.add(hm);
+      [...walls, ...doors].forEach((f, i) => level.buildings.fixture(f.owner, hm, i));
     }
     // лучи (пули, камера, проверки) сквозь свет
     this.group.traverse((o) => { o.raycast = () => {}; });
@@ -196,7 +208,7 @@ export class NightLights {
   set(k: number, halo: number): void {
     if (Math.abs(k - this.k) < 1e-3 && this.haloMat?.uniforms.gain.value === k * halo) return;
     this.k = k;
-    for (const { lamp, base } of this.lamps) lamp.intensity = base * k;
+    for (const { lamp, base, on } of this.lamps) lamp.intensity = on === false ? 0 : base * k;
     this.bulbMat.color.setHex(WARM).multiplyScalar(2.4 * k);
     this.coneMat.color.setHex(WARM).multiplyScalar(0.55 * k);
     this.spotMat.color.setHex(WARM).multiplyScalar(0.4 * k);

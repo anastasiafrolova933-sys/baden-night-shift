@@ -950,6 +950,42 @@ export async function buildAmbientVolume(level: Level): Promise<void> {
   U.slVolInv.value.set(1 / (nx * VOX), 1 / (ny * VOX), 1 / (nz * VOX));
   U.slAo.value.set(0, base, AO_K, AO_MIN);
   aoFadeStart = performance.now();
+  // Снимаем тень и свет окон только на месте обрушений. Сохраняем исходную
+  // карту для рестарта, без повторного рендера крыш и размытия всего уровня.
+  const source = data.slice();
+  const windows = night?.data.slice();
+  level.buildings.refreshLight = () => {
+    data.set(source);
+    if (night && windows) night.data.set(windows);
+    const cells = new Set<number>();
+    for (const p of level.buildings.parts) {
+      if (p.stage < 3) continue;
+      const edge = p.id < 3 ? 2.2 : 0.9;
+      for (const c of p.cols) {
+        const left = Math.max(0, Math.floor((c.minX - edge - x0) / VOX));
+        const right = Math.min(nx - 1, Math.floor((c.maxX + edge - x0) / VOX));
+        const near = Math.max(0, Math.floor((c.minZ - edge - z0) / VOX));
+        const far = Math.min(nz - 1, Math.floor((c.maxZ + edge - z0) / VOX));
+        for (let iz = near; iz <= far; iz++) for (let ix = left; ix <= right; ix++)
+          cells.add(ix + nx * iz);
+      }
+    }
+    for (const cell of cells) {
+      if (night) {
+        night.data[4 * cell] = 0;
+        night.data[4 * cell + 1] = 0;
+      }
+      const iz = Math.floor(cell / nx);
+      for (let iy = 0; iy < ny; iy++) {
+        const offset = (cell % nx + iy * nx + iz * sxy) * 4;
+        data[offset + 1] = 255;
+        if (VOL_Y0 + (iy + 0.5) * VOX > ground[cell]) data[offset] = 0;
+      }
+    }
+    U.slVol.value.needsUpdate = true;
+    if (night) U.slNight.value.needsUpdate = true;
+  };
+  if (level.buildings.revision) level.buildings.refreshLight();
   Object.assign(debug, { nx, ny, nz, roof: top, covered, wet: wetPath, night, ms: Math.round(performance.now() - t0) });
   const nightInfo = night ? `, ночь: светильников ${night.fixtures}, окон ${night.windows} из ${night.panes}` : '';
   console.info(`[light] карта ${nx}×${ny}×${nz}: коллайдеров ${boxes}, под крышей ${(roofed * VOX * VOX).toFixed(0)} м², база ${base.toFixed(3)}${nightInfo}, готова за ${debug.ms} мс (кусками между кадрами)`);

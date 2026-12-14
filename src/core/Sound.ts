@@ -430,6 +430,36 @@ export class Sound {
     });
   }
 
+  pulse(at: At, stage: number) {
+    if (!this.ready || !this.ctx) return;
+    this.spatial(at, () => {
+      this.osc('sine', 370, 45, 0.33, 0.16);
+      if (stage === 1) {
+        this.blast(0.19, 0.22, 8500, 1700);
+        for (let i = 0; i < 10; i++) {
+          const note = 1800 + 3000 * Math.random();
+          this.osc('sine', note, note * 0.94, 0.21, 0.032, 0.07 * i);
+          this.blast(0.09, 0.12, 7400, 2800, 0.07 * i);
+        }
+      } else if (stage === 2) {
+        for (const f of [171, 375, 632, 1253]) {
+          this.osc('triangle', f, f * 0.86, 0.72, 0.063, 0.14);
+          this.osc('sine', f * 1.27, f, 0.56, 0.045, 0.58);
+        }
+        this.blast(0.46, 0.19, 3500, 350, 0.22);
+      } else if (stage === 3) {
+        this.blast(0.78, 0.18, 2400, 270);
+        this.blast(0.76, 0.38, 900, 110, 0.5);
+        this.osc('sine', 105, 50, 0.69, 0.19, 0.58);
+      } else {
+        this.blast(0.44, 0.32, 2800, 170);
+        this.osc('triangle', 108, 38, 0.85, 0.19, 0.09);
+        this.blast(1.18, 0.4, 850, 90, 0.13);
+        for (let i = 0; i < 6; i++) this.blast(0.18, 0.12, 3400, 490, 0.26 + 0.12 * i);
+      }
+    });
+  }
+
   /**
    * Попадание пули по материалу (vol 0…1 — по дистанции, at — точка попадания): металл —
    * звонкий «дзынь», стекло — хруст и звон, дерево — глухой стук, снег — мягкий «пух»,

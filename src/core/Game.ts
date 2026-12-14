@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Input } from './Input';
 import { Arena } from '../arena/Arena';
+import { Demolition } from '../systems/Demolition';
 import { Cover } from '../arena/Cover';
 import { Effects } from './Effects';
 import { Sound } from './Sound';
@@ -188,6 +189,7 @@ export class Game {
 
   readonly arena: Arena;
   readonly cover: Cover;
+  readonly demolition: Demolition;
 
   static async create(container: HTMLElement) {
     const touch = Game.detectTouch();
@@ -347,6 +349,7 @@ export class Game {
         }
       },
     });
+    this.demolition = new Demolition(this);
     this.arena = new Arena(this);
     this.hud.touchMode = this.touchMode;
     if (this.touchMode) this.touch = new TouchControls(this.input, () => this.weaponMenu.toggle());
@@ -573,7 +576,7 @@ export class Game {
       ['Вход с улицы', 75.6, 2.8, -8.28, 1.005, -0.015],
       ['Резиденция', 87.45, 2.83, -2.35, -1.47, -0.023],
       ['Пляж', 105.73, 6.25, 7.18, 1.247, -0.123],
-      ['Дома-контейнеры', 91.75, 2.83, -3.78, -0.86, -0.048],
+      ['Дома-контейнеры', 91.75, 2.83, -3.78, -0.54, -0.048],
       ['Аквапарк', 95.17, 2.91, 10.1, 2.44, -0.06],
       ['Выход в РЗ', 59.86, 2.8, -4.43, -Math.PI / 2, -0.045],
     ];
@@ -680,6 +683,7 @@ export class Game {
     this.level.doors.reset();
     this.effects.clear();
     this.glass.reset();
+    this.demolition.reset();
     this.cover.reset();
     this.arena.reset();
     this.shells.clear();
@@ -1038,7 +1042,10 @@ export class Game {
     }
     if (!paused && !inMenu) this.cover.update(dt);
     this.arena.update(dt, this.clock.elapsedTime, this.state === 'playing' && !paused && !inMenu);
-    this.camera.update(dt, this.player.position);
+    this.camera.update(dt, this.player.position, this.player.grounded);
+    this.demolition.update(paused || inMenu ? 0 : dt,
+      playing && !paused && !inMenu && !this.arena.down && !this.arena.done &&
+      !this.camera.isOrbiting && !this.player.health.isDead);
     if (this.state === 'menu') this.applyMenuCamera();
     // объёмный звук: слушатель — голова героя, «вперёд» — взгляд камеры (что слева на экране — слева в ушах)
     this.camera.camera.getWorldDirection(this.earFwd);

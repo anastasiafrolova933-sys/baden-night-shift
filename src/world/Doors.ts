@@ -11,6 +11,7 @@ import { MAIN_ONLY_LAYER } from './layers';
 // если несколько секунд толкутся у двери, она распахивается.
 
 export interface DoorSpec {
+  building?: number;
   /** Ось петли (x, z). */
   hinge: P2;
   /** Единичный вектор от петли вдоль закрытой створки. */
@@ -131,6 +132,7 @@ export class DoorSystem {
       for (const c of cols) {
         c.off = true;
         c.door = true;
+        c.building = s.building;
         colliders.push(c);
       }
       const door: Door = { spec: s, pivot, thClosed, dTh, cur: 1, target: 1, cols, wob: 0, wobV: 0 };
@@ -175,6 +177,7 @@ export class DoorSystem {
     let best: Pair | null = null;
     let bestD = REACH;
     for (const p of this.pairs.values()) {
+      if (!p.doors[0].pivot.visible) continue;
       if (Math.abs(pos.y - p.center.y) > 1.6) continue;
       const d = Math.hypot(pos.x - p.center.x, pos.z - p.center.z);
       if (d < bestD) {
@@ -200,7 +203,14 @@ export class DoorSystem {
 
   sync(key: string, open: boolean): void {
     const pair = this.pairs.get(key);
-    if (pair) this.set(pair, open);
+    if (pair?.doors[0].pivot.visible) this.set(pair, open);
+  }
+
+  removeBuilding(id: number) {
+    for (const p of this.pairs.values()) if (p.doors[0].spec.building === id) {
+      this.set(p, true);
+      for (const d of p.doors) d.pivot.visible = false;
+    }
   }
 
   private set(pair: Pair, open: boolean): void {
@@ -272,6 +282,7 @@ export class DoorSystem {
   reset(): void {
     for (const p of this.pairs.values()) this.set(p, true);
     for (const d of this.all) {
+      d.pivot.visible = true;
       d.cur = 1;
       d.wob = d.wobV = 0;
       this.apply(d);

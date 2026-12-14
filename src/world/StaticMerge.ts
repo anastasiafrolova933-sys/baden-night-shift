@@ -29,6 +29,7 @@ const TEX_SLOTS = [
 export interface MergeOptions {
   /** Поддеревья, которые не трогаем (двери). */
   skip: THREE.Object3D[];
+  onMerge?: (mesh: THREE.Mesh, position: THREE.BufferAttribute, start: number, length: number) => void;
   /** Материал получит карту окружения позже (Surfaces.isShiny): не перекрашивать в общий. */
   isShiny: (m: THREE.Material) => boolean;
 }
@@ -101,7 +102,7 @@ export function mergeStatic(root: THREE.Object3D, opts: MergeOptions): MergeStat
   let hidden = 0;
   for (const g of groups.values()) {
     // одиночке склеиваться не с кем — остаётся как была
-    if (g.items.length < 2 && !g.material.userData.staticPainted) continue;
+    if (g.items.length < 2 && !g.material.userData.staticPainted && ![2, 3].includes(g.items[0].mesh.userData.fall)) continue;
     const merged = mergeGeometries(g.items.map((i) => i.geo), false);
     if (!merged) {
       console.warn(`[static] не склеилось: ${g.items.length} шт. (${g.material.type})`);
@@ -114,7 +115,11 @@ export function mergeStatic(root: THREE.Object3D, opts: MergeOptions): MergeStat
     m.receiveShadow = g.receive;
     m.matrixAutoUpdate = false; // геометрия уже в мировых координатах
     out.add(m);
+    let offset = 0;
     for (const i of g.items) {
+      const length = i.geo.attributes.position.count * 3;
+      opts.onMerge?.(i.mesh, merged.attributes.position as THREE.BufferAttribute, offset, length);
+      offset += length;
       i.mesh.visible = false; // остаётся целью лучей (пули, камера, шаги)
       hidden++;
     }

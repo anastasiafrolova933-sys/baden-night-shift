@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { Buildings } from './Buildings';
+import { firstBarn, lodge, firstContainer, buildings } from './BuildingList';
 import { Kit, type P2 } from './Kit';
 import type { AABB } from './Level';
 import type { Halo } from './SceneLight';
@@ -34,7 +36,9 @@ export function resortSign(title: string) {
   g.fillText(title, 256, 56, 475);
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
-  return new THREE.MeshBasicMaterial({ map, toneMapped: false });
+  const sign = new THREE.MeshBasicMaterial({ map, toneMapped: false });
+  sign.userData.fall = 2;
+  return sign;
 }
 
 // Все настилы и ступени имеют физическую опору. Геометрия объединяется по материалу.
@@ -45,6 +49,7 @@ export class Resort {
   private paint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.73 });
   private k = new Kit(this.paint);
   private steel = new THREE.MeshStandardMaterial({ color: dark, metalness: 0.37, roughness: 0.54 });
+  private recess = new THREE.MeshStandardMaterial({ color: 0x171b23, roughness: 0.98 });
   private warm = new THREE.MeshBasicMaterial({ color: 0xffcf88 });
   private window = new THREE.MeshStandardMaterial({
     color: 0x426073,
@@ -59,6 +64,8 @@ export class Resort {
     roughness: 0.23,
   });
   private timber = this.s.material('cladding', 0xb28b6e);
+  private roof = this.timber.clone();
+  private post = this.timber.clone();
   private wood = this.s.material('planks', 0xb39784);
   private frosty = this.s.material('planks', 0xc2cbce).clone();
   private snow = this.s.material('snow');
@@ -67,8 +74,12 @@ export class Resort {
   private fall = { value: 0 };
   constructor(
     private s: Surfaces,
-    private halos: Halo[]
+    private halos: Halo[],
+    private buildings: Buildings
   ) {
+    this.post.userData.fall = 2;
+    this.steel.userData.fall = 2;
+    this.roof.userData.fall = 3;
     // Иней скрывает цвет доски, оставляя фактуру на поверхности.
     this.frosty.map = null;
     const c = document.createElement('canvas');
@@ -91,6 +102,16 @@ export class Resort {
     this.pane.emissiveMap = tex;
     this.pane.emissiveIntensity = 0.9;
   }
+  private homes: { id: number; kit: Kit; start: number; end: number; base: number }[] = [];
+
+  private unit(id: number, build: () => void, base = 0) {
+    const start = this.halos.length, prev = this.k;
+    this.k = new Kit(this.paint);
+    build();
+    this.homes.push({ id, kit: this.k, start, end: this.halos.length, base });
+    this.k = prev;
+  }
+
   build(group: THREE.Group, ray: THREE.Object3D[], colliders: AABB[]) {
     // Геометрия, опоры и огни одной зоны смещаются вместе. Местные координаты
     // пляжа и горок отсчитываются от площади возле дверей, как и у домов.
@@ -121,6 +142,24 @@ export class Resort {
     this.beach();
     this.park();
     flush(COURT_Y);
+    // Ореолы уже подняты общим flush соответствующей зоны.
+    for (const { id, kit, start, end, base } of this.homes) {
+      const area = new THREE.Group();
+      area.position.y = base;
+      kit.flush(area, area, ray);
+      area.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return;
+        const m = o.material;
+        if (m === this.warm || m === this.pane || m === this.window) o.userData.fall = 1;
+        if (m === this.steel || m === this.post) o.userData.fall = 2;
+        if (m === this.snow || m === this.roof) o.userData.fall = 3;
+      });
+      group.add(area);
+      for (const c of kit.colliders) { c.minY += base; c.maxY += base; }
+      colliders.push(...kit.colliders);
+      this.buildings.register(id, [area], kit.colliders, start, end);
+    }
+    this.homes.length = 0;
   }
   update(time: number) {
     this.fall.value = time;
@@ -320,10 +359,13 @@ export class Resort {
       this.deck(25, z, 83.5, 2.5, y);
       if (!j) this.rail([-15.85, z + 1.16], [40.6, z + 1.16], y);
       for (let i = 0; i < 6; i++) {
-        const x = 58 - 14 * i;
-        this.house(x, z - 7.9, y, 0, 1 + i + j * 6);
-        this.deck(x, z - 1.82, 2.2, 1.16, y);
-        this.steps(x, z - 2.4, 0, -1.5, 2.17, y, y + 0.63, 3);
+        const id = firstBarn + i + j * 6;
+        const { x, z: center } = buildings[id];
+        this.unit(id, () => {
+          this.house(x, center, y, 0, 1 + i + j * 6);
+          this.deck(x, z - 1.82, 2.2, 1.16, y);
+          this.steps(x, z - 2.4, 0, -1.5, 2.17, y, y + 0.63, 3);
+        });
         if (i !== 3) this.trees.push([x - 5.22, z - 6.1]);
         this.trees.push([x + 4.8, z - 10.65]);
         this.birch(x + 4.24, z - 3.1, y - 0.2, i + j);
@@ -342,19 +384,21 @@ export class Resort {
       if (i < 7) this.trees.push([69.22 + Math.sin(i) * 0.45, -83 + i * 3.98]);
       this.trees.push([-15 + i * 6.28, -86 + Math.sin(i)]);
     }
-    for (const x of [5, 10, 15, 20]) {
-      this.box(this.steel, x, 1.5, -41.99, 2.3, 0.89, 0.24);
-      this.box(this.window, x, 1.57, -42.14, 2.16, 0.75, 0.05);
-      this.box(this.steel, x, 1.56, -42.18, 0.06, 0.78, 0.06);
-      this.box(this.snow, x + 1.45, 2.95, -42.18, 0.92, 0.6, 0.54);
-      this.color(
-        new THREE.CylinderGeometry(0.235, 0.235, 0.05, 12)
-          .rotateX(Math.PI / 2)
-          .translate(x + 1.32, 3.25, -42.47),
-        0x6e737a
-      );
-      for (let i = -2; i < 3; i++) this.box(this.steel, x + 1.32, 3.25 + i * 0.075, -42.5, 0.4, 0.018, 0.02);
-    }
+    this.unit(1, () => {
+      for (const x of [5, 10, 15, 20]) {
+        this.box(this.steel, x, 1.5, -41.99, 2.3, 0.89, 0.24);
+        this.box(this.window, x, 1.57, -42.14, 2.16, 0.75, 0.05);
+        this.box(this.steel, x, 1.56, -42.18, 0.06, 0.78, 0.06);
+        this.box(this.snow, x + 1.45, 2.95, -42.18, 0.92, 0.6, 0.54);
+        this.color(
+          new THREE.CylinderGeometry(0.235, 0.235, 0.05, 12)
+            .rotateX(Math.PI / 2)
+            .translate(x + 1.32, 3.25, -42.47),
+          0x6e737a
+        );
+        for (let i = -2; i < 3; i++) this.box(this.steel, x + 1.32, 3.25 + i * 0.075, -42.5, 0.4, 0.018, 0.02);
+      }
+    });
   }
   private birch(x: number, z: number, y: number, seed: number) {
     const h = 7.6 + Math.sin(seed) * 1.3;
@@ -422,7 +466,7 @@ export class Resort {
       for (const v of [-3.55, 1.97, 3.83]) box(this.steel, u, -0.25, v, 0.115, 0.65, 0.115);
       k.beam(k.S, this.steel, p(u, 0.39, 1.95), p(u, -0.19, 3.83), 0.06, 0.06);
       k.beam(k.S, this.steel, p(u, -0.19, 1.95), p(u, 0.39, 3.83), 0.06, 0.06);
-      box(this.timber, u, floor, 3.85, 0.18, roof - floor, 0.18);
+      box(this.post, u, floor, 3.85, 0.18, roof - floor, 0.18);
       this.rail(at(u, 2.2), at(u, 3.86), y + floor);
       this.rail(at(u, 3.87), at(1.13 * i, 3.87), y + floor);
       const bulb = p(1.62 * i, roof - 0.33, 3.14);
@@ -432,11 +476,12 @@ export class Resort {
       box(this.steel, u + i * 0.17, 1.29, -1.35, 0.035, 1.31, 0.07);
     }
     if (log) for (let i = 0; i < 19; i++) box(this.wood, 0, 0.65 + i * 0.24, -0.85, 2 * w + 0.18, 0.17, 6.18);
+    box(this.recess, 0, 0.65, 2.21, 2 * w - 0.53, 2.52, 0.035);
     box(this.steel, 0, 0.65, 2.25, 2 * w - 0.53, 2.52, 0.1);
     const panel = (2 * w - 0.72) / 5;
     for (let i = -2; i <= 2; i++) {
       box((i + id) % 3 === 0 ? this.window : this.pane, i * panel, 0.75, 2.32, panel - 0.09, 2.29, 0.047);
-      box(this.timber, i * panel, 2.63, 2.36, panel, 0.057, 0.075);
+      box(this.post, i * panel, 2.63, 2.36, panel, 0.057, 0.075);
     }
     box(this.steel, 0.35, 1.47, 2.39, 0.05, 0.57, 0.07);
     for (const i of [-1, 1]) {
@@ -458,13 +503,13 @@ export class Resort {
           .translate((i * lng) / 2, roof + rise * 0.5 + layer, 0)
           .rotateY(ang)
           .translate(x, y, z);
-        k.S.add(layer ? this.snow : this.timber, geom, true, true);
+        k.S.add(layer ? this.snow : this.roof, geom, true, true);
       }
       k.beam(k.S, this.steel, p(0, roof + rise, 4.49), p(i * lng, roof, 4.49), 0.145, 0.17);
     }
-    box(this.timber, 0, roof - 0.18, 3.9, w * 2, 0.24, 0.21);
+    box(this.roof, 0, roof - 0.18, 3.9, w * 2, 0.24, 0.21);
     box(this.steel, -w * 0.58, roof + 0.25, -1.4, 0.34, 1.32, 0.34);
-    box(this.snow, -w * 0.58, roof + 1.57, -1.4, 0.46, 0.085, 0.46);
+    box(this.post, -w * 0.58, roof + 1.57, -1.4, 0.46, 0.085, 0.46);
     if (id) {
       this.sign(x, y + 3.26, z + 4.035, 'БАРНХАУС    ' + String(id).padStart(2, '0'), 's', 2.08);
     } else {
@@ -489,10 +534,12 @@ export class Resort {
     this.rail([61.14, -1.69], [75.55, -1.69], COURT_Y);
     // Вровень с площадью, без спуска перед входами в РЗ.
     this.box(this.s.material('tiles', 0xe8ecf1), 81.2, 2.765, -9.05, 4.42, 0.054, 14.99);
-    this.sign(61.11, 5.54, -3.5, 'БАННЫЙ КОМПЛЕКС', 'e', 2.81);
+    this.unit(2, () => {
+      this.sign(61.11, 5.54, -3.5, 'БАННЫЙ КОМПЛЕКС', 'e', 2.81);
+      this.sign(62.65, 5.56, -13.35, 'АЭРО • ГИДРО', 'e', 2.2);
+    });
     // Невысокое крыльцо вдоль стекла, скамья и урна у двери.
     k.seg(k.S, this.frosty, [63.6, -16.46], [61.82, -5.8], 2.806, 2.936, 1.66, { collide: true, uv: 1.9 });
-    this.sign(62.65, 5.56, -13.35, 'АЭРО • ГИДРО', 'e', 2.2);
     for (const z of [-14.95, -15.99]) {
       this.box(this.steel, 64.16, 2.8, z, 0.41, 0.42, 0.07);
       this.box(this.steel, 63.95, 2.8, z, 0.063, 0.87, 0.073);
@@ -554,14 +601,16 @@ export class Resort {
       b(rib, u, 0.55, -1.773, 0.055, 2.65, 0.042);
     }
     for (const u of [-4.84, 4.84]) {
+      b(this.recess, u, 1.25, 0, 0.044, 1.5, 1.87);
       b(this.steel, u, 1.25, 0, 0.075, 1.5, 1.87);
       b(this.window, u + Math.sign(u) * 0.046, 1.32, 0, 0.03, 1.36, 1.72);
       b(this.steel, u + Math.sign(u) * 0.068, 1.32, 0, 0.04, 1.36, 0.055);
     }
-    b(this.timber, 0, 3.18, 0.99, 10.04, 0.12, 5.91);
+    b(this.roof, 0, 3.18, 0.99, 10.04, 0.12, 5.91);
     b(this.snow, 0, 3.3, 0.99, 10.12, 0.148, 6.01);
     for (const u of [-4.75, -1.7, 0.98, 3.1, 4.76]) b(this.steel, u, 0.58, 3.61, 0.066, 2.61, 0.081);
     for (const u of [-1.22, 0.19, 1.22, 2.25, 3.28]) {
+      b(this.recess, u, 0.6, 1.808, 0.98, 2.2, 0.023);
       b(this.steel, u, 0.6, 1.823, 1, 2.23, 0.085);
       b((id + Math.round(u)) % 4 === 0 ? this.pane : this.window, u, 0.68, 1.88, 0.9, 2.074, 0.042);
       b(this.steel, u, 1.65, 1.916, 0.94, 0.045, 0.045);
@@ -569,7 +618,7 @@ export class Resort {
     b(this.steel, -0.88, 1.44, 1.96, 0.044, 0.4, 0.074);
     b(this.steel, -1.22, 0.61, 2.21, 1.06, 0.023, 0.55);
     this.rail(at(1, 3.6), at(4.76, 3.6), 0.61);
-    for (let i = 0; i < 8; i++) b(this.timber, 3.33 + i * 0.19, 0.61, 3.64, 0.138, 2.6, 0.068);
+    for (let i = 0; i < 8; i++) b(this.post, 3.33 + i * 0.19, 0.61, 3.64, 0.138, 2.6, 0.068);
     for (let i = 0; i < 3; i++) {
       const height = (i + 1) * 0.2;
       b(this.wood, 0, 0, 5.02 - i * 0.5, 1.52, height, 0.5, true);
@@ -593,8 +642,8 @@ export class Resort {
   }
 
   private residences() {
-    this.house(85.15, -29.78, 0, 0, 0, true);
-    for (const cabin of cabins) this.container(cabin);
+    this.unit(lodge, () => this.house(buildings[lodge].x, buildings[lodge].z, 0, 0, 0, true), COURT_Y);
+    cabins.forEach((c, i) => this.unit(firstContainer + i, () => this.container(c), COURT_Y));
     const path = this.s.material('tiles', 0xd3dce3);
     // Плитка без порогов от обеих дверей, затем одна дорожка вдоль веранд.
     // Одна полоса на каждый путь, чтобы на поворотах не мерцали наложенные плитки.

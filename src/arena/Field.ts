@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { Game } from '../core/Game';
 import map from './map.json';
 import { terrainHeight } from '../world/Terrain';
+import { WIND, WIND_GLSL } from '../world/Wind';
+import { SKY_LIGHT } from '../world/SkyLight';
 import { cabins, promenade } from '../world/ResidenceLayout';
 
 function locationName(x: number, z: number, y: number) {
@@ -95,6 +97,60 @@ export class Field {
     this.ring.add(rim, aura, this.beacon);
     this.ring.visible = false;
     g.scene.add(this.ring);
+    this.refreshMap();
+    const geo = new THREE.BufferGeometry();
+    const xyz = new Float32Array((g.touchMode ? 560 : 1600) * 3);
+    for (let i = 0; i < xyz.length; i++) xyz[i] = Math.random();
+    geo.setAttribute('position', new THREE.BufferAttribute(xyz, 3));
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { ...WIND.uniforms, ...SKY_LIGHT.uniforms, drift: { value: 0 }, opacity: { value: 0 } },
+      vertexShader: WIND_GLSL + /* glsl */ `
+        uniform float drift;
+        varying float alpha;
+        void main() {
+          float t = uWindTime;
+          float phase = position.y * 37. + position.z * 16.;
+          float size = .55 + .85 * position.x;
+          vec3 tile = vec3(30., 16., 30.);
+          vec3 p = position * tile;
+          p.y -= t * (.66 + size * .72);
+          p.xz += uWindDir * (windTravel(t) * uWindSpeed + drift) * (.8 + .4 * position.z);
+          p.xz += vec2(sin(phase + t * 1.53), cos(phase + t * 1.12)) * .39;
+          p = mod(p - cameraPosition + tile * .5, tile) - tile * .5;
+          vec4 v = viewMatrix * vec4(p + cameraPosition, 1.);
+          float glint = .77 + .23 * cos(phase + t * (2. + position.x * 2.));
+          float edge = (1. - smoothstep(9., 15., length(p))) * (1. - smoothstep(6., 8., abs(p.y)));
+          alpha = edge * smoothstep(.7, 2.6, -v.z) * (.37 + .6 * position.z) * glint;
+          gl_Position = projectionMatrix * v;
+          gl_PointSize = clamp(19. * size / max(1., -v.z), 1.15, 6.);
+        }`,
+      fragmentShader: /* glsl */ `
+        varying float alpha;
+        uniform float opacity, uSkyLight;
+        void main() {
+          float r = length(gl_PointCoord - .5);
+          float soft = 1. - smoothstep(.06, .5, r);
+          vec3 sky = mix(vec3(.48,.62,.85), vec3(.96,.98,1.), clamp(uSkyLight, 0., 1.));
+          gl_FragColor = vec4(sky, soft * opacity * alpha);
+        }`,
+      transparent: true,
+      depthWrite: false,
+    });
+    this.flakes = new THREE.Points(geo, mat);
+    this.flakes.layers.set(MAIN_ONLY_LAYER);
+    this.flakes.frustumCulled = false;
+    g.scene.add(this.flakes);
+  }
+
+  reset() {
+    this.stage = this.hold = this.next = 0;
+    this.lastZone = -1;
+  }
+
+  private mapVersion = -1;
+  private refreshMap() {
+    const g = this.g;
+    this.mapVersion = g.level.buildings.revision;
     this.floor.width = (map.bounds.west + map.bounds.east) * 5 + 256;
     this.floor.height = (map.bounds.north + map.bounds.south) * 5 + 256;
     const c = this.floor.getContext('2d')!;
@@ -143,32 +199,6 @@ export class Field {
       if (a.off || a.maxY < base + 1.4 || a.minY > base + 1.8) continue;
       c.fillRect(a.minX, a.minZ, Math.max(0.32, a.maxX - a.minX), Math.max(0.32, a.maxZ - a.minZ));
     }
-    const geo = new THREE.BufferGeometry();
-    const xyz = new Float32Array((g.touchMode ? 560 : 1600) * 3);
-    for (let i = 0; i < xyz.length; i++) xyz[i] = Math.random();
-    geo.setAttribute('position', new THREE.BufferAttribute(xyz, 3));
-    const mat = new THREE.ShaderMaterial({
-      uniforms: { time: { value: 0 }, gust: { value: 0 }, opacity: { value: 0 } },
-      vertexShader:
-        'uniform float time, gust; varying float alpha; void main(){' +
-        'vec3 size=vec3(30.,14.,30.); vec3 vel=vec3(time*(.6+gust*1.65)+sin(3.*position.z+time*.9),-time*(1.+position.x*.8),time*.3);' +
-        'vec3 p=mod(position*size+vel-cameraPosition+size*.5,size)-size*.5; vec4 v=viewMatrix*vec4(p+cameraPosition,1.);' +
-        'alpha=(1.-smoothstep(8.,15.,length(p)))*smoothstep(1.,3.,-v.z)*(.25+.7*position.z);' +
-        'gl_Position=projectionMatrix*v; gl_PointSize=clamp(16./max(1.,-v.z),1.,4.5);}',
-      fragmentShader:
-        'varying float alpha; uniform float opacity; void main(){gl_FragColor=vec4(.9,.95,1.,alpha*opacity*(1.-smoothstep(.2,.5,length(gl_PointCoord-.5))));}',
-      transparent: true,
-      depthWrite: false,
-    });
-    this.flakes = new THREE.Points(geo, mat);
-    this.flakes.layers.set(MAIN_ONLY_LAYER);
-    this.flakes.frustumCulled = false;
-    g.scene.add(this.flakes);
-  }
-
-  reset() {
-    this.stage = this.hold = this.next = 0;
-    this.lastZone = -1;
   }
 
   update(dt: number, t: number, live: boolean, frame: Frame | null, id: number, code: string) {
@@ -176,17 +206,18 @@ export class Field {
       p = g.player.position,
       u = this.flakes.material.uniforms;
     const storm = 0.5 - 0.5 * Math.cos(g.shift.hours * 2.7);
-    u.time.value = t;
-    u.gust.value = storm;
+    // Интегрируем скорость, чтобы при смене погоды снег не прыгал назад.
+    u.drift.value += dt * (0.11 + 1.3 * storm) * WIND.gust;
     u.opacity.value = THREE.MathUtils.lerp(
       u.opacity.value,
-      g.surface.roofed(p.x, p.z, p.y) ? 0 : 0.58 + 0.42 * storm,
-      0.08
+      g.surface.roofed(p.x, p.z, p.y) ? 0 : 0.68 + 0.32 * storm,
+      1 - Math.exp(-5 * dt)
     );
     this.flakes.visible = u.opacity.value > 0.015;
     this.hud.hidden = !live;
     this.ring.visible = false;
     if (!live) return;
+    if (this.mapVersion !== g.level.buildings.revision) this.refreshMap();
     if (g.exploring) {
       write(this.message, locationName(p.x, p.z, p.y));
       write(this.detail, g.touchMode ? 'Ⅱ  ·  Сменить место' : 'Esc  ·  Сменить место');

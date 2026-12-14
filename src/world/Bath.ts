@@ -154,6 +154,8 @@ function ceilAt(x: number, z: number): number {
 }
 
 export interface BathResult {
+  foundation: THREE.Group;
+  supports: AABB[];
   shell: THREE.Group;
   inside: THREE.Group;
   colliders: AABB[];
@@ -180,10 +182,14 @@ export function buildBath(surf: Surfaces): BathResult {
   const inside = new THREE.Group();
   const raycast: THREE.Object3D[] = [];
   const Mt = makeMaterials(surf);
+  for (const m of [Mt.truss, Mt.duct, Mt.frameBlack]) m.userData.fall = 2;
+  for (const m of [Mt.roof, Mt.roofIn, Mt.snowRoof, Mt.deck, Mt.cladDouble, Mt.led, Mt.glowWarm]) m.userData.fall = 3;
   // две половины со своими склеенными мешами: БК длиной ~80 м одним мешем на материал
   // не отсекается по видимости (сфера охвата больше всей арены) — рисовался бы целиком
   const kW = new Kit(Mt.painted);
   const kE = new Kit(Mt.painted);
+  // Основание чаш и нижний марш остаются проходимыми при обрушении корпуса.
+  const fixed = new Kit(Mt.painted);
   let k = kW;
   let S = k.S;
   let IN = k.IN;
@@ -242,8 +248,10 @@ export function buildBath(surf: Surfaces): BathResult {
   glazing(P4, Q2, 5.4); // второй коридор: витраж во всю высоту (фото с северной стороны)
   cladWall(Q2, A, []);
   // Со стороны открытого бассейна сплошной цоколь и витраж без двери.
+  use(fixed);
   k.prism(IN, Mt.floor, [A, B, C, D], 0, AERO, { solid: true, uv: 1.2, shadow: false });
   k.polyCollide([A, B, C, D], 0, AERO);
+  use(kE);
   glazing(A, B, HALL_TOP, [], AERO);
   glazing(B, C, HALL_TOP, [], AERO);
   // Площадь РЗ лежит на отметке второго этажа. Дверь на длинной стороне витража
@@ -269,7 +277,7 @@ export function buildBath(surf: Surfaces): BathResult {
   k.seg(S, Mt.clad, end, back, 5.98, 8.61, .19);
   k.seg(S, Mt.clad, back, corner, 5.98, 8.61, .19);
   k.prism(S, Mt.snowRoof, [D, end, back, corner], 8.55, 8.69, {uv: 2});
-  k.box(IN, Mt.granite, 59.65, 61.2, FLOOR, AERO, -5.35, -1.6, { collide: true });
+  fixed.box(fixed.IN, Mt.granite, 59.65, 61.2, FLOOR, AERO, -5.35, -1.6, { collide: true });
   k.plane(IN, resortSign('ВЫХОД  •  РЕЗИДЕНЦИЯ'), 2.9, 0.43, 60.58, 5.55, -3.48, 'w');
   cladWall(E, F, [[1.5, 3.5], [4.2, 6.2]]);
   cladWall(F, G, []);
@@ -466,6 +474,7 @@ export function buildBath(surf: Surfaces): BathResult {
     // лестница: 10 ступеней по 0,28 вдоль стены, площадка-антресоль с перилами.
     // Проступь 0,5 м = клетка поиска пути: соседние клетки — соседние ступени (перепад
     // 0,28 < 0,31), поэтому зомби поднимаются следом за игроком
+    use(fixed);
     const steps = 10;
     const run = 0.5;
     const rise = 0.28;
@@ -484,6 +493,7 @@ export function buildBath(surf: Surfaces): BathResult {
     const [lx, lz] = at((sTop + landEnd) / 2, 2.65);
     k.obox(IN, Mt.granite, lx, lz, landEnd - sTop, 4.8, FLOOR, landTop, angAD, { collide: true, shadow: false });
     k.beam(IN, Mt.steel, v3(...xz3(at(2.4, 2.6), FLOOR + 0.95)), v3(...xz3(at(sTop, 2.6), landTop + 0.95)), 0.05, 0.05);
+    use(kE);
     // второй марш — обратно вдоль первого: четыре ступени-плиты до антресоли (3,92)
     for (let i = 0; i < 4; i++) {
       const top = landTop + rise * (i + 1);
@@ -496,7 +506,7 @@ export function buildBath(surf: Surfaces): BathResult {
       for (const off of [2.69, 5.0]) railSeg(at(sTop - (i + 1) * run, off), at(sTop - i * run, off), top);
     }
     railSeg(at(sTop, 5.0), at(landEnd, 5.0), landTop);
-    k.obox(IN, Mt.granite, 60, -5.5, 1.85, 0.65, FLOOR, AERO, angAD, { collide: true, shadow: false });
+    fixed.obox(fixed.IN, Mt.granite, 60, -5.5, 1.85, 0.65, FLOOR, AERO, angAD, { collide: true, shadow: false });
   }
   // антресоль: плита двумя частями (по половинам БК — для отсечения по видимости), пол плиткой,
   // стеклянные ограждения по краям над пустотой, свет под галереей
@@ -604,14 +614,6 @@ export function buildBath(surf: Surfaces): BathResult {
       g.translate((p0[0] + p1[0]) / 2, HALL_TOP + 0.6, (p0[1] + p1[1]) / 2);
       IN.add(Mt.duct, g, false, false);
     }
-    // деревянный портал двери наружу в торце (к основному бассейну)
-    const [dx0, dz0] = lerp(B, C, 3.8 / Math.hypot(C[0] - B[0], C[1] - B[1]));
-    const [dx1, dz1] = lerp(B, C, 6.4 / Math.hypot(C[0] - B[0], C[1] - B[1]));
-    const no = inwardNormal(B, C, BATH_OUTLINE);
-    for (const [px, pz] of [[dx0, dz0], [dx1, dz1]] as P2[]) {
-      k.box(IN, Mt.wood, px + no[0] * 0.3 - 0.12, px + no[0] * 0.3 + 0.12, AERO, AERO + 2.6, pz + no[1] * 0.3 - 0.12, pz + no[1] * 0.3 + 0.12, { shadow: false });
-    }
-    k.seg(IN, Mt.wood, [dx0 + no[0] * 0.3, dz0 + no[1] * 0.3], [dx1 + no[0] * 0.3, dz1 + no[1] * 0.3], AERO + 2.6, AERO + 3.0, 0.3, { shadow: false });
   }
 
   // =====================================================================
@@ -648,7 +650,10 @@ export function buildBath(surf: Surfaces): BathResult {
     shell.add(sh);
     inside.add(ins);
   }
+  const foundation = new THREE.Group();
+  fixed.flush(foundation, foundation, raycast);
   return {
+    foundation, supports: fixed.colliders,
     shell, inside, colliders: [...kW.colliders, ...kE.colliders], raycastTargets: raycast,
     pools, foam, glows, doors: doorSpecs, passages, rooms,
   };
@@ -678,14 +683,14 @@ export function buildBath(surf: Surfaces): BathResult {
       if (o0 > s + 0.02) {
         k.seg(S, glass, at(s), at(o0), base + FLOOR, top, 0.04, { solid: true, shadow: false });
         k.seg(S, Mt.frameBlack, at(s), at(o0), base + FLOOR, base + FLOOR + 0.08, 0.12, { shadow: false });
-        k.segCollide(at(s), at(o0), base, Math.max(top, ROOF), 0.4);
+        k.segCollide(at(s), at(o0), base, Math.max(top, ROOF), 0.4, 1);
       }
       s = o1;
     }
     for (const [o0, o1] of openings) {
       k.seg(S, glass, at(o0), at(o1), base + 2.6, top, 0.04, { solid: true, shadow: false });
       k.seg(S, Mt.frameBlack, at(o0), at(o1), base + 2.5, base + 2.6, 0.16, { shadow: false });
-      k.segCollide(at(o0), at(o1), base + 2.5, Math.max(top, ROOF), 0.4);
+      k.segCollide(at(o0), at(o1), base + 2.5, Math.max(top, ROOF), 0.4, 1);
       // Две створки с общей ручкой управления.
       const ni = inwardNormal(a, c, BATH_OUTLINE);
       if (outside) { ni[0] *= -1; ni[1] *= -1; }
@@ -883,7 +888,7 @@ export function buildBath(surf: Surfaces): BathResult {
     bar(g1 - 0.03, g1, FLOOR, SAUNA_FRONT_TOP);
     bar(g0, g1, SAUNA_FRONT_TOP - 0.04, SAUNA_FRONT_TOP);
     sbox(Mt.glassBronze, gm + 0.05, g1 - 0.03, dG - 0.01, dG + 0.01, FLOOR + 0.02, SAUNA_FRONT_TOP - 0.04, 0, true);
-    k.segCollide(P(gm + trim(0.1), dG), P(g1, dG), FLOOR, SAUNA_FRONT_TOP, 0.1);
+    k.segCollide(P(gm + trim(0.1), dG), P(g1, dG), FLOOR, SAUNA_FRONT_TOP, 0.1, 1);
     doorSpecs.push({
       hinge: P(g0 + 0.02, dG), dir: [ux, uz], openTo: [uz, -ux],
       w: SAUNA_DOOR_W - 0.04, y0: FLOOR + 0.01, h: SAUNA_FRONT_TOP - 0.06 - FLOOR,

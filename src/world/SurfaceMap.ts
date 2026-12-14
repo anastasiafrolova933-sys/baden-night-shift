@@ -45,6 +45,14 @@ export class SurfaceMap {
   private readonly roofs = new Map<number, boolean>();
   private readonly rc = new THREE.Raycaster();
   private built = false;
+  private version = -1;
+
+  private checkWalls() {
+    if (this.version === this.level.wallsVersion) return;
+    this.version = this.level.wallsVersion;
+    this.cache.clear();
+    this.roofs.clear();
+  }
 
   constructor(private level: Level) {
     this.rc.layers.enableAll(); // полы интерьера — на слое «только основная камера»
@@ -66,6 +74,7 @@ export class SurfaceMap {
 
   private cell(x: number, z: number, y: number): Probe {
     if (!this.built) this.build();
+    this.checkWalls();
     const ix = Math.floor(x / CELL);
     const iz = Math.floor(z / CELL);
     const iy = Math.floor((y + 8) / BAND);
@@ -98,6 +107,7 @@ export class SurfaceMap {
    */
   roofed(x: number, z: number, y: number): boolean {
     if (!this.built) this.build();
+    this.checkWalls();
     const key = ((Math.floor(x) + 2048) * 4096 + (Math.floor(z) + 2048)) * 64 + Math.floor(y + 8);
     let r = this.roofs.get(key);
     if (r === undefined) {
@@ -168,6 +178,7 @@ export class SurfaceMap {
    */
   sample(x: number, z: number, top: number, bottom: number): Probe {
     if (!this.built) this.build();
+    this.checkWalls();
     const list = this.bins.get(binKey(Math.floor(x / BIN), Math.floor(z / BIN)));
     if (!list) return { g: 'snow', y: NaN };
     this.rc.set(_o.set(x, top, z), _down);

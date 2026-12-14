@@ -94,6 +94,8 @@ export function buildWing(surf: Surfaces): WingResult {
   const S = new Batch();
   const IN = new Batch();
   const M = makeMaterials(surf);
+  for (const m of [M.frameBlack, M.duct]) m.userData.fall = 2;
+  for (const m of [M.roof, M.ceilDark, M.ceilWhite, M.led]) m.userData.fall = 3;
   const r = rng(505);
 
   const addCol = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => {
@@ -108,7 +110,10 @@ export function buildWing(surf: Surfaces): WingResult {
     g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
     if (o.uv) applyWorldUV(g, new THREE.Vector3(), o.uv, o.rotateUV);
     b.add(mat, g, o.solid ?? !!o.collide, o.shadow ?? true);
-    if (o.collide) addCol(x0, x1, y0, y1, z0, z1);
+    if (o.collide) {
+      addCol(x0, x1, y0, y1, z0, z1);
+      if (mat.userData.hit === 'glass') colliders[colliders.length - 1].fall = 1;
+    }
   };
   /** Брус по отрезку a→b (стена, стекло, рама): толщина th поперёк, высоты y0..y1. */
   const seg = (b: Batch, mat: THREE.Material, a: P2, c: P2, y0: number, y1: number, th: number, o: Opts = {}) => {
@@ -121,10 +126,10 @@ export function buildWing(surf: Surfaces): WingResult {
     g.translate((a[0] + c[0]) / 2, (y0 + y1) / 2, (a[1] + c[1]) / 2);
     if (o.uv) applyWorldUV(g, new THREE.Vector3(), o.uv, o.rotateUV);
     b.add(mat, g, o.solid ?? !!o.collide, o.shadow ?? true);
-    if (o.collide) segCollide(a, c, y0, y1, th);
+    if (o.collide) segCollide(a, c, y0, y1, th, mat.userData.hit === 'glass' ? 1 : undefined);
   };
   /** Коллайдер косой стены — полосками по 0,5 м (боксы осевые). */
-  const segCollide = (a: P2, c: P2, y0: number, y1: number, th: number) => {
+  const segCollide = (a: P2, c: P2, y0: number, y1: number, th: number, fall?: number) => {
     const dx = c[0] - a[0];
     const dz = c[1] - a[1];
     const axis = Math.abs(dx) < 1e-3 || Math.abs(dz) < 1e-3;
@@ -133,6 +138,7 @@ export function buildWing(surf: Surfaces): WingResult {
       const p = [a[0] + (dx * i) / n, a[1] + (dz * i) / n];
       const q = [a[0] + (dx * (i + 1)) / n, a[1] + (dz * (i + 1)) / n];
       addCol(Math.min(p[0], q[0]) - th / 2, Math.max(p[0], q[0]) + th / 2, y0, y1, Math.min(p[1], q[1]) - th / 2, Math.max(p[1], q[1]) + th / 2);
+      if (fall) colliders[colliders.length - 1].fall = fall;
     }
   };
   /** Плита по многоугольнику (x, z), низ y0, верх y1. */
@@ -688,7 +694,7 @@ export function buildWing(surf: Surfaces): WingResult {
       segCollide(a, c, LINTEL, SHELL, 0.4);
     } else {
       seg(S, M.frameBlack, a, c, F, F + 0.08, 0.12);
-      segCollide(a, c, 0, SHELL, 0.4);
+      segCollide(a, c, 0, SHELL, 0.4, 1);
     }
     for (const [s0, s1] of doors) {
       for (const s of [s0, s1]) seg(S, M.frameBlack, at(s - 0.05), at(s + 0.05), F, F + 2.45, 0.16);

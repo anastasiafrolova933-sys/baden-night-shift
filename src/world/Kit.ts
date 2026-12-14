@@ -60,7 +60,7 @@ export class Kit {
   }
 
   /** Коллайдер косой стены — полосками по 0,5 м (боксы осевые). */
-  segCollide(a: P2, c: P2, y0: number, y1: number, th: number): void {
+  segCollide(a: P2, c: P2, y0: number, y1: number, th: number, fall?: number): void {
     const dx = c[0] - a[0];
     const dz = c[1] - a[1];
     const axis = Math.abs(dx) < 1e-3 || Math.abs(dz) < 1e-3;
@@ -71,6 +71,7 @@ export class Kit {
       const qx = a[0] + (dx * (i + 1)) / n;
       const qz = a[1] + (dz * (i + 1)) / n;
       this.addCol(Math.min(px, qx) - th / 2, Math.max(px, qx) + th / 2, y0, y1, Math.min(pz, qz) - th / 2, Math.max(pz, qz) + th / 2);
+      if (fall) this.colliders[this.colliders.length - 1].fall = fall;
     }
   }
 

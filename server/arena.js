@@ -1,3 +1,4 @@
+import { buildings, reach, recharge } from '../src/world/BuildingList.ts';
 import map from '../src/arena/map.json';
 
 const origins = new Set([
@@ -128,6 +129,7 @@ export class MatchRoom {
       this.elapsed = -5;
       this.panes = new Set();
       this.doors = new Map();
+      this.buildings = buildings.map(b => b.hp);
       this.crates = map.crates.map(() => map.durability);
       this.timer = setInterval(() => this.tick(), 100);
     }
@@ -186,6 +188,7 @@ export class MatchRoom {
         panes: [...this.panes],
         doors: [...this.doors],
         crates: this.crates,
+        buildings: this.buildings,
         life: p.life,
         position: [p.x, p.y, p.z],
       });
@@ -289,6 +292,14 @@ export class MatchRoom {
         p.score += 3;
       }
       this.broadcast({ hit: [p.id, t.id, t.hp] });
+    } else if (Array.isArray(m.pulse) && m.pulse.length === 4 && m.pulse.every(Number.isFinite)) {
+      const [id, x, y, z] = m.pulse;
+      if (!Number.isInteger(id) || !this.buildings[id] || now - (p.lastPulse ?? 0) < recharge * 1000 - 100) return;
+      const b = buildings[id];
+      if (Math.hypot(p.x - x, p.y - y, p.z - z) > reach + 6 ||
+          Math.hypot(x - b.x, z - b.z) > b.radius + 1 || y < -4 || y > 15) return;
+      p.lastPulse = now;
+      this.broadcast({ pulse: [id, --this.buildings[id], x, y, z] });
     } else if (Number.isInteger(m.crate) && this.crates[m.crate] > 0 && now - p.lastCrate >= 90) {
       p.lastCrate = now;
       this.broadcast({ crate: [m.crate, --this.crates[m.crate]] });
