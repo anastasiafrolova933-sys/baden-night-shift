@@ -2,15 +2,18 @@ import * as THREE from 'three';
 import type { Game } from '../core/Game';
 import map from './map.json';
 import { terrainHeight } from '../world/Terrain';
+import { cabins, promenade } from '../world/ResidenceLayout';
 
 function locationName(x: number, z: number, y: number) {
-  if (x >= 68 && x <= 80 && z < -17 && z > -53 && y > 2.5) return 'Лесная лестница';
+  if (x >= 68 && x <= 80 && z < -17 && z > -53 && y > 2.5) return 'К барнхаусам';
   if (x >= 62.6 && x < 79 && z < -5.8 && z > -17 && y > 2) return 'У входа в аэро-гидро';
-  if ((x >= 96 && z < -25) || (x > 140 && z < 40) || (x >= 90 && z > 39)) return 'Дома-контейнеры';
+  if (x > 86 && z >= -32 && z < 46) {
+    for (const c of cabins) if ((x - c.x) ** 2 + (z - c.z) ** 2 < 71) return 'ДК № ' + c.id;
+  }
   if (x > 42 && x < 62.3 && z < -45 && z >= -53 && y > 2.5) return 'Над водопадом';
-  if (x >= 62.3 && x < 69 && z < -43 && z >= -53) return 'К барнхаусам';
+  if (x >= 62.3 && x < 69 && z < -51 && z >= -53 && y > 2.5) return 'К барнхаусам';
   if (z < -53) return z < -68 ? 'Верхние барнхаусы' : 'Барнхаусы';
-  if (x >= 98 && x < 138 && z >= -23 && z <= 18) return 'Пляж';
+  if (x >= 95 && x < 137 && z >= -2 && z <= 26 && y > 3) return 'Пляж';
   if (x > 74 && x < 97 && z > 2.4 && z < 29) return 'Аквапарк';
   if (x > 69) return 'Резиденция';
   if (z < -21 && x > 42) return 'Основной бассейн';
@@ -105,17 +108,27 @@ export class Field {
     for (const [x, z, w, d] of [
       [-16, -57, 83, 2.4],
       [-16, -75, 83, 2.4],
-      [64, -75, 2.5, 28],
-      [61, -5.5, 72, 4],
+      [64, -75, 2.5, 20],
+      [61, -5.5, 31, 4],
       [63, -16.5, 16, 15],
       [74, -53, 3, 37],
       [65, -55, 12, 3],
-      [92, -25, 50, 2.4],
-      [140, -25, 2.5, 64],
-      [80, 27, 62, 6],
-      [103, -22, 30, 39],
+      [104, 0, 26, 22],
+      [95, 0, 9, 4.5],
+      [96, 45, 36, 5.6],
     ])
       c.fillRect(x, z, w, d);
+    c.strokeStyle = '#394754';
+    c.lineWidth = 2.38;
+    c.lineJoin = 'round';
+    c.beginPath();
+    for (const [x, z] of promenade) c.lineTo(x, z);
+    c.stroke();
+    c.beginPath();
+    c.moveTo(87.5, -4);
+    c.lineTo(91.55, 2.1);
+    c.lineTo(95, 2.1);
+    c.stroke();
     c.fillStyle = '#265773';
     for (const pool of g.level.pools) {
       c.save();

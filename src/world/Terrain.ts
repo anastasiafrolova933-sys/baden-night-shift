@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { P2 } from './Kit';
+import { BEACH_RISE, BEACH_TOP_X, COURT_Y } from './ResidenceLayout';
 
 // Рельеф (фото пользователя 04.12.2026): комплекс стоит на площадке (высота 0), а к дороге
 // и парковке на западе земля уходит вниз. Западный торец БК со стороны дороги — высокая
@@ -65,14 +66,28 @@ export function distSeg(x: number, z: number, a: P2, b: P2): number {
 
 /** Высота земли (без построек) — для игрока, зомби, поиска пути и расстановки. */
 export function terrainHeight(x: number, z: number): number {
-  // Два яруса над бассейном. Углу детского крыла оставляем ровный цоколь.
+  // Сосновый склон за шезлонгами, без строений и лестницы со стороны чаши.
+  // Между бассейном и цоколем остаётся проход на нулевой отметке.
+  let ridge = 0;
+  if (x > 68.5 && z < -16 && z > -55) {
+    const crest = 2.85 + .87 * Math.min(1, Math.max(0, (z + 51) / 29));
+    const rise = Math.min(1, (x - 68.5) / 5.25, (-16 - z) / 4.4);
+    ridge = crest * Math.max(0, Math.min(rise, (83 - x) / 5));
+  }
   if (z < -48) {
     const cut = Math.min(1, Math.max(0, (x - 20) / 6), Math.max(0, (44 - x) / 5));
     const rise = Math.min(1, Math.max(0, (-z - 48 - 4.5 * cut) / (7 - 4.5 * cut)));
-    return 2.85 * rise + 2.3 * Math.min(1, Math.max(0, (-z - 67) / 6));
+    return Math.max(ridge, 2.85 * rise) + 2.3 * Math.min(1, Math.max(0, (-z - 67) / 6));
   }
-  // Пляж поднимается над площадью РЗ и плавно спускается к дороге.
-  if (x > 95) return 3.45 * Math.max(0, Math.min(1, (x - 95) / 9, (26 - z) / 9, (z + 27) / 8, (140 - x) / 8));
+  // Выход из БК, площадь и вся дорожка вдоль ДК находятся на одной отметке.
+  // Высота меняется только на лесном склоне и при подъёме вправо на пляж.
+  if (x > 59 && x < 175) {
+    const foot = 68.5 - 9.5 * Math.min(1, Math.max(0, (z - 7) / 17));
+    const court = COURT_Y * Math.max(0, Math.min(1, (x - foot) / 7, (z + 48) / 9, (175 - x) / 10));
+    const dx = Math.max(0, (BEACH_TOP_X - x) / 9, (x - 130) / 7);
+    const dz = Math.max(0, (-0.3 - z) / 4.5, (z - 22) / 6);
+    return Math.max(ridge, court) + BEACH_RISE * Math.max(0, 1 - Math.hypot(dx, dz));
+  }
   if (z <= TERRACE_Z || !pointIn(x, z, LOW_ZONE)) return 0;
   let t = 1;
   for (const s of SLOPES) t = Math.min(t, distSeg(x, z, s.a, s.b) / s.w);
@@ -133,11 +148,11 @@ function axis(ranges: Array<[number, number, number]>, extra: number[] = []): nu
  */
 export function buildTerrainGeometry(road: (x: number, z: number) => number, uvScale: number): THREE.BufferGeometry {
   const xs = axis([
-    [-160, -44, 8], [-44, -30, 2], [-30, -17.5, 0.5], [-17.5, -8.5, 0.25], [-8.5, -6, 0.5], [-6, 20, 4], [20, 45, 1], [45, 95, 4], [95, 140, 1], [140, 260, 6],
+    [-160, -44, 8], [-44, -30, 2], [-30, -17.5, 0.5], [-17.5, -8.5, 0.25], [-8.5, -6, 0.5], [-6, 20, 4], [20, 45, 1], [45, 65, 4], [65, 83, 0.5], [83, 95, 3], [95, 140, 1], [140, 260, 6],
   ]);
   const zs = axis([
     [-180, -74, 6], [-74, -48, 0.5], [-48, -10, 1], [-10, 22, 0.5], [22, 40, 1], [40, 170, 6],
-  ], [TERRACE_Z - 0.32, TERRACE_Z - 0.28]);
+  ], [TERRACE_Z - 0.32, TERRACE_Z - 0.28, -16.55]);
   const nx = xs.length;
   const nz = zs.length;
   const pos = new Float32Array(nx * nz * 3);

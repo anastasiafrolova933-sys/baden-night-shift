@@ -1,3 +1,4 @@
+import { COURT_Y } from './ResidenceLayout';
 import * as THREE from 'three';
 import type { AABB } from './Level';
 import { resortSign } from './Resort';
@@ -62,7 +63,7 @@ const E_ROOF: P2[] = [P4, Q2, A, D, E, F, G, P5];
 
 const FLOOR = 0.03;     // плитка поверх земли (площадь рядом — на 0,02)
 const ROOF = 6.0;       // низ плоской кровли
-export const AERO = 2.8; // общая площадка над морским бассейном
+export const AERO = COURT_Y; // общая площадка над морским бассейном
 const HALL_TOP = AERO + 5.6;   // карниз зала аэро-гидро
 const RIDGE = AERO + 8.2;      // конёк зала аэро-гидро
 const POOLBAR_CEIL = 4.6;
