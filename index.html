@@ -316,8 +316,8 @@
     #char-back { font-size: 14px; color: #ffd589; letter-spacing: .16em; cursor: pointer; }
     #char-back:hover { text-decoration: underline; }
   </style>
-  <script type="module" crossorigin src="./assets/index-CJrLGpJn.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-B8SE3UOb.css">
+  <script type="module" crossorigin src="./assets/index-_RiRzz6x.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-Df1-D2fT.css">
 </head>
 <body>
   <div id="boot"><b>НОЧНАЯ <em>СМЕНА</em></b><i></i><span id="boot-stage">Загрузка</span></div>
@@ -424,6 +424,7 @@
       <p id="char-back">← НАЗАД</p>
     </div>
   </div>
+  <p id="room-notice" hidden role="status"></p>
   <dialog id="lobby">
     <button id="room-back" aria-label="Закрыть">×</button>
     <span class="overline">СЕТЕВАЯ ИГРА &nbsp; / &nbsp; 2–4 ИГРОКА</span>
@@ -433,6 +434,13 @@
     <div id="room-actions">
       <button class="sun" id="room-create">Создать комнату</button>
       <div class="join"><input id="room-code" maxlength="6" placeholder="Код комнаты" aria-label="Код комнаты" autocapitalize="characters" spellcheck="false" autocomplete="off"><button id="room-join">Войти</button></div>
+      <label id="route-choice">Подключение
+        <select id="room-route">
+          <option value="0">Автоматически</option>
+          <option value="1">Резервный адрес</option>
+          <option value="2">Через HTTPS</option>
+        </select>
+      </label>
     </div>
     <div id="room-ready" hidden>
       <div class="join"><strong id="invite"></strong><button class="share">Копировать ссылку</button></div>
