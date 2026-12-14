@@ -1,0 +1,8 @@
+{
+  "name": "baden-arena-933",
+  "pages_build_output_dir": "./public",
+  "compatibility_date": "2026-06-01",
+  "services": [
+    { "binding": "ARENA", "service": "baden-night-shift-arena-933" }
+  ]
+}

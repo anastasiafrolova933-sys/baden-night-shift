@@ -305,6 +305,44 @@ dialog #room-back {
   margin-top: 14px;
   justify-content: space-between;
 }
+#route-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  color: #bcd3de;
+  font-size: 13px;
+  gap: 6px;
+}
+#room-route {
+  color: var(--cyan);
+  background: #101f30;
+  border: 1px solid #ffffff36;
+  padding: 7px;
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+#lobby button:disabled,
+#room-route:disabled {
+  opacity: 0.64;
+  cursor: wait;
+  transform: none;
+}
+#room-notice {
+  position: fixed;
+  z-index: 20;
+  top: 20%;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--sun);
+  text-align: center;
+  padding: 12px;
+  background: #060b14ed;
+  border-radius: 8px;
+  pointer-events: none;
+}
 #room-code,
 #invite {
   font:

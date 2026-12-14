@@ -5,8 +5,9 @@ import { PlayerController } from '../player/PlayerController';
 import { Field, colors, names, type Actor, type Frame } from './Field';
 import map from './map.json';
 
+import { RoomLink } from './RoomLink';
+
 const el = (s: string) => document.getElementById(s)!;
-const endpoint = 'wss://baden-night-shift-arena-933.anastasiafrolova933-072.workers.dev/v1/';
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const codePattern = /^[A-HJ-NP-Z2-9]{6}$/;
 const messages: Record<string, string> = {
@@ -14,9 +15,13 @@ const messages: Record<string, string> = {
   busy: 'Код уже занят. Создайте комнату ещё раз.',
   full: 'Все четыре места заняты.',
   over: 'Этот матч уже завершён.',
+  expired: 'Время ожидания истекло. Войдите по коду снова или создайте новую комнату.',
+  stale: 'Это подключение уже заменено. Попробуйте войти снова.',
+  invalid: 'Обновите страницу. Версия игры не совпадает с версией сервера.',
 };
 type World = { panes: number[]; doors: [string, boolean][]; crates: number[] };
-type Update = Partial<World & Frame> & {
+export type Update = Partial<World & Frame> & {
+  position?: [number, number, number];
   hello?: number;
   err?: string;
   warp?: [number, number, number];
@@ -81,7 +86,7 @@ export class Arena {
   private asset?: CharacterAsset;
   private id = -1;
   private code = '';
-  private socket?: WebSocket;
+  private link?: RoomLink;
   private frame: Frame | null = null;
   private rivals = new Map<number, Rival>();
   private field: Field;
@@ -89,10 +94,8 @@ export class Arena {
   private input = el('room-code') as HTMLInputElement;
   private status = el('lobby-status');
   private world: World = { panes: [], doors: [], crates: [] };
-  private lastPacket = 0;
-  private heartbeat = 0;
   get down() {
-    return this.active && (!this.life || this.done || this.g.player.health.isDead);
+    return this.active && (!this.life || !this.link?.connected || this.done || this.g.player.health.isDead);
   }
 
   constructor(private g: Game) {
@@ -137,18 +140,23 @@ export class Arena {
   }
 
   private send(m: Record<string, unknown>) {
-    if (this.socket?.readyState === WebSocket.OPEN)
-      this.socket.send(JSON.stringify({ ...m, life: this.life }));
+    this.link?.send({ ...m, life: this.life });
   }
-
+  private pending(status: string) {
+    for (const id of ['room-create', 'room-join', 'room-play', 'room-route']) {
+      (el(id) as HTMLButtonElement).disabled = !!status;
+    }
+    const indicator = el('room-notice');
+    indicator.hidden = !this.active || !status;
+    indicator.textContent = status;
+    this.status.textContent = status;
+  }
   private disconnect() {
-    const s = this.socket;
-    this.socket = undefined;
-    s?.close();
-    clearInterval(this.heartbeat);
+    this.link?.close();
+    this.link = undefined;
     el('room-actions').hidden = false;
     el('room-ready').hidden = true;
-    this.status.textContent = '';
+    this.pending('');
   }
   private connect(code: string, create: boolean) {
     if (!codePattern.test(code)) {
@@ -158,34 +166,19 @@ export class Arena {
     this.disconnect();
     this.code = code;
     this.g.sound.ensure();
-    this.status.textContent = 'Подключение…';
-    this.lastPacket = performance.now();
-    const s = (this.socket = new WebSocket(endpoint + code + (create ? '?create' : '')));
-    s.onmessage = (e) => {
-      if (s !== this.socket) return;
-      this.lastPacket = performance.now();
-      this.receive(JSON.parse(e.data));
-    };
-    s.onclose = () => {
-      if (s === this.socket) this.lost('Связь с комнатой потеряна. Проверьте интернет и войдите снова.');
-    };
-    let ping = 0;
-    this.heartbeat = window.setInterval(() => {
-      if (performance.now() - this.lastPacket > 20000) {
-        this.lost('Сервер не отвечает. Попробуйте снова.');
-        return;
-      }
-      if (!this.active) {
-        if (performance.now() - ping > 3500) {
-          ping = performance.now();
-          this.send({ ping: true });
-        }
-        return;
-      }
-      const p = this.g.player.position;
-      const pos = [p.x, p.y, p.z, this.g.camera.yaw].map((v) => +v.toFixed(3));
-      this.send({ pos });
-    }, 80);
+    this.link = new RoomLink({
+      code,
+      create,
+      route: Number((el('room-route') as HTMLSelectElement).value),
+      progress: (message) => this.pending(message),
+      fail: (msg) => this.lost(msg),
+      packet: (m) => this.receive(m),
+      position: () => {
+        const p = this.g.player.position;
+        return { life: this.life, pos: [p.x, p.y, p.z, this.g.camera.yaw].map((v) => +v.toFixed(3)) };
+      },
+    });
+    this.link.start();
   }
   private lost(reason: string) {
     this.disconnect();
@@ -193,17 +186,20 @@ export class Arena {
     else this.status.textContent = reason;
   }
   private play() {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
+    if (!this.link?.connected) return;
     this.active = true;
     this.lobby.close();
     document.body.classList.add('online');
     this.g.sound.ensure();
     this.g.player.online = true;
     this.g.startGame();
+    this.syncWorld();
+    this.send({ ready: true });
+  }
+  private syncWorld() {
     this.world.crates.forEach((v, i) => this.g.cover.hit(i, v, true));
     this.world.panes.forEach((v) => this.g.glass.sync(v));
     this.world.doors.forEach(([key, open]) => this.g.level.doors.sync(key, open));
-    this.send({ ready: true });
   }
   private receive(m: Update) {
     if (m.err) {
@@ -217,7 +213,12 @@ export class Arena {
       el('room-ready').hidden = false;
       el('invite').textContent = this.code;
       el('pause-code').textContent = 'Комната ' + this.code + '   ·   Игра продолжается';
-      this.status.textContent = 'Вы играете за цвет «' + names[this.id] + '»';
+      this.status.textContent = 'Ваш цвет — «' + names[this.id] + '» · ' + this.link?.channel;
+      if (this.active) {
+        this.syncWorld();
+        if (m.position) this.g.player.position.set(...m.position);
+        this.g.input.fireHeld = this.g.input.aimHeld = false;
+      }
     }
     if (m.pane !== undefined) {
       if (this.active) this.g.glass.sync(m.pane);

@@ -7,57 +7,120 @@ const origins = new Set([
   'http://127.0.0.1:5173',
   'http://localhost:5173',
 ]);
+const ticket = /^bn2-([0-9a-f]{32})-([1-9]\d{0,6})$/;
+const cors = (origin) => ({
+  'Access-Control-Allow-Origin': origin,
+  'Cache-Control': 'no-store',
+  Vary: 'Origin',
+});
+const json = (origin, data, status = 200) => Response.json(data, { status, headers: cors(origin) });
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
-    if (url.pathname === '/health') return Response.json({ game: 'baden', protocol: 1 });
+    const origin = req.headers.get('Origin');
+    if (url.pathname === '/health')
+      return json(origins.has(origin) ? origin : 'null', { game: 'baden', protocol: 2 });
+    const upgrade = req.headers.get('Upgrade')?.toLowerCase() === 'websocket';
     if (
-      req.headers.get('Upgrade')?.toLowerCase() !== 'websocket' ||
-      !origins.has(req.headers.get('Origin')) ||
-      !/^\/v1\/[A-HJ-NP-Z2-9]{6}$/.test(url.pathname)
+      !origins.has(origin) ||
+      !/^\/v1\/[A-HJ-NP-Z2-9]{6}$/.test(url.pathname) ||
+      !(upgrade || req.method === 'POST')
     )
       return new Response('Forbidden', { status: 403 });
-    const id = env.ROOMS.idFromName(url.pathname);
-    return env.ROOMS.get(id).fetch(req);
+    try {
+      const room = env.ROOMS.get(env.ROOMS.idFromName(url.pathname));
+      return await room.fetch(req);
+    } catch (e) {
+      return json(origin, { err: e.overloaded ? 'overload' : 'unavailable' }, 503);
+    }
   },
 };
 
-const packet = (ws, data) => {
-  try {
-    ws.send(JSON.stringify(data));
-  } catch {}
+const packet = (peer, data) => {
+  if (peer.socket) {
+    try {
+      peer.socket.send(JSON.stringify(data));
+    } catch {}
+  } else if (peer.poll) {
+    // At most one position snapshot per HTTP response. Other changes are delivered in order.
+    if (data.players) peer.frame = data;
+    else if (peer.queue.length < 128) peer.queue.push(data);
+    else peer.refresh = true;
+  }
 };
 const inZone = (p, zone) => Math.hypot(p.x - zone[0], p.z - zone[1]) <= map.radius && Math.abs(p.y) < 2;
-const close = (ws) => {
+const close = (ws, code = 1000, reason = 'end') => {
   try {
-    ws.close(1000, 'end');
+    ws?.close(code, reason);
   } catch {}
 };
 
-// One short-lived object per room. No accounts, chat, logs of matches or persistent storage.
+// A random per-tab ticket can reclaim just its own player, even across different hostnames.
+// Old builds use the original WebSocket protocol without a ticket.
 export class MatchRoom {
   players = new Map();
-  fetch(req) {
+  async fetch(req) {
+    const url = new URL(req.url);
+    const origin = req.headers.get('Origin');
+    const http = req.method === 'POST';
+    let body;
+    if (http) {
+      if (
+        !Number.isInteger(Number(req.headers.get('Content-Length'))) ||
+        Number(req.headers.get('Content-Length')) > 8192
+      )
+        return json(origin, { err: 'invalid' }, 413);
+      try {
+        const text = await req.text();
+        if (text.length > 8192) throw Error();
+        body = JSON.parse(text);
+        if (!Array.isArray(body?.input) || body.input.length > 20) throw Error();
+      } catch {
+        return json(origin, { err: 'invalid' }, 400);
+      }
+    }
+    const protocol = http ? body.protocol : req.headers.get('Sec-WebSocket-Protocol');
+    const match = typeof protocol === 'string' && protocol.match(ticket);
+    if ((http || protocol) && !match) return json(origin, { err: 'invalid' }, 400);
+    const key = match ? match[1] : '',
+      attempt = match ? Number(match[2]) : 0;
+    let peer = key && [...this.players.keys()].find((v) => v.key === key);
     const now = Date.now();
-    const create = new URL(req.url).searchParams.has('create');
+    const create = url.searchParams.has('create');
+    const resume = url.searchParams.has('resume');
+    const opening = !http || body.open === true;
     const n = this.players.size;
-    const err =
-      n === 4
-        ? 'full'
+    const err = peer
+      ? (opening ? attempt <= peer.attempt : attempt !== peer.attempt || !peer.poll)
+        ? 'stale'
+        : null
+      : !opening || resume
+        ? 'expired'
         : !create && !n
           ? 'missing'
           : create && n
             ? 'busy'
-            : n && this.elapsed >= map.round
-              ? 'over'
-              : null;
-    const pair = new WebSocketPair();
-    const [client, ws] = Object.values(pair);
-    ws.accept();
-    const response = new Response(null, { status: 101, webSocket: client });
+            : n === 4
+              ? 'full'
+              : n && this.elapsed >= map.round
+                ? 'over'
+                : null;
+    let socket, response;
+    if (!http) {
+      const [client, server] = Object.values(new WebSocketPair());
+      server.accept();
+      socket = server;
+      response = new Response(null, {
+        status: 101,
+        webSocket: client,
+        headers: protocol ? { 'Sec-WebSocket-Protocol': protocol } : {},
+      });
+    }
     if (err) {
-      packet(ws, { err });
-      close(ws);
+      if (http) return json(origin, { err });
+      packet({ socket }, { err });
+      close(socket);
       return response;
     }
     if (!n) {
@@ -68,16 +131,77 @@ export class MatchRoom {
       this.crates = map.crates.map(() => map.durability);
       this.timer = setInterval(() => this.tick(), 100);
     }
-    const ids = new Set([...this.players.values()].map((p) => p.id));
-    const id = [0, 1, 2, 3].find((i) => !ids.has(i));
-    const p = { id, score: 0, hp: 100, life: 0, credit: 0, budget: 60, seen: now, lastTag: 0, lastCrate: 0 };
-    this.spawn(p, now);
-    this.players.set(ws, p);
-    ws.addEventListener('message', (ev) => this.receive(ws, p, ev.data));
-    ws.addEventListener('close', () => this.leave(ws));
-    ws.addEventListener('error', () => this.leave(ws));
-    packet(ws, { hello: id, panes: [...this.panes], doors: [...this.doors], crates: this.crates });
-    return response;
+    if (!peer) {
+      const ids = new Set([...this.players.values()].map((p) => p.id));
+      const id = [0, 1, 2, 3].find((i) => !ids.has(i));
+      const p = {
+        id,
+        score: 0,
+        hp: 100,
+        life: 0,
+        credit: 0,
+        budget: 60,
+        seen: now,
+        lastTag: 0,
+        lastCrate: 0,
+      };
+      this.spawn(p, now);
+      peer = { key };
+      this.players.set(peer, p);
+    }
+    const p = this.players.get(peer);
+    if (opening) {
+      const old = peer.socket;
+      Object.assign(peer, {
+        socket,
+        poll: http,
+        attempt,
+        queue: [],
+        refresh: false,
+        frame: null,
+        away: false,
+      });
+      close(old);
+      p.seen = now;
+      if (socket) {
+        socket.addEventListener('message', (ev) => {
+          if (peer.socket === socket) this.receive(peer, p, ev.data);
+        });
+        const dropped = () => {
+          if (peer.socket !== socket) return;
+          if (!key || this.elapsed >= map.round) this.leave(peer);
+          else {
+            peer.socket = null;
+            peer.away = true;
+          }
+        };
+        socket.addEventListener('close', dropped);
+        socket.addEventListener('error', dropped);
+      }
+    }
+    if (opening || peer.refresh) {
+      peer.refresh = false;
+      packet(peer, {
+        hello: p.id,
+        panes: [...this.panes],
+        doors: [...this.doors],
+        crates: this.crates,
+        life: p.life,
+        position: [p.x, p.y, p.z],
+      });
+    }
+    if (!http) return response;
+    if (body.leave === true) {
+      this.leave(peer);
+      return json(origin, { packets: [] });
+    }
+    p.seen = now;
+    for (const input of body.input) this.receive(peer, p, JSON.stringify(input));
+    if (!this.players.has(peer)) return json(origin, { err: 'expired' });
+    const packets = peer.queue.splice(0);
+    if (peer.frame) packets.push(peer.frame);
+    if (peer.frame?.time >= map.round) this.leave(peer);
+    return json(origin, { packets });
   }
   spawn(p, now) {
     const [x, z] = map.spawns[p.id];
@@ -93,9 +217,10 @@ export class MatchRoom {
       life: p.life + 1,
     });
   }
-  leave(ws) {
+  leave(ws, reason = 'end') {
     if (!this.players.delete(ws)) return;
-    close(ws);
+    close(ws.socket, 1000, reason);
+    ws.socket = null;
     if (!this.players.size) {
       clearInterval(this.timer);
       this.timer = null;
@@ -115,6 +240,7 @@ export class MatchRoom {
     }
     if (!m || typeof m !== 'object') return;
     const now = (p.seen = Date.now());
+    if (m.leave) return this.leave(ws);
     if (m.ping) {
       packet(ws, { pong: true });
       return;
@@ -145,7 +271,15 @@ export class MatchRoom {
       });
     } else if (Number.isInteger(m.tag) && this.elapsed >= 0 && now - p.lastTag >= 240) {
       const t = [...this.players.values()].find((v) => v.id === m.tag);
-      if (!t?.ready || t === p || !t.hp || now < t.protect || Math.hypot(t.x - p.x, t.z - p.z) > 110) return;
+      if (
+        !t?.ready ||
+        !t.present ||
+        t === p ||
+        !t.hp ||
+        now < t.protect ||
+        Math.hypot(t.x - p.x, t.z - p.z) > 110
+      )
+        return;
       p.lastTag = now;
       p.protect = 0;
       t.hp -= 25;
@@ -176,14 +310,20 @@ export class MatchRoom {
       dt = Math.min(0.35, (now - this.last) / 1000);
     this.last = now;
     for (const [ws, p] of this.players) {
-      if (now - p.seen > 25000 || now - this.born > 900000) {
-        this.leave(ws);
+      p.present = !ws.away && now - p.seen < (ws.key ? 10000 : 25000);
+      if (
+        now - p.seen > (!ws.key ? 25000 : p.ready ? 45000 : 120000) ||
+        now - this.born > 900000 ||
+        (this.ended && this.elapsed >= map.round && now - this.ended > 12000)
+      ) {
+        this.leave(ws, 'expired');
         continue;
       }
       p.budget = Math.min(60, p.budget + dt * 35);
       if (!p.hp && now >= p.back) this.spawn(p, now);
     }
-    const all = [...this.players.values()].filter((p) => p.ready);
+    if (this.elapsed >= map.round) return;
+    const all = [...this.players.values()].filter((p) => p.ready && p.present);
     if (!all.length) return;
     const active = all.length > 1;
     if (active) this.elapsed = Math.min(map.round, this.elapsed + dt);
@@ -216,6 +356,9 @@ export class MatchRoom {
         safe: now < p.protect,
       })),
     });
-    if (this.elapsed >= map.round) for (const ws of this.players.keys()) this.leave(ws);
+    if (this.elapsed >= map.round) {
+      this.ended = now;
+      for (const ws of this.players.keys()) if (!ws.poll) this.leave(ws);
+    }
   }
 }
