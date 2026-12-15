@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { Input } from './Input';
 import { Arena } from '../arena/Arena';
+import { Vehicle } from '../systems/Vehicle';
+import { Ladder } from '../systems/Ladder';
+import { FirstPerson } from '../player/FirstPerson';
 import { Demolition } from '../systems/Demolition';
 import { Cover } from '../arena/Cover';
 import { Effects } from './Effects';
@@ -186,6 +189,19 @@ export class Game {
   private breath = 1;
 
   readonly arena: Arena;
+  readonly vehicle=new Vehicle(this);
+  readonly ladder=new Ladder(this);
+  private hands?:FirstPerson;
+  rpgSelected=false;
+  private buried=false;
+  crushed(id:number) {
+    if (this.state!=='playing' || this.player.health.isDead) return;
+    if(this.arena.active) this.arena.crushed(id);
+    else {
+      this.buried=true;
+      this.player.health.damage(this.player.health.max);
+    }
+  }
   readonly cover: Cover;
   readonly demolition: Demolition;
 
@@ -326,6 +342,7 @@ export class Game {
       if (url.href === location.href) location.reload();
       else location.replace(url.href);
     });
+    document.getElementById('pov')!.onclick = ()=>this.input.press('KeyV');
     document.getElementById('pause-mobile')!.onclick = () => { this.freePause = true; };
 
     new CharacterSelect();
@@ -346,8 +363,8 @@ export class Game {
     label();
     // меню оружия (B / И, на телефоне — кнопка ОРУЖИЕ): пока открыто — игра стоит, мышь свободна
     this.weaponMenu = new WeaponMenu({
-      canOpen: () => this.state === 'playing' && !this.exploring && !this.lastPaused && !this.player.health.isDead,
-      current: () => this.weapon.targetIndex,
+      canOpen: () => this.state === 'playing' && !this.vehicle.driving && !this.ladder.active && !this.lastPaused && !this.player.health.isDead,
+      current: () => this.rpgSelected ? WEAPONS.length : this.weapon.targetIndex,
       mags: () => this.weapon.mags,
       onOpen: () => {
         this.input.fireHeld = false;
@@ -582,6 +599,8 @@ export class Game {
     document.getElementById('tour-close')!.onclick = () => routes.close();
     const stops: [string, number, number, number, number, number][] = [
       ['Основной бассейн', 51.3, 0, -24.68, -1.05, -0.075],
+      ['Синий W205',-20.7,-2,2.9,-1.406,-.22],
+      ['Крыша у пул-бара',-11.98,-2,-4.93,-1.96,.14],
       ['К барнхаусам', 75.65, 2.8, -10.14, 0, 0.015],
       ['Барнхаус № 1', 62.9, 3, -56, 0.78, -0.04],
       ['Крыльцо № 1', 57.76, 3.63, -60.36, -.04, -.04],
@@ -638,6 +657,8 @@ export class Game {
 
   /** Взять оружие i (меню, клавиши 1–5, колесо) и запомнить выбор. */
   private pickWeapon(i: number): void {
+    this.rpgSelected=i===WEAPONS.length;
+    if(this.rpgSelected) return;
     this.weapon.select(i);
     try { localStorage.setItem(WEAPON_PREF_KEY, String(this.weapon.targetIndex)); } catch { /* некритично */ }
   }
@@ -659,7 +680,7 @@ export class Game {
       this.shownWeapon = d.id;
       this.player.setWeapon(d.id);
     }
-    this.player.weaponLower = this.exploring ? 1 : w.switchLower;
+    this.player.weaponLower = w.switchLower;
     this.player.weaponReload = w.reloadProgress;
     this.player.weaponCycle = w.cycleProgress;
   }
@@ -700,6 +721,8 @@ export class Game {
     this.effects.clear();
     this.glass.reset();
     this.demolition.reset();
+    this.ladder.active=this.rpgSelected=this.buried=false;
+    this.vehicle.reset();
     this.cover.reset();
     this.arena.reset();
     this.shells.clear();
@@ -738,6 +761,7 @@ export class Game {
       left: h > 0 ? `${h} ч ${min} мин` : `${Math.max(1, min)} мин`,
       best: Shift.best(), record,
     });
+    if(this.buried) document.getElementById('overlay-title')!.textContent='ПОД ЗАВАЛОМ';
   }
 
   /** После боя: герой погиб или смена окончена — зомби, двери и пар ещё живут, ввода нет. */
@@ -855,7 +879,7 @@ export class Game {
   private updateVapor(dt: number, playing: boolean): void {
     const v = this.vapor;
     const p = this.player.position;
-    const heroAlive = playing && !this.player.health.isDead;
+    const heroAlive = playing && !this.vehicle.driving && !this.player.health.isDead;
     const menu = this.state === 'menu';
     if ((menu || heroAlive) && this.breathHeld === 0) {
       const run = heroAlive && this.heroStep.run && this.player.speedNow > 2;
@@ -1013,17 +1037,26 @@ export class Game {
         this.input.mouseDY
       );
       // 1–5 — взять оружие сразу, колесо мыши — следующее/предыдущее
-      for (let i = 0; i < WEAPONS.length; i++) {
+      if(this.input.wasPressed('KeyV')) this.camera.firstPerson=!this.camera.firstPerson;
+      if(this.input.wasPressed('KeyE') && !this.ladder.active) {
+        if(this.vehicle.hint) this.vehicle.toggle();
+        else if(this.ladder.hint) this.ladder.begin();
+        else this.level.doors.toggleNear(this.player.position);
+      }
+      const busy=this.vehicle.driving || this.ladder.active;
+      for (let i = 0; i <= WEAPONS.length && !busy; i++) {
         if (this.input.wasPressed(`Digit${i + 1}`) || this.input.wasPressed(`Numpad${i + 1}`)) this.pickWeapon(i);
       }
-      if (this.input.wheel !== 0) {
-        this.weapon.cycle(Math.sign(this.input.wheel));
-        this.pickWeapon(this.weapon.targetIndex);
+      if (this.input.wheel !== 0 && !busy) {
+        const count=WEAPONS.length+1, current=this.rpgSelected ? count-1 : this.weapon.targetIndex;
+        this.pickWeapon((current+Math.sign(this.input.wheel)+count)%count);
       }
       // пока камера не за спиной, прицел смотрит не туда — не целимся и не стреляем
       const orbiting = this.camera.isOrbiting;
-      this.camera.setAiming(!this.exploring && this.input.aimHeld && !orbiting);
-      this.player.update(dt, this.weapon.reloading);
+      this.camera.setAiming(!busy && !this.rpgSelected && this.input.aimHeld && !orbiting);
+      if (this.ladder.active) this.ladder.update(dt);
+      else if (!busy) this.player.update(dt, this.weapon.reloading);
+      this.player.showGear(!busy && !this.rpgSelected);
       this.heroVel.subVectors(this.player.position, this.heroPrev).divideScalar(Math.max(dt, 1e-3));
       if (this.heroVel.lengthSq() > 64) this.heroVel.set(0, 0, 0); // телепорт / рестарт — не скорость
       this.heroPrev.copy(this.player.position);
@@ -1034,8 +1067,8 @@ export class Game {
       this.shotCtx.airborne = !this.player.grounded;
       this.weapon.update(
         dt,
-        !this.exploring && this.input.fireHeld && !orbiting,
-        this.input.wasPressed('KeyR'),
+        !busy && !this.rpgSelected && this.input.fireHeld && !orbiting,
+        !busy && !this.rpgSelected && this.input.wasPressed('KeyR'),
         this.camera,
         this.player.muzzleWorld(this.muzzleTmp),
         this.manager.zombies,
@@ -1049,9 +1082,8 @@ export class Game {
         this.updateGroans(dt);
       }
       // E (или кнопка «ДВЕРЬ») — закрыть/открыть ближайшую дверь
-      if (this.input.wasPressed('KeyE')) this.level.doors.toggleNear(this.player.position);
       const door = this.player.health.isDead ? null : this.level.doors.nearest(this.player.position);
-      this.hud.setDoorHint(door ? door.open : null);
+      this.hud.setDoorHint(this.ladder.active ? null : this.vehicle.hint ?? this.ladder.hint ?? (door ? door.open : null));
     } else if (playing && !paused && this.arena.down) {
       if (this.player.health.isDead) this.player.updateDeath(dt);
       this.hud.setDoorHint(null);
@@ -1093,7 +1125,7 @@ export class Game {
       }
       if (playing || this.afterShift) {
         const alive = playing && !this.player.health.isDead;
-        this.heroStep.grounded = this.player.grounded && !this.level.isSwimming(this.player.position);
+        this.heroStep.grounded = !this.vehicle.driving && this.player.grounded && !this.level.isSwimming(this.player.position);
         this.heroStep.run = this.input.isDown('ShiftLeft') && !this.camera.isAiming;
         this.steps.update(dt, alive ? this.heroStep : null, this.zpos, this.player.position);
         this.wading.update(dt, this.manager.zombies, this.player.position, alive && this.wasSwimming, this.player.position);
@@ -1103,8 +1135,13 @@ export class Game {
     }
     if (!paused && !inMenu) this.cover.update(dt);
     this.arena.update(dt, this.clock.elapsedTime, this.state === 'playing' && !paused && !inMenu);
+    this.vehicle.update(!paused || this.arena.active ? dt : 0,playing && !paused && !inMenu && !this.arena.down);
+    this.sound.engine(this.vehicle.driving && playing && !paused && !this.arena.down,this.vehicle.speed);
+    this.camera.driving=this.vehicle.driving;
+    this.player.mesh.scale.y=playing && this.level.atSill(this.player.position) ? .77 : 1;
     this.camera.update(dt, this.player.position, this.player.grounded);
-    this.demolition.update(paused || inMenu ? 0 : dt,
+    this.player.mesh.visible=(!this.camera.atEyes && !this.vehicle.driving) || this.player.health.isDead;
+    this.demolition.update((paused || inMenu) && !this.arena.active ? 0 : dt,
       playing && !paused && !inMenu && !this.arena.down && !this.arena.done &&
       !this.camera.isOrbiting && !this.player.health.isDead);
     if (this.state === 'menu') this.applyMenuCamera();
@@ -1132,9 +1169,9 @@ export class Game {
     this.hud.update(dt, {
       hp: this.player.health.current,
       maxHp: this.player.health.max,
-      ammo,
-      reloading: w.reloading,
-      weaponName: w.targetDef.name,
+      ammo: this.vehicle.driving?Math.round(Math.abs(this.vehicle.speed)*3.6)+' км/ч':this.rpgSelected?(this.demolition.ready?'ГОТОВ':'ЗАРЯДКА…'):ammo,
+      reloading: !this.rpgSelected && w.reloading,
+      weaponName: this.vehicle.driving?'W205':this.rpgSelected?'РПГ':w.targetDef.name,
       crossPx,
       scoped: this.camera.isScoped,
       wave: this.manager.wave,
@@ -1159,6 +1196,7 @@ export class Game {
     }
     this.level.reflectWindows(this.renderer, this.scene, this.camera.camera, this.quality === 'sharp' && !this.touchMode);
     this.renderer.render(this.scene, this.camera.camera);
+    if(playing && this.camera.atEyes) (this.hands??=new FirstPerson()).draw(this,dt);
   }
 
   // Копируем только 3D-кадр. После снимка восстанавливаем обычную сцену до показа игроку.
@@ -1193,7 +1231,8 @@ export class Game {
       if (p) { p.pos = pos; p.r = r; } else this.pushers[n] = { pos, r };
       n++;
     };
-    if (!this.player.health.isDead) put(this.player.position, CONFIG.player.radius * 0.85);
+    if (!this.player.health.isDead && !this.vehicle.driving) put(this.player.position, CONFIG.player.radius * 0.85);
+    for(const p of this.vehicle.contacts) put(p,.88);
     for (const z of this.manager.zombies) if (!z.isDead) put(z.position, CONFIG.zombie.radius * 0.9);
     this.pushers.length = n;
   }

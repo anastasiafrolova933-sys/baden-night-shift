@@ -64,6 +64,16 @@ export class WeaponMenu {
       this.grid.appendChild(card);
       this.cards.push(card);
     });
+    const extra = document.createElement('div');
+    extra.className='wm-card';
+    extra.innerHTML='<div class="wm-key">6</div><div class="wm-badge">В РУКАХ</div>'+
+      '<div class="wm-img wm-pod"></div><div class="wm-name">РПГ</div>'+
+      '<div class="wm-desc">Разрушает здания и транспорт</div><div class="wm-foot">Быстрый доступ · F</div>';
+    extra.querySelector('.wm-pod')!.append(document.querySelector('#rpg svg')!.cloneNode(true));
+    extra.onclick=()=>this.pick(WEAPONS.length);
+    extra.onmouseenter=()=>this.setHover(WEAPONS.length);
+    this.grid.append(extra);
+    this.cards.push(extra);
   }
 
   private onKey(e: KeyboardEvent): void {
@@ -74,15 +84,15 @@ export class WeaponMenu {
     const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
     if (digit) {
       const i = Number(digit[1]) - 1;
-      if (i < WEAPONS.length) this.pick(i);
+      if (i < this.cards.length) this.pick(i);
     } else if (e.code === 'KeyB' && !e.repeat) {
       this.close(true);
     } else if (e.code === 'Escape') {
       this.close(false);
     } else if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
-      this.setHover((this.hover + WEAPONS.length - 1) % WEAPONS.length);
+      this.setHover((this.hover + this.cards.length - 1) % this.cards.length);
     } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
-      this.setHover((this.hover + 1) % WEAPONS.length);
+      this.setHover((this.hover + 1) % this.cards.length);
     } else if (e.code === 'Enter' || e.code === 'Space') {
       this.pick(this.hover);
     } else {

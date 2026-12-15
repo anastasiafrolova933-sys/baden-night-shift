@@ -108,6 +108,16 @@ export class Glass {
   private next = 0;
   private used = 0;
   private teeth = 0;
+  private remnants=new Map<THREE.Mesh,number[]>();
+  clearFrames(meshes:THREE.Mesh[]) {
+    for(const mesh of meshes) {
+      const slots=this.remnants.get(mesh);
+      if(!slots) continue;
+      for(const i of slots) this.teethMesh.setMatrixAt(i,_zero);
+      this.teethMesh.instanceMatrix.needsUpdate=true;
+      this.remnants.delete(mesh);
+    }
+  }
   private flying = 0;
   private resting = 0;
   /** Звуки упавших осколков: не больше ~8 в секунду. */
@@ -159,6 +169,8 @@ export class Glass {
         w: new THREE.Vector3(), s: new THREE.Vector3(), life: 0, floor: 0, water: false, px: NaN, pz: NaN, yaw: 0,
       });
     }
+    // Стабильные индексы старых витражей в сетевых комнатах.
+    this.panes.sort((a,b) => Number(!!a.mesh.userData.cabinPane) - Number(!!b.mesh.userData.cabinPane));
     console.info(`[glass] стёклышек: ${this.panes.length}`);
   }
 
@@ -193,6 +205,7 @@ export class Glass {
   /** Новая игра: всё стекло целое, осколков нет, проёмы в стенах закрыты. */
   reset(): void {
     this.level.closeOpenings();
+    this.remnants.clear();
     for (const p of this.panes) {
       p.hp = p.maxHp;
       p.ray = -1;
@@ -375,9 +388,10 @@ export class Glass {
       this.shardMesh.setColorAt(si, pane.tint);
     }
     if (this.shardMesh.instanceColor) this.shardMesh.instanceColor.needsUpdate = true;
-    if (!pane.moving && pane.box && !pane.tempered) this.addTeeth(pane, C, U, V);
+    if (!pane.moving && pane.box && !pane.tempered && !mesh.userData.cabinPane) this.addTeeth(pane, C, U, V);
     // проём в стене: в разбитый витраж пролезают (Level.openPane решит, можно ли)
-    if (!pane.moving) {
+    if (mesh.userData.cabinPane) pane.opened = this.level.openCabinPane(C);
+    else if (!pane.moving) {
       const vy = Math.abs(V.y);
       pane.opened = this.level.openPane(C, U, N, pane.hu, C.y - pane.hv * vy, C.y + pane.hv * vy);
     }
@@ -409,6 +423,9 @@ export class Glass {
         const tall = rnd(0.25, 1) * reach;
         _v.set(base * (Math.random() < 0.5 ? -1 : 1), tall, 1);
         _m.compose(_a, _q, _v);
+        let slots=this.remnants.get(pane.mesh);
+        if(!slots) this.remnants.set(pane.mesh,slots=[]);
+        slots.push(this.teeth);
         this.teethMesh.setMatrixAt(this.teeth, _m);
         this.teethMesh.setColorAt(this.teeth, pane.tint);
         this.teeth++;
@@ -537,7 +554,7 @@ function makePane(mesh: THREE.Mesh, start: number, count: number, moving: boolea
   const area = 4 * hu * hv;
   if (area > MAX_AREA || area < 0.01) return null;
   // мелкое (до ~0,4 м²) — с одной пули любого ствола, витраж 1,6 × 1,8 — с двух из автомата
-  const maxHp = THREE.MathUtils.clamp(12 + 9 * area, 16, 50);
+  const maxHp = mesh.userData.cabinPane ? 1 : THREE.MathUtils.clamp(12 + 9 * area, 16, 50);
   return {
     mesh, start: s0, count, c, u, v, n: normal, hu, hv, area, maxHp, hp: maxHp,
     broken: false, saved: null, moving, ray: -1, opened: false,

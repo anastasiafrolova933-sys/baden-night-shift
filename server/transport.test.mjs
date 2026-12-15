@@ -73,6 +73,35 @@ try {
   assert.deepEqual(result[0].pulse, [0, 3, -10, 2, -23.5]);
   assert.deepEqual(owner.data.find(m => m.flight), flights[0]);
   assert.deepEqual(owner.data.find(m => m.landed), result[0]);
+  // Two transports share one driver and the same destruction state.
+  assert.equal(owner.data[0].car.driver,-1);
+  const ownerDo = m=>owner.act({life:1,...m});
+  const guestDo = (...events)=>post(backup,b+1,'',events.map(m=>({life:1,...m})));
+  ownerDo({ride:true});
+  ownerDo({pos:[-15,0,-5,0]});
+  await guestDo({pos:[-5,0,-16,0]},{crushed:0});
+  await wait(800);
+  const frame=()=>owner.data.findLast(m=>m.players);
+  assert.equal(frame().car.driver,-1);
+  assert.equal(frame().players.find(p=>p.id===1).hp,100);
+  ownerDo({pos:[-17.2,-2,2.3,0]});
+  ownerDo({ride:true});
+  await guestDo({pos:[-10,0,-23,0]},fire);
+  await wait(630);
+  assert.equal(frame().car.driver,0);
+  ownerDo({pos:[-19,-2,4,2.4],driving:true});
+  await wait(400);
+  assert.equal(frame().car.x,-19);
+  ownerDo({ride:false});
+  await wait(250);
+  ownerDo({rpg:true,pulse:[34,-19,-1.2,4]});
+  await guestDo(fire);
+  await wait(850);
+  assert.equal(frame().car.hp,0);
+  assert.equal(frame().car.driver,-1);
+  await guestDo({crushed:0});
+  await wait(400);
+  assert.equal(frame().players.find(p=>p.id===1).hp,0);
   owner.close();
   await wait(250);
   const resume = await ws(backup, a + 2, '?resume');
@@ -82,8 +111,9 @@ try {
   assert.equal(guest2.packets[0].hello, 1);
   assert.equal(resume.data[0].buildings[3], 0);
   assert.equal(guest2.packets[0].buildings[3], 0);
-  assert.equal(resume.data[0].buildings[0], 3);
-  assert.equal(guest2.packets[0].buildings[0], 3);
+  assert.equal(resume.data[0].car.hp,0);
+  assert.equal(resume.data[0].buildings[0], 1);
+  assert.equal(guest2.packets[0].buildings[0], 1);
   assert.equal((await post(backup, b + 1)).err, 'stale');
   await wait(300);
   assert.equal(resume.data.at(-1).players.length, 2);
@@ -94,7 +124,7 @@ try {
   const httpsOnly = await post(backup, c + 2, '?create');
   assert.equal(httpsOnly.packets[0].hello, 0);
   await post(backup, c + 2, '', [], true);
-  console.log('PASS WS, fallback, mixed clients, RPG flight and impact, collapsed buildings, resume, stale session, cleanup, HTTPS create');
+  console.log('PASS WS, fallback, mixed clients, driver, wreck, crush, RPG flight and impact, collapsed buildings, resume, stale session, cleanup, HTTPS create');
 } finally {
   clearTimeout(timer);
   for (const socket of sockets) socket.close();

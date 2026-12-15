@@ -68,6 +68,18 @@ const HALL_TOP = AERO + 5.6;   // карниз зала аэро-гидро
 const RIDGE = AERO + 8.2;      // конёк зала аэро-гидро
 const POOLBAR_CEIL = 4.6;
 const BAR_CEIL = 3.6;
+
+// Единые координаты уличной лестницы, верхнего выхода и плоскости крыши.
+const slope = Math.atan2(P1[0]-P9[0],P9[1]-P1[1]);
+export const ladderPoint = (off: number): P2 => [
+  P1[0] - 1.42*Math.sin(slope) - off*Math.cos(slope),
+  P1[1] + 1.42*Math.cos(slope) - off*Math.sin(slope),
+];
+export function bathRoofAt(x: number,z: number) {
+  for (const bay of [BAY_W1,BAY_W2,BAY_E])
+    if (pointInPoly(x,z,bay.poly)) return roofHeight(bay,x,z);
+  return -Infinity;
+}
 const SAUNA_CEIL = 2.7;
 // сауны (с 05.12.2026 — с входом): стеклянный фасад по фото — створка ~1 м (открывается
 // наружу, как положено у саун) и глухая стеклянная вставка; верх фасада — притолока
@@ -1076,37 +1088,48 @@ export function buildBath(surf: Surfaces): BathResult {
     const [gx, gz] = at((d0 + d1) / 2, 1.6);
     glows.push([gx, g, gz, 3.2]);
 
-    // лестница на кровлю с ограждением-«клеткой» у северного угла (низ — выше человека)
-    const ls = 0.75;
-    const lo = 0.5;
-    const y0 = 1.2;
-    const y1 = ROOF + 1.1;
+    // Выход через разрыв верхнего обруча на заснеженный скат.
+    const ls = 1.42, lo = .54;
+    const y0 = terrainHeight(...ladderPoint(.96));
+    const top = bathRoofAt(...ladderPoint(-.8));
+    const y1 = top + 1.04;
+    const ladder = Mt.frameBlack.clone();
+    ladder.userData.fall = 3;
     const p3 = (s: number, off: number, y: number) => {
       const [x, z] = at(s, off);
       return v3(x, y, z);
     };
-    for (const rs of [ls - 0.2, ls + 0.2]) {
-      k.beam(S, Mt.frameBlack, p3(rs, lo, y0), p3(rs, lo, y1), 0.05, 0.05);
-      for (const y of [y0 + 0.4, (y0 + y1) / 2, y1 - 1.3]) k.beam(S, Mt.frameBlack, p3(rs, 0.02, y), p3(rs, lo, y), 0.04, 0.04);
+    for (const rs of [ls - 0.37, ls + 0.37]) {
+      k.beam(S, ladder, p3(rs, lo, y0), p3(rs, lo, y1), 0.05, 0.05);
+      for (const y of [y0 + 0.4, (y0 + y1) / 2, y1 - 1.3]) k.beam(S, ladder, p3(rs, 0.02, y), p3(rs, lo, y), 0.04, 0.04);
     }
-    for (let y = y0 + 0.25; y < y1 - 0.1; y += 0.3) k.beam(S, Mt.frameBlack, p3(ls - 0.2, lo, y), p3(ls + 0.2, lo, y), 0.025, 0.025);
+    for (let y = y0 + 0.25; y < top + .13; y += 0.3) k.beam(S, ladder, p3(ls - 0.37, lo, y), p3(ls + 0.37, lo, y), 0.025, 0.025);
     const hoop = (y: number) => {
-      let prev = p3(ls - 0.2, lo, y);
+      let prev = p3(ls - 0.37, lo, y);
       for (let i = 0; i <= 8; i++) {
         const th = Math.PI * (i / 8);
-        const pt = p3(ls - 0.36 * Math.cos(th), lo + 0.66 * Math.sin(th), y);
-        k.beam(S, Mt.frameBlack, prev, pt, 0.03, 0.03);
+        const pt = p3(ls - 0.46 * Math.cos(th), lo + 0.79 * Math.sin(th), y);
+        k.beam(S, ladder, prev, pt, 0.03, 0.03);
         prev = pt;
       }
-      k.beam(S, Mt.frameBlack, prev, p3(ls + 0.2, lo, y), 0.03, 0.03);
+      k.beam(S, ladder, prev, p3(ls + 0.37, lo, y), 0.03, 0.03);
     };
-    for (let y = 2.6; y < y1 - 0.05; y += 0.75) hoop(y);
+    for (let y = y0+2.6; y < y1 - 0.05; y += 0.75) hoop(y);
     hoop(y1);
     for (const th of [0.35, 0.95, 1.57, 2.2, 2.8]) {
-      const s = ls - 0.36 * Math.cos(th);
-      const off = lo + 0.66 * Math.sin(th);
-      k.beam(S, Mt.frameBlack, p3(s, off, 2.6), p3(s, off, y1), 0.025, 0.025);
+      const s = ls - 0.46 * Math.cos(th);
+      const off = lo + 0.79 * Math.sin(th);
+      k.beam(S, ladder, p3(s, off, y0+2.6), p3(s, off, y1), 0.025, 0.025);
     }
+
+    for (const rs of [ls-.37,ls+.37]) {
+      k.beam(S,ladder,p3(rs,lo,y1),p3(rs,-.8,y1),.065,.065);
+      k.beam(S,ladder,p3(rs,-.8,y1),p3(rs,-.8,top),.065,.065);
+    }
+    const safety = new THREE.MeshStandardMaterial({color:0xfbb74e, emissive:0x613209});
+    safety.userData.fall = 3;
+    for (const ry of [y0+.6,y0+.9,top])
+      k.beam(S,safety,p3(ls-.36,lo,ry),p3(ls+.36,lo,ry),.044,.045);
 
     // вывеска на обшивке между лестницей и витражом (как на фото с дороги)
     const [sx, sz] = at(3.1, 0.03);

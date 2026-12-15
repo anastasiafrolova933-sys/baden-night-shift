@@ -69,7 +69,7 @@ export class Hud {
     doorHint: document.getElementById('door-hint')!,
     doorHintText: document.getElementById('door-hint-text')!,
   };
-  private doorState: boolean | null | undefined = undefined;
+  private doorState: boolean | string | null | undefined = undefined;
   /** Подсказка клавиш внизу экрана скрыта игроком (H). */
   private keysHidden = false;
   toggleKeys(): void { this.keysHidden = !this.keysHidden; }
@@ -134,12 +134,16 @@ export class Hud {
   }
 
   /** Подсказка у двери: open — дверь сейчас открыта (E закроет), null — дверей рядом нет. */
-  setDoorHint(open: boolean | null): void {
+  setDoorHint(open: boolean | string | null): void {
     if (open === this.doorState) return;
     this.doorState = open;
     this.el.doorHint.classList.toggle('hidden', open === null);
     document.body.classList.toggle('near-door', open !== null);
-    if (open !== null) this.el.doorHintText.textContent = open ? 'закрыть дверь' : 'открыть дверь';
+    const action=typeof open==='string'?open:'';
+    const button=document.getElementById('btn-door');
+    if(button) button.textContent=action.startsWith('Выйти')?'ВЫЙТИ':action.startsWith('Сесть')?'СЕСТЬ':
+      action.startsWith('На крышу')?'ВВЕРХ':action.startsWith('Спуститься')?'ВНИЗ':'ДВЕРЬ';
+    if (open !== null) this.el.doorHintText.textContent = action ? action : open ? 'закрыть дверь' : 'открыть дверь';
   }
 
   flash(): void { this.hurt = 1; }

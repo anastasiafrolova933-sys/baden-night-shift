@@ -56,18 +56,25 @@ export class CabinDetails {
   constructor(private s: Surfaces) {
     this.s.shine(this.back);
     this.back.userData.panelUV = true;
-    this.back.userData.fall = this.lamp.userData.fall = 1;
+    this.lamp.userData.fall = 1;
+    this.back.emissiveIntensity=.87;
+    this.fabric.emissive.setHex(0x102120);
+    this.upholstery.emissive.setHex(0x382c23);
     this.beam.userData.fall = this.frame.userData.fall = 2;
   }
 
   // Глубина от передней кромки до задника 1,5 м. Нумерация меняет расстановку мебели.
-  lounge(place: Place, id: number, center: number, z: number, base: number, width: number, height: number) {
+  lounge(place: Place, id: number, center: number, z: number, base: number, width: number, height: number, depth: number) {
     const side = id % 2 ? 1 : -1;
-    const b: Place = (m, u, y, v, w, h, d) => place(m, center + u * side, base + y, z + v, w, h, d);
+    const b: Place = (m, u, y, v, w, h, d) => place(m, center + u * side, base + y, z + v - (v < -.7 ? depth : 0), w, h, d);
     const pitch = width / 5;
     const backdropZ = -1.5;
     b(this.back, 0, 0, backdropZ, width, height, .025);
-    b(this.frame, 0, 0, backdropZ - .05, width, height, .045);
+    b(this.beam, 0, 0, backdropZ + .035, width, .085, .06);
+    for(const side of [-1,1]) {
+      b(this.beam, side*(width/2-.14), 0, backdropZ+.04, .18, height, .105);
+      for(let j=0;j<4;j++) b(this.frame,side*(width/2-.29-.052*j),0,backdropZ+.038,.023,height,.065);
+    }
     // Деревянные откосы и тёмные уплотнения раздвижного остекления.
     for (const i of [-1, 1]) {
       b(this.beam, i * (width / 2 + .075), -.04, -.055, .15, height + .16, .245);
@@ -82,11 +89,13 @@ export class CabinDetails {
     b(this.frame, pitch * .405, .78, .092, .04, .54, .045);
     for (const y of [.8, 1.27]) b(this.frame, pitch * .405, y, .06, .038, .036, .107);
     // Реальные силуэты мебели и подвесного светильника за стеклом.
+    place(this.fabric, center, base+.002, z-.1-depth/2, 3.45, .012, Math.min(1.7,depth-.25));
+    b(this.fabric, -.53, 0, -.88, 2.07, .10, .68);
     b(this.fabric, -.53, .095, -.88, 2.18, .32, .77);
     b(this.upholstery, -.53, .4, -1.2, 2.18, .46, .18);
     for (const i of [-1, 0, 1]) b(this.upholstery, -.53 + i * .704, .385, -.83, .69, .14, .61);
     for (const u of [-1.52, .46]) b(this.fabric, u, .27, -.87, .21, .4, .77);
-    b(this.frame, -.85, 1.04, -1.465, 1.07, .78, .048);
+    b(this.fabric, -.85, 1.04, -1.465, 1.07, .78, .048);
     b(this.upholstery, -.85, 1.1, -1.428, .96, .65, .025);
     b(this.fabric, -.85, 1.15, -1.403, .81, .38, .026);
     b(this.beam, 1.36, .51, -.91, 1.06, .075, .58);

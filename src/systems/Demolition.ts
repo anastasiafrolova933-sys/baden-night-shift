@@ -54,6 +54,8 @@ export class Demolition {
   private button = document.getElementById('rpg')!;
   private label = this.button.querySelector('small')!;
   private meter = this.button.querySelector('i')!;
+  get ready() { return this.cooldown<=0; }
+  private hitPoint = new THREE.Vector3();
   private hit = new THREE.Vector3();
   private view = new THREE.Vector3();
   private cooldown = 0;
@@ -84,6 +86,10 @@ export class Demolition {
   land(serial: number) { this.rpg.land(serial); }
   cancelFlights() { this.rpg.clear(); }
   private arrive = (id: number, { x, y, z }: THREE.Vector3) => {
+    if (id===buildings.length) {
+      if (this.g.level.car.group.position.distanceTo(this.hitPoint.set(x,y,z))<3.65) this.g.vehicle.damage(0);
+      return;
+    }
     const p = this.g.level.buildings.parts[id];
     if (p?.hp) this.apply(id, p.hp - 1, x, y, z);
   };
@@ -131,7 +137,8 @@ export class Demolition {
     const { level, input, camera } = this.g;
     if (dt > 0) {
       this.cooldown = Math.max(0, this.cooldown - dt);
-      level.buildings.update(dt);
+      const crushed=level.buildings.update(dt,active || this.g.arena?.active ? this.g.player.position : undefined);
+      if (crushed>=0) this.g.crushed(crushed);
       this.animate(dt);
       this.rpg.update(dt, this.arrive);
       if (this.tremor > 0.001 && active && !this.reduced) {
@@ -142,7 +149,7 @@ export class Demolition {
       }
       this.tremor *= Math.exp(-7 * dt);
     }
-    if (!active) {
+    if (!active || this.g.vehicle?.driving || this.g.ladder?.active) {
       this.rpg.show(false);
       this.current = -1;
       this.refresh = 0;
@@ -150,14 +157,14 @@ export class Demolition {
       return;
     }
     this.refresh -= dt;
-    const pressed = input.wasPressed('KeyF') && !this.cooldown;
+    const pressed = (input.wasPressed('KeyF') || (this.g.rpgSelected && input.fireHeld)) && this.ready;
     if (this.refresh <= 0 || pressed) {
       const cam = camera.camera;
       this.current = level.buildings.focus(cam.position, cam.getWorldDirection(this.view), this.hit);
       this.refresh = 0.08;
     }
-    const p = level.buildings.parts[this.current];
-    this.rpg.show(!!p?.hp, camera.pitch);
+    const p = this.current===buildings.length ? level.car : level.buildings.parts[this.current];
+    this.rpg.show(!!p?.hp || this.g.rpgSelected, camera.pitch);
     if (!p?.hp) {
       this.button.hidden = true;
       return;
@@ -185,6 +192,7 @@ export class Demolition {
     const previous = level.buildings.parts[id]?.stage ?? 0;
     if (!level.buildings.damage(id, hp, silent)) return;
     const p = level.buildings.parts[id], stage = p.stage;
+    if(!previous) this.g.glass?.clearFrames(p.meshes);
     const at = new THREE.Vector3(x, y, z);
     if (!silent) {
       const power = Math.max(0, 1 - this.g.player.position.distanceTo(at) / 38);

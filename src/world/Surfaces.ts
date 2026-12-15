@@ -123,6 +123,8 @@ export class Surfaces {
       depthWrite: dark, transparent: !dark, opacity: dark ? 1 : .35, envMapIntensity: .3,
     });
     m.userData.fall = 1;
+    m.userData.hit = 'glass';
+    m.userData.cabinPane = true;
     this.materials.set(key, m);
     return this.winterGlass(m, key);
   }

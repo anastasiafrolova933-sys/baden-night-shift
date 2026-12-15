@@ -14,13 +14,14 @@ import { understory } from './Understory';
 import { createSkyMaterial, makeEnvironmentMap } from './Environment';
 import { FLOOR_Y, buildInterior } from './Interior';
 import { SWIM, buildWing } from './Wing';
-import { buildBath, type BathResult } from './Bath';
+import { bathRoofAt, buildBath, type BathResult } from './Bath';
 import map from '../arena/map.json';
 import { Resort } from './Resort';
 import { pointInPoly, rectPoly, scanStrips } from './Kit';
 import { BK_NW, TERRACE_X0, TERRACE_Z, Y_LOW, buildTerrainGeometry, terrainHeight } from './Terrain';
 import { DoorSystem, type DoorSpec } from './Doors';
 import type { Passage } from './FlowField';
+import { Sedan } from './Sedan';
 import { mergeStatic } from './StaticMerge';
 import { LooseProps } from './LooseProps';
 import type { LooseSpot } from './LooseKinds';
@@ -80,6 +81,8 @@ export interface AABB {
   noFloor?: boolean;
   /** Кусок стены у проёма разбитого стекла (openPane): на новой игре убирается. */
   piece?: boolean;
+  gate?: {x:number; z:number; side:boolean};
+  car?: boolean;
 }
 
 /** Прямоугольник на плане (x, z). */
@@ -180,6 +183,7 @@ interface BoxOpts {
 }
 
 export class Level {
+  car!: Sedan;
   readonly buildings = new Buildings(this);
   get obstacles(): readonly AABB[] { return this.colliders; }
 
@@ -270,6 +274,7 @@ export class Level {
     await this.stage('Барнхаусы и резиденция', 62);
     this.resort = new Resort(this.surf, this.halos, this.buildings);
     this.resort.build(this.group, this.raycastTargets, this.colliders);
+    this.paneGates = this.colliders.filter(c => c.gate || (c.fall===1 && (c.building===0 || c.building===1)));
     await this.stage('Зимний парк', 70);
     this.buildTrees();
     this.buildSky();
@@ -277,10 +282,11 @@ export class Level {
     this.buildGarlands();
     this.buildRoadLamps();
     this.buildSnowbanks();
-    // фургон у витража пулбара — вдоль западного фасада БК (направление P1→P9)
-    this.buildCar(-16.2, 4.2, Math.atan2(0.927, -0.375));
+    this.car = new Sedan(this.surf,this.colliders);
+    this.group.add(this.car.group,this.car.tracks);
+    this.raycastTargets.push(...this.car.targets);
     // подвижные предметы — одним модулем на все виды (стулья крыла и террасы, табуреты,
-    // знак, конусы у фургона и контейнера, урны); физика — LooseProps.ts
+    // знак, конусы у седана и контейнера, урны); физика — LooseProps.ts
     this.addStreetLoose();
     this.loose = new LooseProps(this.looseSpots, this.surf);
     this.group.add(this.loose.group);
@@ -294,7 +300,7 @@ export class Level {
     this.raycastTargets.push(...this.doors.raycastTargets);
     // склейка неподвижного (StaticMerge.ts): сотни мешей → десятки вызовов отрисовки
     await this.stage('Освещение', 80);
-    const st = mergeStatic(this.group, { onMerge: this.buildings.merged, skip: [this.doors.group], isShiny: (m) => this.surf.isShiny(m) });
+    const st = mergeStatic(this.group, { onMerge: this.buildings.merged, skip: [this.doors.group,this.car.group], isShiny: (m) => this.surf.isShiny(m) });
     console.info(`[static] склеено: ${st.hidden} мешей → ${st.merged}`);
     // ореолы фонарей и гирлянд — один вызов отрисовки (вместо bloom)
     const halos = makeHalos(this.halos, ATMOSPHERE.fogNear, ATMOSPHERE.fogFar);
@@ -1056,115 +1062,6 @@ export class Level {
   private static poolTex: THREE.CanvasTexture | null = null;
 
   /**
-   * Белый служебный фургон у витража западного торца (как на фото с дороги): кузов,
-   * кабина с тёмными стёклами, колёса, фары, снег на крыше. Местные координаты: x — вдоль.
-   * С 07.12.2026 стёкла бьются (Glass.ts): по три окна с боков, лобовое и заднее — каждое
-   * своим брусом (userData.panes). Кузов над поясом — рамка (пояс, крыша, стойки, торцы), внутри салон:
-   * пол, потолок, спинки кресел — в разбитое боковое окно видно глубину; за лобовым и задним — тёмная панель.
-   * Стекло закалённое (userData.tempered): рассыпается крошкой, зубцов в раме не остаётся.
-   */
-  private buildCar(cx: number, cz: number, ang: number): void {
-    const y = terrainHeight(cx, cz);
-    const L = 4.45;
-    const W = 1.75;
-    const paint: THREE.BufferGeometry[] = [];
-    const glass: THREE.BufferGeometry[] = [];
-    const cabin: THREE.BufferGeometry[] = [];
-    const dark: THREE.BufferGeometry[] = [];
-    const lamps: THREE.BufferGeometry[] = [];
-    const red: THREE.BufferGeometry[] = [];
-    const snowG: THREE.BufferGeometry[] = [];
-    const box = (list: THREE.BufferGeometry[], w: number, h: number, d: number, x: number, yy: number, z: number) =>
-      list.push(new THREE.BoxGeometry(w, h, d).translate(x, yy, z));
-    box(paint, L, 0.6, W, 0, 0.66, 0);                       // нижний кузов
-    // кабина и фургон (капот спереди) x −2,175…1,275, бок — z ±0,835: пояс под окнами, крыша, стойки,
-    // торцы; полость между ними — салон
-    const X0 = -2.175;
-    const X1 = 1.275;
-    const ZB = 0.835;
-    box(paint, X1 - X0, 0.1, 2 * ZB, (X0 + X1) / 2, 1.01, 0);   // пояс 0,96…1,06
-    box(paint, X1 - X0, 0.1, 2 * ZB, (X0 + X1) / 2, 1.53, 0);   // крыша 1,48…1,58
-    for (const [a, b] of [[X0, -2.1], [-0.85, -0.75], [0.25, 0.35], [1.2, X1]]) {
-      for (const s of [-1, 1]) box(paint, b - a, 0.42, 0.06, (a + b) / 2, 1.27, s * (ZB - 0.03));
-    }
-    box(paint, 0.04, 0.42, 2 * ZB, X0 + 0.02, 1.27, 0);          // задний торец
-    box(paint, 0.04, 0.42, 2 * ZB, X1 - 0.02, 1.27, 0);          // передний — за лобовым
-    // салон: пол, потолок, кресла (спинки с подголовниками) и диван второго ряда
-    const seats: THREE.BufferGeometry[] = [];
-    box(cabin, X1 - X0 - 0.1, 0.01, 2 * ZB - 0.1, (X0 + X1) / 2, 1.066, 0);
-    box(cabin, X1 - X0 - 0.1, 0.01, 2 * ZB - 0.1, (X0 + X1) / 2, 1.474, 0);
-    for (const sz of [-0.4, 0.4]) {
-      box(seats, 0.12, 0.3, 0.5, 0.62, 1.21, sz);
-      box(seats, 0.1, 0.1, 0.26, 0.6, 1.41, sz);
-    }
-    box(seats, 0.12, 0.28, 1.5, -0.35, 1.2, 0);
-    for (const sz of [-0.5, 0, 0.5]) box(seats, 0.1, 0.09, 0.24, -0.37, 1.39, sz);
-    // боковые окна: заднее, среднее, дверь кабины; между ними — стойки
-    for (const [x0, x1] of [[-2.1, -0.85], [-0.75, 0.25], [0.35, 1.2]]) {
-      for (const s of [-1, 1]) box(glass, x1 - x0, 0.42, 0.016, (x0 + x1) / 2, 1.27, s * 0.85);
-    }
-    // лобовое — с наклоном; салон — сразу за ним
-    const tilt = (g: THREE.BufferGeometry, inset: number) => {
-      g.rotateZ(-0.55);
-      g.translate(L / 2 - 0.88 - Math.cos(0.55) * inset, 1.24 + Math.sin(0.55) * inset, 0);
-      return g;
-    };
-    glass.push(tilt(new THREE.BoxGeometry(0.03, 0.5, W - 0.16), 0));
-    cabin.push(tilt(new THREE.BoxGeometry(0.004, 0.48, W - 0.2), 0.022));
-    box(glass, 0.03, 0.4, W - 0.3, -L / 2 + 0.025, 1.3, 0);   // заднее стекло; торец кузова — x −2,175
-    box(cabin, 0.002, 0.38, W - 0.34, -L / 2 + 0.046, 1.3, 0);
-    box(dark, 0.14, 0.24, W + 0.02, L / 2 - 0.02, 0.48, 0);  // бамперы
-    box(dark, 0.14, 0.24, W + 0.02, -L / 2 + 0.02, 0.48, 0);
-    for (const sx of [1.38, -1.32]) {
-      for (const sz of [-1, 1]) {
-        const wheel = new THREE.CylinderGeometry(0.31, 0.31, 0.2, 14);
-        wheel.rotateX(Math.PI / 2);
-        wheel.translate(sx, 0.31, sz * (W / 2 - 0.08));
-        dark.push(wheel);
-      }
-    }
-    for (const sz of [-0.62, 0.62]) {
-      box(lamps, 0.04, 0.12, 0.3, L / 2 + 0.01, 0.78, sz);
-      box(red, 0.04, 0.3, 0.1, -L / 2 - 0.01, 0.95, sz * 1.18);
-    }
-    box(snowG, L - 1.1, 0.1, W - 0.2, -0.5, 1.63, 0);
-    box(snowG, 0.85, 0.05, W - 0.15, L / 2 - 0.45, 0.98, 0);  // на капоте
-    const place = (list: THREE.BufferGeometry[], mat: THREE.Material, shadow: boolean, hit = shadow): THREE.Mesh => {
-      const g = mergeGeometries(list)!;
-      g.rotateY(-ang);
-      g.translate(cx, y, cz);
-      const m = new THREE.Mesh(g, mat);
-      m.castShadow = shadow;
-      m.receiveShadow = true;
-      this.group.add(m);
-      if (hit) this.raycastTargets.push(m);
-      return m;
-    };
-    place(paint, new THREE.MeshStandardMaterial({ color: 0xe9e9e4, roughness: 0.32, metalness: 0.25 }), true);
-    // стёкла — без индекса, по 36 вершин на окно: каждое бьётся отдельно (Glass.ts)
-    const glassMat = this.surf.shine(new THREE.MeshStandardMaterial({ color: 0x1b222b, roughness: 0.08, metalness: 0.6 }));
-    glassMat.userData.hit = 'glass';
-    const windows = place(glass.map((g) => g.toNonIndexed()), glassMat, false, true);
-    windows.userData.panes = glass.flatMap((_, i) => [i * 36, 36]);
-    windows.userData.tempered = true;
-    // салон — без износа (SceneLight.markWear): снег и грязь «в углах» внутри машины ни к чему; и почти
-    // без отражений неба — карта окружения крышей не заслоняется, пол под скользящим взглядом светлел бы.
-    // Не в склейку статики (noMerge): там общий крашеный материал — с износом и полными отражениями
-    const inside = (list: THREE.BufferGeometry[], color: number, roughness: number) => {
-      const m = new THREE.MeshStandardMaterial({ color, roughness, envMapIntensity: 0.3 });
-      m.userData.noWear = true;
-      place(list, m, false, true).userData.noMerge = true;
-    };
-    inside(cabin, 0x0d0f12, 0.85);
-    inside(seats, 0x3a3d42, 0.8);
-    place(dark, new THREE.MeshStandardMaterial({ color: 0x1c1d20, roughness: 0.7 }), true);
-    place(lamps, new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff2d6, emissiveIntensity: 1.2 }), false);
-    place(red, new THREE.MeshStandardMaterial({ color: 0x8a1010, emissive: 0x6a0808, emissiveIntensity: 1.0 }), false);
-    place(snowG, this.surf.material('snow'), false);
-    for (const c of scanStrips(rectPoly(cx, cz, L, W, ang), y, y + 1.6, 0.3)) this.colliders.push(c);
-  }
-
-  /**
    * Снежные отвалы по краям дороги после чистки (фото с дороги) и мусорный контейнер
    * во дворе у подпорной стенки. Отвалы — сплюснутые эллипсоиды, без коллизий (низкие).
    */
@@ -1214,12 +1111,12 @@ export class Level {
   }
 
   /**
-   * Уличные подвижные предметы (LooseProps.ts): дорожные конусы вдоль фургона со стороны
+   * Уличные подвижные предметы (LooseProps.ts): дорожные конусы вдоль седана со стороны
    * дороги и у въезда во двор, урны на террасе кафе и у газона с шезлонгами. Низ — по
    * рельефу; места — на ровном (на склоне пандуса квадратное основание конуса не ляжет).
    */
   private addStreetLoose(): void {
-    // двор у фургона и въезд — на склонах (пандус, спуск за БК): основание — по нормали земли
+    // двор у седана и въезд — на склонах (пандус, спуск за БК): основание — по нормали земли
     const e = 0.25;
     const put = (kind: LooseSpot['kind'], x: number, z: number, yaw: number) => {
       const gx = (terrainHeight(x + e, z) - terrainHeight(x - e, z)) / (2 * e);
@@ -1227,9 +1124,9 @@ export class Level {
       const l = Math.hypot(gx, 1, gz);
       this.looseSpots.push({ kind, x, y: terrainHeight(x, z), z, yaw, nx: -gx / l, nz: -gz / l });
     };
-    put('cone', -17.78, 4.1, 1.1);
-    put('cone', -18.19, 5.12, 0.3);
-    put('cone', -18.86, 6.79, 0.7);
+    put('cone', -15.95, 4.1, 1.1);
+    put('cone', -16.66, 5.12, 0.3);
+    put('cone', -17.34, 6.24, 0.7);
     put('cone', -24.8, 9.2, 0.5);
     put('cone', -24.9, 11.0, 0.2);
     put('urn', -11.6, -6.6, 0);
@@ -1327,6 +1224,10 @@ export class Level {
     if (sf !== null && sf > 0 && feetY < this.waterYAt(x, z) + 1.8) return sf;
     let h = sf ?? this.baseHeightAt(x, z);
     const step = this.climbStep(x, z, feetY);
+    if (!permanentOnly && feetY > 5.42 && this.buildings.parts[2].stage < 3) {
+      const roof = bathRoofAt(x,z);
+      if (roof <= feetY + .46) h = Math.max(h,roof);
+    }
     for (const c of this.colliders) {
       // Обломки должны приземлиться одинаково и после восстановления сетевого матча.
       if (c.off || (permanentOnly && (c.building !== undefined || c.movable || c.door))) continue;
@@ -1371,6 +1272,37 @@ export class Level {
     return WATER_Y;
   }
 
+  private paneGates: AABB[] = [];
+  openCabinPane(center:THREE.Vector3) {
+    const cut = this.paneGates.filter(c => c.gate && !c.off && Math.abs(center.x-c.gate.x)<.15 && Math.abs(center.z-c.gate.z)<.15);
+    if (!cut.length) return false;
+    for (const c of cut) c.off = true;
+    const rect = {minX:center.x-2,maxX:center.x+2,minZ:center.z-2,maxZ:center.z+2};
+    this.openings.push({cut,pieces:[],passage:null,rect});
+    this.pathDirty.push(rect);
+    this.wallsVersion++;
+    return true;
+  }
+  // Step onto an exposed sill from either side. Stay at floor height after full collapse.
+  vaultHeight(pos:THREE.Vector3) {
+    let y = pos.y;
+    for (const c of this.paneGates) {
+      if (!c.off || (c.gate && (!c.gate.side || c.minY < pos.y-.025)) || c.minY > pos.y+2.01 ||
+          pos.x<c.minX-.62 || pos.x>c.maxX+.62 || pos.z<c.minZ-.62 || pos.z>c.maxZ+.62 ||
+          !this.buildings.parts[c.building!]?.hp) continue;
+      const d = Math.hypot(pos.x-THREE.MathUtils.clamp(pos.x,c.minX,c.maxX),pos.z-THREE.MathUtils.clamp(pos.z,c.minZ,c.maxZ));
+      if (d>=.62) continue;
+      if (c.gate) y=Math.max(y,c.minY);
+      else if(c.minY<=FLOOR_Y+1 && this.buildings.parts[c.building!].stage>0 && pos.y>-.1)
+        y=Math.max(y,FLOOR_Y,c.minY);
+    }
+    return y;
+  }
+  atSill(pos:THREE.Vector3) {
+    return this.paneGates.some(c=>c.off && c.gate?.side && Math.abs(pos.y-c.minY)<.09 &&
+      pos.x>=c.minX-.64 && pos.x<=c.maxX+.64 && pos.z>=c.minZ-.64 && pos.z<=c.maxZ+.64 &&
+      this.buildings.parts[c.building!].hp>0);
+  }
   private climbStep(x: number, z: number, feetY: number) {
     return feetY < this.waterYAt(x, z) - 0.3 && this.swimFloorAt(x, z, WET_MARGIN) !== null ? CLIMB_OUT : STEP_UP;
   }

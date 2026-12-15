@@ -37,6 +37,9 @@ export class ThirdPersonCamera {
   private recoilPitch = 0;
   private recoilYaw = 0;
 
+  firstPerson=false;
+  driving=false;
+  get atEyes() { return this.firstPerson && !this.driving && !this.isOrbiting; }
   private aiming = false;
   private orbiting = false;
   private curDist = C.dist;
@@ -121,7 +124,7 @@ export class ThirdPersonCamera {
   update(dt: number, playerPos: THREE.Vector3, grounded = true): void {
     const k = 1 - Math.exp(-12 * dt);
     const ap = this.aimProfile;
-    this.curDist += ((this.aiming ? ap.dist : C.dist) - this.curDist) * k;
+    this.curDist += ((this.driving ? 6.7 : this.aiming ? ap.dist : C.dist) - this.curDist) * k;
     this.curShoulder += ((this.aiming ? ap.shoulder : C.shoulder) - this.curShoulder) * k;
 
     // отдача отыгрывается за ~50 мс
@@ -133,7 +136,7 @@ export class ThirdPersonCamera {
     this.pitch = THREE.MathUtils.clamp(this.pitch + rp, C.minPitch, C.maxPitch);
     this.yaw += ry;
 
-    const targetFov = this.aiming ? ap.fov : C.fov;
+    const targetFov = this.aiming ? ap.fov : this.atEyes ? 76 : C.fov;
     this.camera.fov += (targetFov - this.camera.fov) * k;
     this.camera.updateProjectionMatrix();
 
@@ -155,9 +158,16 @@ export class ThirdPersonCamera {
     }
     this.previous.copy(playerPos);
     _pivot.copy(playerPos);
-    _pivot.y = this.height + C.height;
+    _pivot.y = this.height + (this.driving ? 1.99 : C.height);
+    if(this.atEyes) {
+      this.followDistance=this.lastDist=0;
+      this.camera.position.copy(_pivot);
+      this.camera.position.y=this.height+(this.level.atSill(playerPos)?1.12:1.62);
+      this.camera.rotation.set(this.pitch,yaw,0,'YXZ');
+      return;
+    }
     _right.set(Math.cos(yaw), 0, -Math.sin(yaw));
-    _pivot.addScaledVector(_right, this.curShoulder);
+    if (!this.driving) _pivot.addScaledVector(_right, this.curShoulder);
 
     // направление от pivot к камере (назад с учётом pitch)
     _back.set(
@@ -170,7 +180,7 @@ export class ThirdPersonCamera {
     this.raycaster.set(_pivot, _back);
     this.raycaster.far = this.curDist + 0.3;
     const hits = this.raycaster.intersectObjects(this.camTargets(), false);
-    const block = hits.find(h => h.object.userData.crate === undefined || h.object.visible);
+    const block = hits.find(h => !(this.driving && h.object.userData.car) && (h.object.userData.crate === undefined || h.object.visible));
     const hitAt = Math.min(block?.distance ?? Infinity, this.terrainHit(this.raycaster.far));
     let dist = this.curDist;
     if (hitAt < Infinity) dist = Math.max(hitAt - 0.25, 0.35);

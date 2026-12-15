@@ -79,6 +79,16 @@ function rotateBoneWorld(bone: THREE.Object3D, axis: THREE.Vector3, angle: numbe
 // Игрок: движение WASD относительно камеры, спринт, прыжок, гравитация,
 // коллизии капсулой, регенерация HP. Персонаж всегда развёрнут по камере.
 export class PlayerController {
+  travel(x: number, y: number, z: number, yaw: number, climbDt = 0) {
+    this.position.set(x,y,z);
+    this.mesh.position.copy(this.position);
+    this.mesh.rotation.y = yaw;
+    this.vy = this.speedNow = 0;
+    this.grounded = !climbDt;
+    if (climbDt) this.remotePose(climbDt,true);
+  }
+  showGear(show:boolean) { if (this.gun) this.gun.group.visible = show && !!this.handBone; }
+
   readonly health = new Health(P.maxHp);
   readonly position = new THREE.Vector3(-10, 0, -16); // площадь у лестницы
   readonly mesh: THREE.Group;
@@ -738,6 +748,8 @@ export class PlayerController {
 
     this.position.x += _dir.x * speed * dt;
     this.position.z += _dir.z * speed * dt;
+    const vault = this.level.vaultHeight(this.position);
+    if (vault > this.position.y && this.vy <= 0) this.position.y = vault;
     this.level.resolveCapsule(this.position, P.radius, P.height);
 
     // прыжок и гравитация
@@ -750,7 +762,9 @@ export class PlayerController {
     const support = this.position.y;
     this.vy -= P.gravity * dt;
     this.position.y += this.vy * dt;
-    const gh = this.level.groundHeightAt(this.position.x, this.position.z, this.grounded ? support : this.position.y);
+    let gh = this.level.groundHeightAt(this.position.x, this.position.z, this.grounded ? support : this.position.y);
+    const sill = this.level.vaultHeight(this.position);
+    if (sill > this.position.y) gh = Math.max(gh,sill);
     if (this.position.y <= gh && this.vy <= 0) {
       this.position.y = gh;
       this.vy = 0;

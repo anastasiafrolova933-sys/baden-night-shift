@@ -272,7 +272,15 @@ export class LooseProps {
     if (this.wallsVer !== this.level.wallsVersion) {
       this.wallsVer = this.level.wallsVersion;
       this.walls = this.level.allColliders().filter((c) => !c.off);
-      for (const b of this.bodies) this.gatherNear(b);
+      for (const b of this.bodies) {
+        this.gatherNear(b);
+        // Плита этажа могла исчезнуть под спящим предметом.
+        if (!b.awake && this.level.groundHeightAt(b.p.x,b.p.z,b.lo) < b.lo - .06) {
+          this.wake(b);
+          b.grounded = false;
+          b.w.set(.68,0,.37);
+        }
+      }
     }
     dt = Math.min(dt, 1 / 30);
     this.time += dt;

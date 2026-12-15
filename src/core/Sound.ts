@@ -71,6 +71,34 @@ export class Sound {
   get ready(): boolean { return this.ctx?.state === 'running'; }
 
   /** Контекст и общий выход — для фона и музыки (Ambience, Music). null — звук ещё не включён кликом. */
+  private motor?: {hum:OscillatorNode; buzz:OscillatorNode; mix:GainNode};
+  engine(on:boolean,speed:number) {
+    const ctx=this.ctx;
+    if(!ctx || !this.master) return;
+    if(!on) {
+      if(!this.motor) return;
+      const {mix,hum,buzz}=this.motor;
+      mix.gain.setTargetAtTime(0,ctx.currentTime,.05);
+      hum.stop(ctx.currentTime+.25);
+      buzz.stop(ctx.currentTime+.25);
+      this.motor=undefined;
+      return;
+    }
+    if(!this.motor) {
+      const hum=ctx.createOscillator(), buzz=ctx.createOscillator(), mix=ctx.createGain();
+      const lp=ctx.createBiquadFilter(); lp.frequency.value=245;
+      hum.type='triangle'; buzz.type='sawtooth';
+      mix.gain.value=0;
+      hum.connect(mix); buzz.connect(lp).connect(mix); mix.connect(this.master);
+      hum.start(); buzz.start();
+      this.motor={hum,buzz,mix};
+    }
+    const {mix,hum,buzz}=this.motor, v=Math.abs(speed);
+    const hz=46+Math.sqrt(v)*14+v%6*4, now=ctx.currentTime;
+    hum.frequency.setTargetAtTime(hz,now,.082);
+    buzz.frequency.setTargetAtTime(hz*1.508,now,.071);
+    mix.gain.setTargetAtTime(.087+.005*v,now,.09);
+  }
   get context(): AudioContext | null { return this.ctx; }
   get output(): GainNode | null { return this.master; }
 

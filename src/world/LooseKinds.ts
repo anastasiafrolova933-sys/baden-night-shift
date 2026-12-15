@@ -9,7 +9,7 @@ import type { Surfaces } from './Surfaces';
 // стоит на полу, упирается в стены и опрокидывается. Размеры — те же, что были у
 // неподвижной мебели крыла (Wing.ts) и летнего кафе (Level.buildTerrace).
 
-export type LooseKindId = 'cafeChair' | 'whiteChair' | 'barStool' | 'wetSign' | 'terraceChair' | 'cone' | 'urn' | 'pail' | 'flask';
+export type LooseKindId = 'cafeTable' | 'roundTable' | 'barTable' | 'cafeChair' | 'whiteChair' | 'barStool' | 'wetSign' | 'terraceChair' | 'cone' | 'urn' | 'pail' | 'flask';
 
 /**
  * Где стоит предмет: низ на высоте y, поворот yaw вокруг вертикали (как rotateY); nx, nz —
@@ -135,6 +135,29 @@ function whiteChair(): LooseKind {
 }
 
 /** Барный табурет: тяжёлое чёрное основание, стальная стойка, круглое сиденье. */
+function cafeTable(id:'cafeTable'|'roundTable'|'barTable'): LooseKind {
+  const long=id==='barTable', round=id==='roundTable';
+  const w=long?1.3:.4,d=long?.35:.4, h=long?1.06:.76;
+  const iron=0x20232b, enamel=0xe6ded4;
+  const parts=[round ? cyl(.45,.45,.04,h-.04,28,enamel) : box(w*2,.04,d*2,0,h-.02,0,enamel)];
+  if(long) {
+    for(const i of [-1,1]) {
+      parts.push(box(.065,h-.06,.085,1.15*i,h/2,0,iron));
+      parts.push(box(.17,.04,.54,1.15*i,.02,0,iron));
+    }
+    parts.push(box(2.3,.04,.04,0,.23,0,iron));
+  } else {
+    parts.push(cyl(.043,.043,h-.05,.02,12,iron),cyl(.25,.26,.033,0,20,iron));
+  }
+  return {
+    id,geo:mergeGeometries(parts)!,
+    mat:tag(new THREE.MeshStandardMaterial({vertexColors:true,roughness:.48,emissive:0x15120f}),'wood',0xb7ae9f),
+    mass:long?26:11, com:[0,h*.53,0], inertia:long?[4,14,16]:[1.65,1.17,1.65],
+    pts:[...(long?quad(1.2,0,.27):ring(.25,0,8)),...(round?ring(.45,h,10):quad(w,h,d))],
+    r:long?.52:.35, mu:.62,bounce:.09,knock:'wood',shadow:false,
+  };
+}
+
 function barStool(): LooseKind {
   return {
     id: 'barStool',
@@ -284,6 +307,9 @@ function poolProp(flask: boolean): LooseKind {
 /** Все виды (геометрия строится один раз). */
 export function buildLooseKinds(surf: Surfaces): Record<LooseKindId, LooseKind> {
   return {
+    roundTable:cafeTable('roundTable'),
+    barTable:cafeTable('barTable'),
+    cafeTable:cafeTable('cafeTable'),
     cafeChair: cafeChair(),
     whiteChair: whiteChair(),
     barStool: barStool(),

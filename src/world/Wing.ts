@@ -498,12 +498,7 @@ export function buildWing(surf: Surfaces): WingResult {
       const cx = A[0] + d[0] * s + n[0] * 1.25;
       const cz = A[1] + d[1] * s + n[1] * 1.25;
       const ang = Math.atan2(n[0], n[1]);
-      part(IN, M.tableWhite, 0.8, 0.04, 0.8, 0, F + 0.73, 0, cx, cz, ang);
-      part(IN, M.black, 0.08, 0.72, 0.08, 0, F + 0.36, 0, cx, cz, ang);
-      part(IN, M.black, 0.5, 0.03, 0.5, 0, F + 0.015, 0, cx, cz, ang);
-      // коллайдер — квадрат, вписанный в повёрнутую (~36°) столешницу: описанный (±0,55)
-      // накрывал стулья по бокам, а они с 06.12.2026 подвижные и упираются в коллайдеры
-      addCol(cx - 0.29, cx + 0.29, F, F + 0.75, cz - 0.29, cz + 0.29);
+      loose.push({kind:'cafeTable',x:cx,y:F,z:cz,yaw:ang});
       for (const sgn of [-1, 1]) {
         const px = cx + d[0] * 0.62 * sgn;
         const pz = cz + d[1] * 0.62 * sgn;
@@ -517,12 +512,7 @@ export function buildWing(surf: Surfaces): WingResult {
       [37.0, -27.8, [30, 100, 170]], [27.2, -22.8, [30, 150, 270]],
     ];
     for (const [cx, cz, angles] of rounds) {
-      cyl(IN, M.tableWhite, 0.45, 0.04, cx, F + 0.73, cz, 28);
-      cyl(IN, M.black, 0.04, 0.73, cx, F, cz, 8);
-      cyl(IN, M.black, 0.26, 0.03, cx, F, cz, 16);
-      // ±0,38 вместо описанного ±0,45: углы квадрата задевали подвижные стулья; персонаж
-      // (радиус ~0,35) к круглой столешнице всё равно не подходит ближе её края
-      addCol(cx - 0.38, cx + 0.38, F, F + 0.75, cz - 0.38, cz + 0.38);
+      loose.push({kind:'roundTable',x:cx,y:F,z:cz,yaw:0});
       for (const deg of angles) {
         const a = (deg * Math.PI) / 180;
         const px = cx + Math.cos(a) * 0.74;
@@ -531,10 +521,7 @@ export function buildWing(surf: Surfaces): WingResult {
       }
     }
     // высокий стол с барными стульями
-    box(IN, M.tableWhite, 25.3, 27.9, F + 1.02, F + 1.06, -20.75, -20.05, { shadow: false });
-    for (const x of [25.45, 27.75]) box(IN, M.black, x - 0.03, x + 0.03, F, F + 1.02, -20.45, -20.35, { shadow: false });
-    box(IN, M.black, 25.45, 27.75, F + 0.2, F + 0.24, -20.42, -20.38, { shadow: false });
-    addCol(25.3, 27.9, F, F + 1.06, -20.75, -20.05);
+    loose.push({kind:'barTable',x:26.6,y:F,z:-20.4,yaw:0});
     // барные табуреты — подвижные (LooseProps.ts)
     for (const x of [25.7, 26.6, 27.5]) for (const z of [-19.6, -21.2]) loose.push({ kind: 'barStool', x, y: F, z, yaw: 0 });
     // бирюзовые полотна под потолком, золотые «рыбы» из проволоки, чёрные трубки-светильники

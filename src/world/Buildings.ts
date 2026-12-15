@@ -86,7 +86,7 @@ export class Buildings {
     for (const c of this.level.obstacles) {
       // Сквозь выбитое окно можно идти, но можно и продолжить разрушение в том же ракурсе.
       if (c.off && !(c.fall && c.building !== undefined && this.parts[c.building].hp)) continue;
-      if (c.movable || c.maxY < origin.y - 5 || c.minY > origin.y + 8) continue;
+      if ((c.movable && !c.car) || c.maxY < origin.y - 5 || c.minY > origin.y + 8) continue;
       if (origin.x + best < c.minX || origin.x - best > c.maxX || origin.z + best < c.minZ || origin.z - best > c.maxZ) continue;
       const pad = c.building === undefined ? 0 : 0.26;
       min.set(c.minX - pad, c.minY, c.minZ - pad);
@@ -95,7 +95,7 @@ export class Buildings {
       const distance = this.point.distanceTo(origin);
       if (distance >= best) continue;
       best = distance;
-      id = c.building ?? -1;
+      id = c.car && this.level.car.hp ? this.level.car.id : (c.building ?? -1);
       hit.copy(this.point);
     }
     return id;
@@ -160,6 +160,28 @@ export class Buildings {
     this.level.pathDirty.push({ minX: x - r, maxX: x + r, minZ: z - r, maxZ: z + r });
   }
 
+  // Только контакт с падающей геометрией. Радиус корпуса служит лишь для быстрого отсева.
+  private crushBox = new THREE.Box3();
+  private tri = new THREE.Triangle();
+  private contact(f: Fragment, feet: THREE.Vector3) {
+    const {x,y,z} = feet;
+    const box = this.crushBox;
+    box.min.set(x-.32,y+.18,z-.32);
+    box.max.set(x+.32,y+1.69,z+.32);
+    const a = f.position.array, src = f.saved!;
+    const tri = this.tri;
+    for (let j=f.start, i=0; i<f.length; i+=9, j+=9) {
+      // Статичные полы, мелкие крепления и предметы на уровне ног не считаются.
+      if (Math.max(src[i+1],src[i+4],src[i+7]) < y+.84 ||
+          Math.max(a[j+1],a[j+4],a[j+7]) < box.min.y || Math.min(a[j+1],a[j+4],a[j+7]) > box.max.y ||
+          Math.max(a[j],a[j+3],a[j+6]) < box.min.x || Math.min(a[j],a[j+3],a[j+6]) > box.max.x ||
+          Math.max(a[j+2],a[j+5],a[j+8]) < box.min.z || Math.min(a[j+2],a[j+5],a[j+8]) > box.max.z) continue;
+      tri.a.fromArray(a,j); tri.b.fromArray(a,j+3); tri.c.fromArray(a,j+6);
+      if (tri.getArea() > .045 && box.intersectsTriangle(tri)) return true;
+    }
+    return false;
+  }
+
   private collapse(part: Parts, t: number) {
     part.progress = t;
     const base = part.spec.base, fall = t * t;
@@ -195,9 +217,21 @@ export class Buildings {
     }
   }
 
-  update(dt: number) {
-    for (const part of this.parts) if (part.progress < 1)
-      this.collapse(part, Math.min(1, part.progress + dt / 0.72));
+  update(dt: number, feet?: THREE.Vector3): number {
+    let crushed = -1;
+    for (const part of this.parts) {
+      if (part.progress >= 1) continue;
+      const {x,z,radius} = part.spec;
+      const near = feet && part.stage >= 3 && Math.hypot(feet.x-x,feet.z-z) < radius+2;
+      const end = Math.min(1,part.progress + dt/.72);
+      // Дробим крупный шаг, чтобы крыша не пролетела сквозь персонажа при низком FPS.
+      do {
+        this.collapse(part, near ? Math.min(end, part.progress + .035) : end);
+        if (near && part.progress > .18 && part.progress < 1 && crushed < 0 &&
+          part.spans.some(f => f.stage === part.stage && this.contact(f,feet!))) crushed = part.id;
+      } while (part.progress < end);
+    }
+    return crushed;
   }
 
   reset() {

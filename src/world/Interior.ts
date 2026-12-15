@@ -52,9 +52,9 @@ export class Batch {
       this.parts.set(mat, e);
     }
     const m = mat as THREE.MeshStandardMaterial;
-    if (m.userData.hit === 'glass' && !m.map && geo.type === 'BoxGeometry') e.geos.push(...splitPane(geo as THREE.BoxGeometry));
+    if (m.userData.hit === 'glass' && !m.userData.cabinPane && !m.map && geo.type === 'BoxGeometry') e.geos.push(...splitPane(geo as THREE.BoxGeometry));
     else e.geos.push(geo.index ? geo.toNonIndexed() : geo);
-    e.solid ||= solid;
+    e.solid ||= solid || !!m.userData.cabinPane;
     e.shadow ||= shadow;
   }
 
@@ -84,6 +84,7 @@ export class Batch {
           start += n;
         }
         mesh.userData.panes = panes;
+        if (mat.userData.cabinPane) mesh.userData.cabinPane = true;
       }
       group.add(mesh);
       if (e.solid) raycast.push(mesh);

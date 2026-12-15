@@ -80,6 +80,7 @@ export class Weapon {
 
   readonly rivals: THREE.Object3D[] = [];
   onTag?: (id: number) => void;
+  onCar?: () => void;
   onCrate?: (id: number) => void;
   private tagged = new Set<number>();
 
@@ -286,6 +287,10 @@ export class Weapon {
     const ray = ++this.rayId;
     const struck = new Set<Zombie>();
     for (const h of hits) {
+      if (h.object.userData.car && !this.tagged.has(-1)) {
+        this.tagged.add(-1);
+        this.onCar?.();
+      }
       const {rival, crate} = h.object.userData;
       if (rival !== undefined || crate !== undefined) {
         if (!h.object.visible) continue;

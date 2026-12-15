@@ -6,7 +6,7 @@ import { flightTime } from '../world/BuildingList';
 import { addLamp, SceneLamp } from '../world/SceneLight';
 
 // Выдвижной модуль игрового персонажа. Все цвета сведены в один меш.
-function shoulderPod() {
+export function shoulderPod() {
   const parts: THREE.BufferGeometry[] = [];
   function panel(tint: number, x: number, y: number, z: number, w: number, h: number, d: number, twist = 0) {
     const geo = new RoundedBoxGeometry(w,h,d,1,.018).rotateZ(twist).translate(x,y,z);

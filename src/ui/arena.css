@@ -1,6 +1,11 @@
 [hidden] {
   display: none !important;
 }
+body.driving #btn-fire,body.driving #btn-reload,body.driving #btn-aim,body.driving #btn-weapon,
+body.driving #pov,body.driving #crosshair,body.driving #keys {display:none!important}
+body.driving #door-hint { top:auto; bottom:14%; padding:8px 14px; background:#0c1629c9; border-radius:9px; }
+body.driving #btn-jump { right:36px; bottom:115px; }
+body.walking #overlay:not(.start) #overlay-stats { display:none }
 #rpg {
   position: absolute;
   bottom: 12%;
@@ -342,13 +347,8 @@ dialog .sun {
   margin-top: 20px;
 }
 #overlay #walk-actions,
-body.walking #btn-fire,
-body.walking #btn-aim,
-body.walking #btn-weapon,
-body.walking #btn-reload,
 body.walking #topbar,
 body.walking #bottombar,
-body.walking #crosshair,
 body.walking #keys,
 body.walking #overlay-sub,
 body.walking #mission-fill {
@@ -866,4 +866,23 @@ body.touch #results {
   #modes small {
     display: none;
   }
+}
+#pov { display:none; position:absolute; pointer-events:auto; top:54px; right:10px; padding:8px; z-index:3; }
+body.touch #pov { display:block }
+#wmenu #wm-grid { display:grid; width:min(100%,1380px); max-width:none; grid-template-columns:repeat(6,minmax(0,1fr)); gap:10px; box-sizing:border-box }
+#wm-grid .wm-card { width:auto; min-width:0 }
+.wm-pod { display:grid; place-items:center; color:#ffd18b }
+.wm-pod svg { height:80%; width:auto; max-width:76px; transform:rotate(27deg) }
+@media(max-width:1100px) {
+  #wmenu #wm-grid { grid-template-columns:repeat(3,minmax(0,1fr)); max-width:710px }
+  #wmenu .wm-card { padding:8px }
+  #wmenu .wm-stats { display:none }
+  #wmenu .wm-img { height:62px }
+}
+@media(max-width:610px),(max-height:590px) {
+  #wmenu { overflow-y:auto; justify-content:safe center; gap:9px }
+  #wmenu #wm-grid { padding:0 8px; gap:6px; grid-template-columns:repeat(3,minmax(0,1fr)) }
+  #wmenu .wm-img { height:38px; margin-top:13px }
+  #wmenu .wm-name { font-size:12px }
+  #wmenu .wm-desc, #wmenu .wm-foot, #wmenu .wm-stats, #wmenu .wm-badge { display:none }
 }

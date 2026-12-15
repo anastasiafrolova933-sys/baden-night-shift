@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Buildings } from './Buildings';
 import { firstBarn, lodge, firstContainer, buildings } from './BuildingList';
-import { Kit, rectPoly, type P2 } from './Kit';
+import { Kit, type P2 } from './Kit';
 import { finishBarn } from './BarnFinish';
 import { CabinDetails } from './CabinDetails';
 import { windrow } from './Powder';
@@ -467,6 +467,16 @@ export class Resort {
     this.drift(x, y, z, .69, .21, .53);
   }
   // Локальная ось +Z направлена с веранды к дорожке. Восточные дома развёрнуты к пляжу.
+  // Each pane owns its own collision strips, including rotated container façades.
+  private pane(a: P2, b: P2, bottom: number, top: number, side = false) {
+    const k = this.k, start = k.colliders.length;
+    k.segCollide(a, b, bottom, top, .055, 1);
+    const gate = {x:(a[0]+b[0])/2, z:(a[1]+b[1])/2, side};
+    for (let i=start;i<k.colliders.length;i++) k.colliders[i].gate = gate;
+  }
+  private frontage(at:(u:number,v:number)=>P2, u:number, v:number, w:number, bottom:number, top:number) {
+    for (let i=-2; i<=2; i++) this.pane(at(u+(i-.5)*w/5,v),at(u+(i+.5)*w/5,v),bottom,top);
+  }
   private house(x: number, z: number, y: number, quarter: number, id: number, log = false) {
     const k = this.k,
       ang = (quarter * Math.PI) / 2,
@@ -495,9 +505,17 @@ export class Resort {
     const floor = 0.63;
     const wall = id ? this.wall : this.timber;
     // Контур дома оставляем прежним. За порталом — ниша глубиной 1,5 м.
-    const [cx, cz] = at(0, -.85);
-    k.addCol(cx - (c ? w : 3.05), cx + (c ? w : 3.05), y + .51, y + roof, cz - (c ? 3.05 : w), cz + (c ? 3.05 : w));
-    box(wall, 0, .51, -1.65, w * 2, roof - .51, 4.5, true);
+    box(wall, 0, .51, -3.78, w * 2, roof - .51, .24, true);
+    box(this.wood, 0, .5, -.72, w * 2 - .64, .13, 6, true);
+    this.frontage(at,0,2.28,w*2-.64,y+floor,y+3.12);
+    for (const i of [-1,1]) {
+      const u = i * (w-.16);
+      box(wall, u, .51, -3.085, .32, roof-.51, 1.15, true);
+      box(wall, u, .51, .205, .32, roof-.51, .79, true);
+      box(wall, u, .51, -1.35, .32, .7, 2.32);
+      box(wall, u, 2.67, -1.35, .32, roof-2.67, 2.32);
+      this.pane(at(i*(w+.085),-2.51),at(i*(w+.085),-.19), y+1.21,y+2.67,true);
+    }
     for (const i of [-1, 1]) {
       box(wall, i * (w - .16), .51, 1.4, .32, roof - .51, 1.6, true);
       box(this.post, i * (w - .09), .56, 2.23, .18, roof - .56, .17);
@@ -505,9 +523,20 @@ export class Resort {
       box(this.roof, i * (w + .025), roof - .11, -.83, .16, .15, 6.38);
     }
     box(this.timber, 0, 3.12, 1.39, w * 2 - .64, roof - 3.12, 1.62);
-    box(this.wood, 0, .48, 1.39, w * 2 - .64, .15, 1.62);
-    box(this.recess, 0, .63, .645, w * 2 - .64, 2.53, .07);
-    this.details.lounge(box, id, 0, 2.28, .63, w * 2 - .64, 2.49);
+    this.details.lounge(box, id, 0, 2.28, .63, w * 2 - .64, 2.49, 4.36);
+    // Warm inner lining, clear of the two opposite window openings.
+    box(this.wood,0,roof-.045,-.72,w*2-.6,.044,5.96);
+    for(const i of [-1,1]) {
+      const u=i*(w-.335);
+      box(this.timber,u,.63,-3.085,.035,roof-.63,1.15);
+      box(this.timber,u,.63,1.00,.035,roof-.63,2.38);
+      box(this.timber,u,.63,-1.35,.035,.58,2.32);
+      box(this.timber,u,2.67,-1.35,.035,roof-2.67,2.32);
+      box(this.post,u,1.15,-1.35,.32,.06,2.36);
+    }
+    const sign=id%2?1:-1;
+    k.segCollide(at(-1.6*sign,-2.96),at(.57*sign,-2.96),y+.63,y+1.24,.65);
+    k.segCollide(at(.85*sign,-2.99),at(1.88*sign,-2.99),y+.63,y+1.22,.55,2);
     this.s.windows.add(log ? lodge : firstBarn + id - 1, at(0, 2.28),
       (log ? COURT_Y : y) + 1.875, [s, c], w * 2 - .64, 2.49);
     if (id === 1) {
@@ -535,7 +564,7 @@ export class Resort {
       box(this.steel, 1.62 * i, roof - 0.32, 3.14, 0.058, 0.7, 0.058);
       this.glow(bulb.x, bulb.y, bulb.z, id === 1 ? .11 : .133);
       // Боковое окно с металлической коробкой, отливом и тонкой шапкой снега.
-      box(this.steel, i * (w + .035), 1.18, -1.35, .086, 1.53, 2.47);
+      for (const edge of [-2.54,-.16]) box(this.steel, i*(w+.035),1.18,edge,.086,1.53,.08);
       box(this.window, i * (w + .085), 1.255, -1.35, .035, 1.38, 2.32);
       this.s.sides.add(log ? lodge : firstBarn + id - 1, at(i * (w + .085), -1.35),
         (log ? COURT_Y : y) + 1.945, [c*i, -s*i], 2.32, 1.38);
@@ -544,7 +573,10 @@ export class Resort {
       box(this.post, i * (w + .085), 2.68, -1.35, .24, .076, 2.61);
     }
     if (log) for (let i = 0; i < 19; i++) {
-      for (const sign of [-1, 1]) box(this.wood, sign * w, .65 + i * .24, -.86, .17, .17, 6.15);
+      for (const sign of [-1, 1]) {
+        if (i<3 || i>8) box(this.wood, sign*w,.65+i*.24,-.86,.17,.17,6.15);
+        else for (const v of [-3.23,1]) box(this.wood,sign*w,.65+i*.24,v,.17,.17,v<0?1.39:2.37);
+      }
     }
     for (let i = -2; i <= 2; i++) {
       const t = i * 1.09;
@@ -667,23 +699,27 @@ export class Resort {
     cream.metalness = .18;
     b(this.wood, 0, 0, 0.98, 9.82, 0.54, 5.57, true);
     b(this.frosty, 0, 0.54, 2.7, 9.8, 0.06, 2.14, true);
-    const [cx, cz] = at(0, 0);
-    k.polyCollide(rectPoly(cx, cz, 9.66, 3.54, -yaw), .54, 3.23);
-    b(cream, 0, .54, -.787, 9.66, 2.69, 1.966, true);
-    b(cream, -3.29, .54, .983, 3.08, 2.69, 1.574, true);
-    b(cream, 4.33, .54, .983, 1, 2.69, 1.574, true);
-    b(cream, 1.04, 2.94, .983, 5.58, .29, 1.574);
-    b(this.wood, 1.04, .54, .983, 5.58, .07, 1.574);
-    b(this.recess, 1.04, .61, .22, 5.58, 2.33, .044);
-    this.details.lounge(b, id, 1.04, 1.84, .61, 5.58, 2.33);
+    b(cream, 0, .54, -1.68, 9.66, 2.69, .18, true);
+    for (const i of [-1,1]) {
+      b(cream,i*4.74,.54,-1.23,.18,2.69,.74,true);
+      b(cream,i*4.74,.54,.91,.18,2.69,.10,true);
+      b(cream,i*4.74,.54,0,.18,.72,1.72);
+      b(cream,i*4.74,2.73,0,.18,.5,1.72);
+      this.pane(at(i*4.886,-.86),at(i*4.886,.86),1.26,2.73,true);
+    }
+    b(cream, -3.29, .54, 1.365, 3.08, 2.69, .81, true);
+    b(cream, 4.33, .54, 1.365, 1, 2.69, .81, true);
+    b(cream, 1.04, 2.94, 1.365, 5.58, .29, .81);
+    b(this.wood, 0, .54, .12, 9.38, .07, 3.44, true);
+    this.frontage(at,1.04,1.84,5.58,.61,2.94);
+    this.details.lounge(b, id, 1.04, 1.84, .61, 5.58, 2.33, 1.80);
     this.s.windows.add(firstContainer + cabins.length - id, at(1.04, 1.84), COURT_Y + 1.775,
       [Math.sin(yaw), Math.cos(yaw)], 5.58, 2.33);
     for (const u of [-4.84, 4.84]) {
       for (const v of [-1.74, 1.74]) b(this.steel, u, .54, v, .077, 2.66, .117);
       b(this.post, u, 1.15, 0, .26, .091, 2.02);
       b(this.steel, u, 2.75, 0, .19, .085, 2.03);
-      b(this.recess, u, 1.25, 0, 0.044, 1.5, 1.87);
-      b(this.steel, u, 1.25, 0, 0.075, 1.5, 1.87);
+      for (const v of [-.9,.9]) b(this.steel, u, 1.25, v, .075, 1.5, .08);
       b(this.window, u + Math.sign(u) * 0.046, 1.32, 0, 0.03, 1.36, 1.72);
       const side = Math.sign(u);
       this.s.sides.add(firstContainer + cabins.length - id, at(u + side * .046, 0), COURT_Y + 2,

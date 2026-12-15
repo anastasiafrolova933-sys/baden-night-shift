@@ -1,6 +1,9 @@
 // Проверка физики без WebGL. Заглушки нужны только для загрузки текстур и экрана запуска.
 import assert from 'node:assert/strict';
-import { Vector3 } from 'three';
+import { Glass } from '../src/systems/Glass';
+import { Vehicle } from '../src/systems/Vehicle';
+import { Ladder } from '../src/systems/Ladder';
+import { Raycaster, Vector3 } from 'three';
 import { Level } from '../src/world/Level';
 import { Demolition } from '../src/systems/Demolition';
 import { FlowField } from '../src/world/FlowField';
@@ -30,6 +33,99 @@ flow.update(1, new Vector3(-10, 0, -16));
 const camera = { yaw: 0, pitch: 0, isAiming: false };
 const input = { touchMove: { x: 0, z: 0 }, wasPressed: () => false, isDown: () => false };
 const avatar = new PlayerController(input, camera, level);
+level.group.updateMatrixWorld(true);
+const glass=new Glass(level.group,level,dummy,dummy,dummy,new Vector3(),true);
+const panes=glass.panes.filter(p=>p.mesh.userData.cabinPane);
+assert(panes.length>=27*7);
+const shot=(x,y,z,dx,dz)=>{
+  const dir=new Vector3(dx,0,dz),ray=new Raycaster(new Vector3(x,y,z),dir);
+  ray.layers.enableAll();
+  const hits=ray.intersectObjects(level.raycastTargets,false);
+  assert(hits[0].object.userData.cabinPane,'nearest surface '+hits[0].point.toArray());
+  assert.equal(glass.hit(hits[0],dir,5,1),2);
+};
+const driveInput=(x,z,t)=>{
+  input.touchMove.x=x; input.touchMove.z=z;
+  for(let i=0;i<60*t;i++) avatar.update(1/60);
+};
+for(const ordinary of [true,false]) {
+  avatar.reset();
+  avatar.travel(58,3.63,-60.36,0);
+  driveInput(0,-1,.4);
+  assert(avatar.position.z>-61.62);
+  if(ordinary) shot(58,5.1,-60.36,0,-1);
+  else level.buildings.damage(7,3);
+  assert.equal(level.buildings.parts[7].cols.filter(c=>c.gate&&c.off).length,ordinary?1:7);
+  driveInput(0,-1,.64);
+  assert(avatar.position.z < -62.6 && avatar.position.y>3.59,'front '+avatar.position.toArray());
+  avatar.travel(62.48,2.85,-64.84,0);
+  if(ordinary) {
+    driveInput(-1,0,.4);
+    assert(avatar.position.x>61.2);
+    shot(62.48,4.52,-64.84,-1,0);
+  }
+  driveInput(-1,0,1.05);
+  assert(avatar.position.x < 60.5 && avatar.position.y>3.59,'side '+avatar.position.toArray());
+  glass.reset();
+  level.buildings.reset();
+}
+for(const p of panes) {
+  glass.sync(glass.panes.indexOf(p));
+  if(!p.opened && level.buildings.parts.slice(7).some(b=>b.meshes.includes(p.mesh)) && p.hu>.4) throw Error('missing gate '+p.c.toArray());
+}
+assert.equal(panes.filter(p=>p.opened).length,189);
+glass.reset();
+console.log('PASS',panes.length,'independent panes, intact/shot/RPG entrance, sill, reset');
+avatar.reset();
+avatar.travel(-5.3,0,-42.9,0);
+level.buildings.damage(0,3);
+driveInput(0,1,.65);
+assert(avatar.position.z>-41.4,'ABK window '+avatar.position.toArray());
+level.buildings.reset();
+level.buildings.damage(7,1);
+assert.equal(level.buildings.update(.76,new Vector3(58,3.63,-63)),7);
+level.buildings.reset();
+level.buildings.damage(7,1);
+assert.equal(level.buildings.update(.76,new Vector3(63,3,-61)),-1);
+level.buildings.reset();
+level.loose.attach(level,dummy,dummy,new Vector3());
+const chairs=level.loose.debugInfo();
+level.buildings.damage(1,0);
+for(let i=0;i<120;i++) level.loose.update(1/60,[]);
+const fallen=level.loose.debugInfo().filter((b,i)=>chairs[i].y-b.y>.7);
+assert.equal(fallen.filter(b=>b.kind.endsWith('Table')).length,10);
+assert(fallen.some(b=>b.kind==='barStool') && fallen.some(b=>b.kind==='cafeChair'));
+console.log('PASS',fallen.length,'objects fell, including 10 café tables');
+level.buildings.reset(); level.loose.reset();
+const game={level,camera,input,player:avatar,sound:dummy,effects:dummy,arena:{active:false}};
+const ladder=new Ladder(game);
+avatar.travel(-11.98,-2,-4.93,0);
+driveInput(0,0,.5);
+assert(ladder.hint,'bottom '+avatar.position.toArray());
+ladder.begin(); ladder.update(4);
+driveInput(0,0,.3);
+assert(avatar.position.y>5.5 && ladder.hint,'roof '+avatar.position.toArray());
+ladder.begin(); ladder.update(4);
+driveInput(0,0,.3);
+assert(avatar.position.y<1.6 && ladder.hint,'return '+avatar.position.toArray());
+const vehicle=new Vehicle(game);
+avatar.travel(-20.7,-2,2.9,0);
+driveInput(0,0,.5);
+assert(vehicle.hint,'vehicle '+avatar.position.toArray());
+vehicle.toggle();
+input.touchMove.z=-1;
+for(let i=0;i<60;i++) vehicle.update(1/60,true);
+assert(avatar.position.z>5,'driving '+avatar.position.toArray());
+assert(level.car.tracks.count>10);
+vehicle.toggle();
+assert(!vehicle.driving && avatar.position.distanceTo(level.car.group.position)>1.4);
+vehicle.damage(0,true);
+assert(!vehicle.hint && !level.car.hp);
+vehicle.reset();
+assert.equal(level.car.tracks.count,0);
+camera.yaw=0;
+input.touchMove.z=0;
+console.log('PASS falling furniture, lethal roof contact, safe exterior, climb/descend, drive, exit and wreck');
 assert.equal(level.pools.filter((p) => p.base === 2.8).length, 3);
 assert.equal(level.waterYAt(56.4, 2.7), level.waterY);
 // ДК №14 открывает дугу, обращённую верандами к пляжу.

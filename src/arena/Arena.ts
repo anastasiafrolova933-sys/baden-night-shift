@@ -19,7 +19,8 @@ const messages: Record<string, string> = {
   stale: 'Это подключение уже заменено. Попробуйте войти снова.',
   invalid: 'Обновите страницу. Версия игры не совпадает с версией сервера.',
 };
-type World = { buildings?: number[]; panes: number[]; doors: [string, boolean][]; crates: number[] };
+import type { CarState } from '../systems/Vehicle';
+type World = { car?:CarState; buildings?: number[]; panes: number[]; doors: [string, boolean][]; crates: number[] };
 export type Update = Partial<World & Frame> & {
   position?: [number, number, number];
   hello?: number;
@@ -109,6 +110,8 @@ export class Arena {
       this.send({ rpg: true, pulse: [id, x, y, z] });
       return true;
     };
+    g.vehicle.onRide=(ride)=>this.send({ride});
+    g.weapon.onCar=()=>this.active ? this.send({dent:true}) : g.vehicle.damage(Math.max(0,g.level.car.hp-1));
     g.weapon.onCrate = (crate) => (this.active ? this.send({ crate }) : g.cover.hit(crate));
     g.glass.onBreak = (pane) => this.send({ pane });
     g.level.doors.onChange = (door, open) => this.send({ door, open });
@@ -147,6 +150,13 @@ export class Arena {
     }
   }
 
+  private sentCrush=0;
+  crushed(id:number) {
+    if(!this.down && this.sentCrush!==this.life) {
+      this.sentCrush=this.life;
+      this.send({crushed:id});
+    }
+  }
   private send(m: Record<string, unknown>) {
     this.link?.send({ ...m, life: this.life });
   }
@@ -183,7 +193,7 @@ export class Arena {
       packet: (m) => this.receive(m),
       position: () => {
         const p = this.g.player.position;
-        return { life: this.life, pos: [p.x, p.y, p.z, this.g.camera.yaw].map((v) => +v.toFixed(3)) };
+        return { life: this.life, driving:this.g.vehicle.driving, pos: [p.x, p.y, p.z, this.g.vehicle.driving ? this.g.level.car.group.rotation.y : this.g.camera.yaw].map((v) => +v.toFixed(3)) };
       },
     });
     this.link.start();
@@ -205,6 +215,7 @@ export class Arena {
     this.send({ ready: true });
   }
   private syncWorld() {
+    if(this.world.car) this.g.vehicle.sync(this.world.car,this.id,true);
     this.world.crates.forEach((v, i) => this.g.cover.hit(i, v, true));
     this.world.panes.forEach((v) => this.g.glass.sync(v));
     this.world.doors.forEach(([key, open]) => this.g.level.doors.sync(key, open));
@@ -230,6 +241,10 @@ export class Arena {
         this.g.input.fireHeld = this.g.input.aimHeld = false;
       }
     }
+    if(m.car && m.hello===undefined) {
+      if(this.active) this.g.vehicle.sync(m.car,this.id);
+      else this.world.car=m.car;
+    }
     if (m.pane !== undefined) {
       if (this.active) this.g.glass.sync(m.pane);
       else this.world.panes.push(m.pane);
@@ -250,7 +265,10 @@ export class Arena {
     }
     if (!this.active || this.done) return;
     const g = this.g;
-    if (m.warp) g.player.position.set(...m.warp);
+    if (m.warp) {
+      g.player.position.set(...m.warp);
+      if(g.vehicle.driving) g.level.car.move(m.warp[0],m.warp[2],g.level.car.group.rotation.y);
+    }
     if (m.hit) {
       const [from, to, hp] = m.hit;
       if (from === this.id) {
@@ -326,6 +344,7 @@ export class Arena {
     for (const r of this.rivals.values()) r.model.attachModel(asset);
   }
   reset() {
+    this.sentCrush=0;
     this.field.reset();
   }
   update(dt: number, t: number, live: boolean) {
@@ -347,6 +366,7 @@ export class Arena {
         this.rivals.set(p.id, r);
       }
       r.update(dt, p);
+      if(p.id===this.g.level.car.driver) r.model.mesh.visible=false;
     }
     for (const [id, r] of this.rivals) if (!this.frame.players.some((p) => p.id === id)) r.hide();
   }

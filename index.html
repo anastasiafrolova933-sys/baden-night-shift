@@ -68,7 +68,7 @@
     #scope i.V { height: var(--d); width: 5px; background: linear-gradient(0deg, #000 0 30%, transparent 30% 70%, #000 70%); }
     #scope b { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: #e0302a; box-shadow: 0 0 4px #ff4a3a; }
 
-    /* меню оружия: B (И), 1–5, на телефоне — кнопка ОРУЖИЕ */
+    /* меню оружия: B (И), 1–6, на телефоне — кнопка ОРУЖИЕ */
     #wmenu {
       position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
       gap: 16px; pointer-events: auto; cursor: default; z-index: 4;
@@ -349,8 +349,9 @@
       <span><kbd>ПКМ</kbd>прицел</span>
       <span><kbd>R</kbd>перезарядка</span>
       <span><kbd class="hot">B</kbd>оружие</span>
-      <span><kbd>1–5</kbd>быстрый выбор</span>
-      <span><kbd>E</kbd>дверь</span>
+      <span><kbd>1–6</kbd>быстрый выбор</span>
+      <span><kbd>E</kbd>действие</span>
+      <span><kbd>V</kbd>камера</span>
       <span><kbd class="hot">C</kbd>осмотреться (держать)</span>
       <span><kbd>M</kbd>музыка</span>
       <span><kbd>Esc</kbd>пауза</span>
@@ -361,7 +362,7 @@
     <div id="wmenu" class="hidden">
       <h2>ОРУЖИЕ</h2>
       <div id="wm-grid"></div>
-      <p class="wm-hint">1–5 или клик — взять · B — закрыть · в игре: 1–5 и колесо мыши — быстрая смена</p>
+      <p class="wm-hint">1–6 или клик — взять · B — закрыть · в игре: 1–6 и колесо мыши — быстрая смена</p>
     </div>
     <section id="field" hidden>
       <canvas id="radar" width="256" height="256" aria-label="Мини-карта"></canvas>
@@ -374,6 +375,7 @@
         </svg>
         <span><b><kbd>F</kbd> РПГ</b><small></small></span><i></i>
       </button>
+      <button id="pov" aria-label="Сменить вид">Вид</button>
       <button id="pause-mobile" aria-label="Меню">Ⅱ</button>
     </section>
     <div id="overlay" class="hidden">
@@ -400,11 +402,13 @@
       </div>
       <div id="match-options"><p id="pause-code"></p><button class="share">Копировать ссылку</button></div>
       <details id="help"><summary>Управление</summary><div id="overlay-controls">
-        F (А) — РПГ по зданиям · Стёкла → каркас → крыша → стены<br />
+        V (М) — вид от первого или третьего лица · F (А) — РПГ<br />
+        E (У) — дверь, лестница у пул-бара, вход и выход из машины<br />
+        В машине — WASD для движения, пробел для торможения<br />
         P (З) — сохранить кадр без героя в режиме «Прогулка»<br />
         WASD — движение · SHIFT — бег · ПРОБЕЛ — прыжок<br />
-        ЛКМ — огонь · ПКМ — прицел · R — перезарядка · E — дверь<br />
-        B (И) — меню оружия · 1–5 или колесо мыши — сменить оружие<br />
+        ЛКМ — огонь · ПКМ — прицел · R — перезарядка<br />
+        B (И) — меню оружия · 1–6 или колесо мыши — сменить оружие<br />
         C (держать) — осмотреться, облететь героя · M — музыка · ESC — пауза
       </div></details>
       <p id="overlay-hint">Кликните, чтобы начать</p>
