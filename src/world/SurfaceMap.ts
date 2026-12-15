@@ -29,7 +29,7 @@ const _box = new THREE.Box3();
 const binKey = (bx: number, bz: number) => (bx + 4096) * 8192 + (bz + 4096);
 
 /** Ответ луча: покрытие и высота его верха (NaN — под точкой только рельеф, т. е. снег). */
-export interface Probe { g: Ground; y: number; }
+export interface Probe { g: Ground; y: number; powder?: boolean; }
 
 /**
  * Карта покрытий (с 05.12.2026). Что под точкой — снег, плитка/камень, дерево, металл
@@ -70,6 +70,11 @@ export class SurfaceMap {
    */
   topAt(x: number, z: number, y: number): number {
     return this.cell(x, z, y).y;
+  }
+
+  /** Тонкий слой снега на настиле оставляет следы при звуке деревянной доски. */
+  hasPowder(x: number, z: number, y: number): boolean {
+    return this.cell(x, z, y).powder === true;
   }
 
   private cell(x: number, z: number, y: number): Probe {
@@ -193,6 +198,8 @@ export class SurfaceMap {
     if (!best) return { g: 'snow', y: NaN };
     if (best.object.userData.water) return { g: 'water', y: best.point.y };
     const kind = surfaceOf(best.object).kind;
-    return { g: kind === 'glass' ? 'stone' : kind, y: best.point.y };
+    const material = (best.object as THREE.Mesh).material;
+    const powder = !Array.isArray(material) && material.userData.powder === true;
+    return { g: kind === 'glass' ? 'stone' : kind, y: best.point.y, powder };
   }
 }

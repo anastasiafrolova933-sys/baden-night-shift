@@ -250,6 +250,12 @@ if ( slIn * slWearK > 0.0 ) {
 	vec3 slNg = inverseTransformDirection( nonPerturbedNormal, viewMatrix );
 	// высота точки над рельефом (выборка была на PROBE вдоль нормали); ниже рельефа — чаши, без износа
 	float slH = slV.b * ${H_SPAN.toFixed(2)} - ${H_LO.toFixed(2)} - ${PROBE.toFixed(2)} * slNw.y;
+  #ifdef SL_PAVING
+    // Площадь у входа — второй этаж над склоном. Считаем высоту над
+    // настилом, иначе карта рельефа покрывает плитку снегом как крышу.
+    if (vSlPos.x > 60.6 && vSlPos.x < 83.5 && vSlPos.z > -16.57 && vSlPos.z < -1.5
+        && abs(vSlPos.y - 2.814) < .02) slH = 0.;
+  #endif
 	float slK = slAo.x * slWearK * smoothstep( -0.45, -0.3, slH );
 	// зелёное (искусственный газон у купели БК, растения) — без износа: белое на ярко-зелёном —
 	// камуфляж, а не снег; цвет здесь уже с цветом вершин (склейка статики красит ими)
@@ -292,7 +298,9 @@ if ( slIn * slWearK > 0.0 ) {
 	float slFilm = slUp * smoothstep( 0.45, 0.7, slW + ( slN - 0.5 ) * 0.5 );
 	#ifdef SL_PAVING
 		// Частично оттаявшее мощение. Рваный край остаётся на месте при движении камеры.
-		float thaw = smoothstep(.49, .67, .56 * slN + .44 * slN2 + .08 * slNoise(slQ * 5.7));
+    vec2 grainQ = slQ * mat2(.86, .51, -.51, .86);
+    float grains = slNoise(grainQ * 8.3) * .68 + slNoise(grainQ * 26.) * .32;
+    float thaw = smoothstep(.51, .68, .47 * slN + .39 * slN2 + .22 * grains);
 		float slMelt = thaw * slUp * slOut * slK * (1. - smoothstep(.22, .58, slH));
 		slW = max(slW, slMelt * .76);
 		slFilm = max(slFilm, slMelt * .86);
@@ -305,7 +313,15 @@ if ( slIn * slWearK > 0.0 ) {
 	#endif
 	// 4. снег: выше роста — почти весь выступ, ниже — в углах; на земле — намёт у стен.
 	// На самом снегу (рельеф, сугробы, снежные крыши) — не нужен: только стёр бы его рисунок
-	float slLedge = smoothstep( 0.2, 0.35, slH );
+	#ifdef SL_SNOWFIELD
+    // Пологие волны наста крупнее повторов мелкого зерна и привязаны к миру.
+    float crust = slNoise(slQ * vec2(.64, 1.21) + vec2(slM, slN) * .32);
+    float powder = slNoise(slQ * 5.12 + vec2(slN, crust));
+    diffuseColor.rgb *= 1. + (.11 * (crust - .5) + .075 * (powder - .5)) * slK;
+    float blue = (1. - slOut) * .11 + .16 * smoothstep(.015, .116, slOcc);
+    diffuseColor.rgb *= 1. - vec3(1.,.72,.35) * slK * blue;
+  #endif
+  float slLedge = smoothstep( 0.2, 0.35, slH );
 	float slSnow = 0.0;
 	float slPk = 0.0;
 	// снег и утоптанное сглаживают рельеф текстуры: доли копятся, нормаль — один раз в конце
@@ -326,8 +342,12 @@ if ( slIn * slWearK > 0.0 ) {
 	// край пятна — чёткий (пара сантиметров или пиксель) и рваный (мелкий шум), по швам снег
 	// заходит дальше; пятна — около шестой части мощения
 	float slPe = 0.006 + 0.45 * slPx;
-	float slPatch = smoothstep( 0.68 - slPe, 0.68 + slPe, slN2 * 0.72 + slN * 0.28 + slGroove * 0.06 );
+	float slPatch = smoothstep( 0.68 - slPe, 0.68 + slPe, slN2 * 0.68 + slN * 0.26 + slGroove * 0.06 + slNoise(slQ * 9.7) * .065 );
 	slPk = slFloor * max( slGroove * 0.8, slPatch * 0.92 );
+  #ifdef SL_PAVING
+    float packed = .5 * slN2 + .28 * slN + .22 * grains + .085 * slGroove;
+    slPk = slFloor * max(slGroove * .7, .94 * smoothstep(.545-slPe, .615+slPe, packed));
+  #endif
 	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.34, 0.36, 0.4 ) * ( 0.92 + 0.16 * slN ), slPk );
 	slSmooth *= 1.0 - slPk * 0.75;
 	#ifdef STANDARD
@@ -535,7 +555,7 @@ export function installSceneLight(renderer: THREE.WebGLRenderer): void {
  * инстансы (шезлонги, стулья, конусы), их шейдер износ не получит и с той же пометкой.
  * Однотонные после склейки — один общий материал с цветом в вершинах: что зелёное, решает
  * шейдер (FRAG_SAMPLE), а не цвет материала. Снег (Surfaces, hit = 'snow': рельеф, сугробы,
- * снежные крыши) — без снега поверх: «снег в швах» залил бы следы в его же текстуре.
+ * снежные крыши) — без снега поверх: для него уже есть микрорельеф наста.
  * userData.noWear у материала — без износа (салон фургона: снег «в углах» лёг бы на сиденья).
  */
 export function markWear(root: THREE.Object3D): number {

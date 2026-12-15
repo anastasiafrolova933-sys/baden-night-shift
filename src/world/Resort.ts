@@ -3,9 +3,10 @@ import type { Buildings } from './Buildings';
 import { firstBarn, lodge, firstContainer, buildings } from './BuildingList';
 import { Kit, rectPoly, type P2 } from './Kit';
 import { CabinDetails } from './CabinDetails';
+import { windrow } from './Powder';
 import { Birches } from './Birches';
 import type { AABB } from './Level';
-import { sceneShader, type Halo } from './SceneLight';
+import { sceneShader, addLamp, SceneLamp, type Halo } from './SceneLight';
 import { applyWorldUV, type Surfaces } from './Surfaces';
 import { terrainHeight } from './Terrain';
 import {
@@ -92,7 +93,8 @@ export class Resort {
     this.steel.userData.fall = 2;
     this.roof.userData.fall = 3;
     // Иней скрывает цвет доски, оставляя фактуру на поверхности.
-    this.frosty.map = this.s.material('snow').map;
+    this.frosty.map = this.snow.map;
+    this.frosty.userData.powder = true;
     this.frosty.normalScale.set(.66, .66);
     // Вдали шов уже пикселя. Интегрируем его по ширине пикселя вместо сотен тонких брусков.
     this.board.copy(this.frosty);
@@ -170,6 +172,15 @@ export class Resort {
       for (const c of kit.colliders) { c.minY += base; c.maxY += base; }
       colliders.push(...kit.colliders);
       this.buildings.register(id, [area], kit.colliders, start, end);
+      // Фонарь на веранде освещает обшивку, ступени и сугроб перед домом.
+      // Его питание и ореол выключаются вместе при повреждении здания.
+      if (id >= firstBarn) for (let i = start; i < end; i++) {
+        const {x, y, z} = this.halos[i];
+        const power = id >= firstContainer ? 4.2 : 3.4;
+        const lamp = addLamp(new SceneLamp(0xffbe80, power, 5.6));
+        lamp.position.set(x, y - .12, z);
+        this.buildings.parts[id].power.push(on => { lamp.intensity = on ? power : 0; });
+      }
     }
     this.homes.length = 0;
   }
@@ -257,6 +268,14 @@ export class Resort {
   private deck(x: number, z: number, w: number, d: number, y: number) {
     this.box(this.wood, x, y - 0.22, z, w, 0.16, d);
     if (w > 50) {
+      // У края настила снег мягко уходит к опорам, входы на крыльцо остаются открытыми.
+      for (let i = 0; i < 6; i++) {
+        const a = 58 - i * 14;
+        for (const [left, right] of [[a - 5.41, a - 1.26], [a + 1.26, a + 5.39]]) {
+          const lip = z - d * .5;
+          this.k.S.add(this.snow, windrow([[left, lip], [right, lip]], y, -1, .84), false, false);
+        }
+      }
       for (let i = 1; i < w - 1; i += 1.64) {
         const u = x - w / 2 + i;
         this.drift(u, y, z + d / 2 - .025, 1.24, .085 + .042 * Math.sin(u), .22 + .075 * Math.cos(u));
@@ -278,6 +297,8 @@ export class Resort {
     this.deck(52.3, -46.5, 19.7, 2.45, 3.04);
     this.rail([42.57, -45.37], [62.08, -45.37], 3.04);
     this.rail([62.08, -45.37], [62.08, -54.4], 3);
+    // Намёт под ограждением закрывает стык цоколя с крутым склоном.
+    k.S.add(this.snow, windrow([[62.18,-51.5],[62.18,-54.76]], 3, 1, 1.65, 1.58), false, false);
     this.rail([42.57, -45.37], [42.57, -54.4], 3);
     for (const x of [51.8, 55.7, 59.6]) {
       this.color(new THREE.TorusGeometry(0.343, 0.068, 7, 32).translate(x, 1.31, -45.02), 0xf0592d);
@@ -391,6 +412,11 @@ export class Resort {
     }
     for (const x of [65, 9]) {
       this.deck(x, -62, 2.45, 10, 3);
+      for (const side of [-1, 1]) {
+        const u = x + side * 1.225;
+        this.k.S.add(this.snow, windrow([[u,-57.48],[u,-66.96]], 3, side, 1.17), false, false);
+        for (let i = 0; i < 8; i++) this.drift(u + side * (.33 + .14 * Math.sin(i*2.7)), 2.9, -58.2 - i * 1.18, .64, .21, 1.12);
+      }
       this.steps(x, -67, 0, -6, 2.5, 3, 5.3, 12);
       this.rail([x + 1.3, -67], [x + 1.3, -73], 3, 5.3, false);
     }
@@ -423,7 +449,7 @@ export class Resort {
     for (let i = 0; i < a.count; i++) {
       const px = a.getX(i), pz = a.getZ(i);
       const k = .94 + .18 * Math.sin(x + px * 6.5 + pz * 7.3) + .08 * Math.cos(z + px * 9.5 - pz * 4.3);
-      a.setXYZ(i, x + px * w * k, y - .018 + a.getY(i) * k * h, z + pz * d * k);
+      a.setXYZ(i, x + px * w * k, y - .018 + a.getY(i) * k * h - (a.getY(i) < 0 ? .17 : 0), z + pz * d * k);
     }
     geo.computeVertexNormals();
     applyWorldUV(geo, new V(), 1.65);
@@ -478,6 +504,8 @@ export class Resort {
     box(this.wood, 0, .48, 1.39, w * 2 - .64, .15, 1.62);
     box(this.recess, 0, .63, .645, w * 2 - .64, 2.53, .07);
     this.details.lounge(box, id, 0, 2.28, .63, w * 2 - .64, 2.49);
+    this.s.windows.add(log ? lodge : firstBarn + id - 1, at(0, 2.28),
+      (log ? COURT_Y : y) + 1.875, [s, c], w * 2 - .64, 2.49);
     box(this.timber, 0, 0.39, 3.05, w * 2 + 0.18, 0.24, 1.9, true);
     box(this.wood, 0, 0.38, -0.88, 2 * w + 0.2, 0.13, 6.2);
     // Веранды на металлических сваях с крестовыми связями и светом под свесом.
@@ -495,6 +523,8 @@ export class Resort {
       // Боковое окно с металлической коробкой, отливом и тонкой шапкой снега.
       box(this.steel, i * (w + .035), 1.18, -1.35, .086, 1.53, 2.47);
       box(this.window, i * (w + .085), 1.255, -1.35, .035, 1.38, 2.32);
+      this.s.sides.add(log ? lodge : firstBarn + id - 1, at(i * (w + .085), -1.35),
+        (log ? COURT_Y : y) + 1.945, [c*i, -s*i], 2.32, 1.38);
       box(this.steel, i * (w + .115), 1.255, -1.35, .042, 1.38, .054);
       box(this.post, i * (w + .078), 1.135, -1.35, .225, .067, 2.58);
       box(this.post, i * (w + .085), 2.68, -1.35, .24, .076, 2.61);
@@ -632,6 +662,8 @@ export class Resort {
     b(this.wood, 1.04, .54, .983, 5.58, .07, 1.574);
     b(this.recess, 1.04, .61, .22, 5.58, 2.33, .044);
     this.details.lounge(b, id, 1.04, 1.84, .61, 5.58, 2.33);
+    this.s.windows.add(firstContainer + cabins.length - id, at(1.04, 1.84), COURT_Y + 1.775,
+      [Math.sin(yaw), Math.cos(yaw)], 5.58, 2.33);
     for (const u of [-4.84, 4.84]) {
       for (const v of [-1.74, 1.74]) b(this.steel, u, .54, v, .077, 2.66, .117);
       b(this.post, u, 1.15, 0, .26, .091, 2.02);
@@ -639,6 +671,9 @@ export class Resort {
       b(this.recess, u, 1.25, 0, 0.044, 1.5, 1.87);
       b(this.steel, u, 1.25, 0, 0.075, 1.5, 1.87);
       b(this.window, u + Math.sign(u) * 0.046, 1.32, 0, 0.03, 1.36, 1.72);
+      const side = Math.sign(u);
+      this.s.sides.add(firstContainer + cabins.length - id, at(u + side * .046, 0), COURT_Y + 2,
+        [Math.cos(yaw)*side, -Math.sin(yaw)*side], 1.72, 1.36);
       b(this.steel, u + Math.sign(u) * 0.068, 1.32, 0, 0.04, 1.36, 0.055);
     }
     b(this.roof, 0, 3.18, 0.99, 10.04, 0.12, 5.91);
@@ -701,8 +736,15 @@ export class Resort {
           return [x + n.x, z + n.y];
         });
       this.k.flat(this.k.S, mat, [...edge(1), ...edge(-1).reverse()], surface, true, 1.55);
+      if (points === promenade) {
+        for (const side of [-1,1]) {
+          // На перекрёстках и перед лестницей нет поперечных валиков.
+          this.k.S.add(this.snow, windrow(edge(side).slice(side > 0 ? 3 : 4), surface, side, side > 0 ? 1.34 : .83), false, false);
+        }
+      }
       surface += 0.003;
     };
+    this.k.S.add(this.snow, windrow([[91.9,-1.96],[93.4,-1.94],[94.3,-2.61]], .024, 1, 1.02), false, false);
     trace(promenade, 2.38);
     trace(
       [

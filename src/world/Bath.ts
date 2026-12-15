@@ -256,16 +256,12 @@ export function buildBath(surf: Surfaces): BathResult {
   glazing(B, C, HALL_TOP, [], AERO);
   // Площадь РЗ лежит на отметке второго этажа. Дверь на длинной стороне витража
   // открывается на площадь, оставляя проход вдоль гидромассажной ванны.
-  const mirror = surf.shine(Mt.glass.clone());
-  mirror.color.setHex(0x7094a8);
-  mirror.opacity = .51;
-  mirror.metalness = .7;
-  mirror.envMapIntensity = 1.36;
+  const mirror = surf.clearGlass(false, 'tinted');
   glazing(C, D, HALL_TOP, [[2.03, 4.35, true]], AERO, mirror, true);
   // Две независимые двери восточного фасада, на уровне моря и на верхней площадке.
   const de = (s: number) => lerp(D, E, s / Math.hypot(E[0] - D[0], E[1] - D[1]));
   cladWall(de(5.4), E, [], [[0.6, 3]]);
-  glazing(D, de(5.4), HALL_TOP, [[0.48, 3.6, true]], AERO, mirror);
+  glazing(D, de(5.4), HALL_TOP, [[0.48, 3.6, true]], AERO, surf.clearGlass(false, 'flank'));
   k.seg(S, Mt.frameBlack, C, D, 8.35, 8.62, .26);
   k.seg(S, Mt.frameBlack, D, de(5.4), 8.35, 8.62, .26);
   k.seg(S, Mt.snow, C, D, 8.62, 8.71, .29);
@@ -676,6 +672,10 @@ export function buildBath(surf: Surfaces): BathResult {
     const len = Math.hypot(c[0] - a[0], c[1] - a[1]);
     const u: P2 = [(c[0] - a[0]) / len, (c[1] - a[1]) / len];
     const at = (s: number): P2 => [a[0] + u[0] * s, a[1] + u[1] * s];
+    if (base === AERO && top === HALL_TOP) {
+      const reflection = a === D ? surf.sides : surf.windows;
+      reflection.add(2, at(len / 2), (base + top) / 2, [u[1], -u[0]], len, top - base);
+    }
     const openings = doors.filter((d) => d[2]).map((d) => [d[0], d[1]] as P2).sort((p, q) => p[0] - q[0]);
     // стекло и коллайдер — кусками между проёмами
     let s = 0;

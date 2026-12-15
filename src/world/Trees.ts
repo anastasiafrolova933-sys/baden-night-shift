@@ -10,7 +10,8 @@ import { sceneShader } from './SceneLight';
 // с нарисованной хвоей (вид сверху и сбоку), нижние ветки длиннее и сильнее свисают.
 // Сосна — высокий голый ствол (снизу серо-бурая кора, сверху рыжая, как у сосны
 // обыкновенной) и крона наверху: сучья с пучками длинной хвои.
-// Хвоя — рисунок на canvas. Для коры используются фото и карта нормалей.
+// У елей рядом с игровыми маршрутами отдельные побеги из Fir Tree 01,
+// вдали более лёгкий силуэт. Кора — фото и карта нормалей.
 // Каждая группа вариантов рисуется инстансами, без вызова на каждое дерево.
 
 export type TreeKind = 'spruce' | 'pine';
@@ -42,6 +43,13 @@ export class Forest {
     const needleMat = foliageMaterial(spruceNeedleTexture());
     const clumpMat = foliageMaterial(pineClumpTexture(), 0xa9b8b0); // сосна — темнее и сизее ели
     const loader = new THREE.TextureLoader();
+    const tip = loader.load('textures/fir_tree_01_twig_diff_1k.jpg');
+    tip.colorSpace = THREE.SRGBColorSpace;
+    const alpha = loader.load('textures/fir_tree_01_twig_alpha_1k.jpg');
+    tip.anisotropy = alpha.anisotropy = 4;
+    const tips = foliageMaterial(tip, 0x9cadbd);
+    tips.alphaMap = alpha;
+    tips.alphaTest = .205;
     const bark = loader.load('textures/pine_bark_diff_1k.jpg');
     bark.colorSpace = THREE.SRGBColorSpace;
     const ridges = lowSpec ? undefined : loader.load('textures/pine_bark_nor_gl_1k.jpg');
@@ -57,6 +65,7 @@ export class Forest {
     });
     // ветер: деревья качаются, хвоя дрожит (на телефоне — только качание)
     addSway(needleMat, 'needle', SPRUCE_H, !lowSpec);
+    addSway(tips, 'sprays', SPRUCE_H, !lowSpec);
     addSway(spruceBark, 'spruce-bark', SPRUCE_H, false);
     addSway(clumpMat, 'clump', PINE_H, !lowSpec);
     addSway(pineBark, 'pine-bark', PINE_H, false);
@@ -68,11 +77,14 @@ export class Forest {
       const group = spruces.filter((_, i) => i % SPRUCE_VARIANTS === v);
       if (!group.length) continue;
       const cards = spruceCards(rng(5 + v * 101), lowSpec);
+      const sprays = new CardBuilder();
+      const close = spruceCards(rng(5 + v * 101), lowSpec, sprays, rng(311 + 51 * v));
       for (const far of [false, true]) {
         const part = group.filter((s) => !!s.far === far);
         if (!part.length) continue;
         this.addInstances(trunk, spruceBark, part, far);
-        this.addInstances(cards, needleMat, part, far);
+        this.addInstances(far ? cards : close, needleMat, part, far);
+        if (!far) this.addInstances(sprays.build(), tips, part, false, false);
       }
     }
     for (let v = 0; v < PINE_VARIANTS; v++) {
@@ -89,7 +101,7 @@ export class Forest {
   }
 
   /** Один вид деталей для всех деревьев своего типа; поворот и наклон — от позиции (одинаковы у ствола и хвои). */
-  private addInstances(geo: THREE.BufferGeometry, mat: THREE.Material, spots: TreeSpot[], far: boolean): void {
+  private addInstances(geo: THREE.BufferGeometry, mat: THREE.Material, spots: TreeSpot[], far: boolean, cast = true): void {
     const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
@@ -104,7 +116,7 @@ export class Forest {
       m.compose(new THREE.Vector3(s.x, s.y ?? 0, s.z), q, new THREE.Vector3(s.scale, sy, s.scale));
       mesh.setMatrixAt(i, m);
     });
-    mesh.castShadow = !far;
+    mesh.castShadow = !far && cast;
     mesh.receiveShadow = !far;
     mesh.layers.set(MAIN_ONLY_LAYER);
     mesh.computeBoundingSphere();
@@ -126,7 +138,7 @@ class CardBuilder {
    * Прямоугольник: от origin вдоль axis на len, поперёк side на ±width/2.
    * u — вдоль оси (0 у ствола), v — поперёк. center — точка ствола на этой высоте.
    */
-  add(origin: THREE.Vector3, axis: THREE.Vector3, side: THREE.Vector3, len: number, width: number, center: THREE.Vector3): void {
+  add(origin: THREE.Vector3, axis: THREE.Vector3, side: THREE.Vector3, len: number, width: number, center: THREE.Vector3, branch?: number[]): void {
     const base = this.pos.length / 3;
     const corners = [
       origin.clone().addScaledVector(side, -width / 2),
@@ -144,7 +156,10 @@ class CardBuilder {
       radial.normalize();
       const n = radial.multiplyScalar(0.75).addScaledVector(face, 0.2 * Math.sign(face.y || 1)).add(new THREE.Vector3(0, 0.45, 0)).normalize();
       this.nor.push(n.x, n.y, n.z);
-      this.uv.push(uvs[k][0], uvs[k][1]);
+      // В атласе побег идёт снизу вверх. Не затрагиваем соседние ветви.
+      const [u,v] = uvs[k];
+      if (branch) this.uv.push((branch[0] + v * branch[2]) / 1024, 1 - (branch[1] - u * branch[3]) / 1024);
+      else this.uv.push(u,v);
       this.up.push(face.y);
     }
     this.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -171,9 +186,10 @@ function spruceTrunk(): THREE.BufferGeometry {
 }
 
 /** Ярусы ветвей ели: от 0,7 м до макушки, нижние длиннее и свисают сильнее. */
-function spruceCards(r: () => number, lowSpec: boolean): THREE.BufferGeometry {
+function spruceCards(r: () => number, lowSpec: boolean, sprays?: CardBuilder, random = r): THREE.BufferGeometry {
   const b = new CardBuilder();
-  const y0 = 0.7;
+  const y0 = 1.15;
+  const atlas = [[187,324,260,288],[662,385,306,354],[299,802,363,390],[648,853,329,422]];
   const step = lowSpec ? 0.405 : 0.32;
   const up = new THREE.Vector3(0, 1, 0);
   for (let y = y0; y < SPRUCE_H - 0.35; y += step * (0.85 + r() * 0.3)) {
@@ -192,8 +208,29 @@ function spruceCards(r: () => number, lowSpec: boolean): THREE.BufferGeometry {
       const origin = center.clone().addScaledVector(axis, 0.06);
       origin.y += (r() - .5) * step * .78;
       flat.applyAxisAngle(axis, (r() - .5) * .76);
-      b.add(origin, axis, flat, len, Math.max(0.28, len * 0.55), center);     // вид сверху
-      b.add(origin, axis, vert, len * 0.99, Math.max(0.3, len * 0.55), center); // вид сбоку
+      const core = sprays ? len * .83 : len;
+      b.add(origin, axis, flat, core, Math.max(.22, core * .51), center);
+      b.add(origin, axis, vert, core, Math.max(.23, core * .41), center);
+      if (sprays) {
+        // Боковые побеги расходятся от оси, провисают под снегом и поднимают концы.
+        const count = (lowSpec ? 2 : 3) + Math.floor(len * (lowSpec ? 1 : 1.66));
+        for (let k = 0; k < count; k++) {
+          const u = .19 + .56 * (k + random() * .38) / count;
+          const root = origin.clone().addScaledVector(axis, len * u);
+          const side = k % 2 ? -1 : 1;
+          const drive = axis.clone().addScaledVector(flat, side * (1.13 - u) * (.8 + random()));
+          drive.y += .52 * (u - .41) + (random() - .5) * .63;
+          drive.normalize();
+          const fan = new THREE.Vector3().crossVectors(up, drive).normalize();
+          fan.applyAxisAngle(drive, side * (.23 + random() * 1.45));
+          const size = (.21 + .27 * len) * (.82 + .43 * random());
+          sprays.add(root, drive, fan, size, size * (.66 + random() * .32), center, atlas[Math.floor(random()*4)]);
+        }
+        const tip = origin.clone().addScaledVector(axis, len * .7);
+        const dir = axis.clone().addScaledVector(up, .14 + .3 * random()).normalize();
+        const edge = flat.clone().applyAxisAngle(dir, random() * 2.95);
+        sprays.add(tip, dir, edge, len * .37 + .15, len * .28 + .15, center, atlas[2]);
+      }
     }
   }
   // макушка: две скрещённые карточки вверх
@@ -227,8 +264,11 @@ function pineParts(r: () => number, lowSpec: boolean): { trunk: THREE.BufferGeom
       const origin = c.clone().addScaledVector(new THREE.Vector3(0, 1, 0), -size / 2);
       b.add(origin, new THREE.Vector3(0, 1, 0), side, size, size, new THREE.Vector3(0, c.y, 0));
     }
-    const flatOrigin = c.clone().add(new THREE.Vector3(-size * 0.55, 0.05, 0));
-    b.add(flatOrigin, new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1), size * 1.1, size * 1.1, new THREE.Vector3(0, c.y, 0));
+    // Случайный наклон подушек хвои не даёт снегу собраться в ровные горизонтальные диски.
+    const slope = new THREE.Vector3(Math.cos(turn), r() * .88 - .42, Math.sin(turn)).normalize();
+    const across = new THREE.Vector3(-Math.sin(turn), 0, Math.cos(turn)).applyAxisAngle(slope, r() * .85 - .38);
+    const origin = c.clone().addScaledVector(slope, -size * .55);
+    b.add(origin, slope, across, size * 1.1, size, new THREE.Vector3(0, c.y, 0));
   };
 
   // Сухие нижние сучья на разных высотах.
@@ -314,8 +354,19 @@ function foliageMaterial(map: THREE.Texture, tint = 0xffffff): THREE.MeshLambert
           normal *= faceDirection; // обе стороны карточки светятся одинаково
         #endif
         float snowSide = abs(vSnowUp);
-        float patchy = tN(vTreePos.xz * 2.1 + vTreePos.y * 0.8) * 0.55 + tN(vMapUv * vec2(9.0, 5.0)) * 0.45;
-        float snow = (.13 + .84 * smoothstep(.12, .85, snowSide)) * smoothstep(.39, .75, patchy);
+        float patchy = tN(vTreePos.xz * 2.1 + vTreePos.y * 0.8) * 0.54 + tN(vMapUv * vec2(12., 7.)) * 0.46;
+        // Крона темнее у ствола, светлее на концах ветвей. Серебристый иней
+        // ложится по местному рельефу и оставляет видимыми тёмные кончики.
+        float ice = tN(vTreePos.xz * 18.1 + vTreePos.y * 13.41);
+        patchy += (ice - .5) * .13;
+        #ifndef USE_ALPHAMAP
+          diffuseColor.rgb *= .53 + .48 * smoothstep(.06,.89,vMapUv.x);
+        #endif
+        float snow = (.15 + .81 * smoothstep(.10,.82,snowSide)) * smoothstep(.405,.765,patchy);
+        #ifdef USE_ALPHAMAP
+          snow = .05 + (.25 + .69 * snowSide) * smoothstep(.395,.696,patchy);
+          diffuseColor.rgb *= vec3(.75,.85,1.4);
+        #endif
         diffuseColor.rgb *= vec3(.83,.81,.92) * (.66 + .52 * patchy);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.5,.53,.58) * (.50 + .62 * patchy), snow);`);
   };

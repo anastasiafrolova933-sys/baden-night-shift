@@ -1130,6 +1130,7 @@ export class Game {
       this.photoPending = false;
       this.takePhoto();
     }
+    this.level.reflectWindows(this.renderer, this.scene, this.camera.camera, this.quality === 'sharp' && !this.touchMode);
     this.renderer.render(this.scene, this.camera.camera);
   }
 
@@ -1139,6 +1140,7 @@ export class Game {
     const visible = player.mesh.visible;
     try {
       player.mesh.visible = false;
+      this.level.reflectWindows(renderer, this.scene, this.camera.camera, this.quality === 'sharp' && !this.touchMode, true);
       renderer.shadowMap.needsUpdate = true;
       renderer.render(this.scene, this.camera.camera);
       renderer.domElement.toBlob(blob => {

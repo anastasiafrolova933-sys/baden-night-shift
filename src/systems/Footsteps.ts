@@ -16,8 +16,8 @@ import { MAIN_ONLY_LAYER } from '../world/layers';
 // изменений, темнее — вмятина, светлее — отжатый валик по краю): так отпечаток
 // одинаково читается и на солнце, и в тени, и не светится в сумерках.
 
-const PRINT_LIFE = 40;
-const PRINT_FADE = 6;
+const PRINT_LIFE = 65;
+const PRINT_FADE = 20;
 const CAP = 480;
 const HEAR = 14;
 const PRINT_R = 32;
@@ -37,6 +37,8 @@ const _q = new THREE.Quaternion();
 const _p = new THREE.Vector3();
 const _s = new THREE.Vector3();
 const _y = new THREE.Vector3(0, 1, 0);
+const _slope = new THREE.Quaternion();
+const _normal = new THREE.Vector3();
 const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
 
 export class Footsteps {
@@ -44,7 +46,7 @@ export class Footsteps {
   private readonly mesh: THREE.InstancedMesh;
   private readonly born: Float32Array;
   private readonly bornAttr: THREE.InstancedBufferAttribute;
-  /** 0 — ботинок героя, 1 — босая ступня зомби (ячейка атласа). */
+  /** 0 — ботинок героя, 1 — босая ступня зомби (ячейка атласа), +2 на настиле. */
   private readonly kind: Float32Array;
   private readonly kindAttr: THREE.InstancedBufferAttribute;
   private readonly uTime = { value: 0 };
@@ -99,14 +101,15 @@ export class Footsteps {
           uniform vec3 uSun;
           varying float vFade;
           varying vec2 vSun;`)
-        .replace('#include <uv_vertex>', '#include <uv_vertex>\n#ifdef USE_MAP\nvMapUv.x = (vMapUv.x + aKind) * 0.5;\n#endif')
+        .replace('#include <uv_vertex>', '#include <uv_vertex>\n#ifdef USE_MAP\nvMapUv.x = (vMapUv.x + mod(aKind, 2.)) * 0.5;\n#endif')
         .replace('#include <begin_vertex>', `#include <begin_vertex>
           vFade = 1.0 - smoothstep(${(PRINT_LIFE - PRINT_FADE).toFixed(1)}, ${PRINT_LIFE.toFixed(1)}, uTime - aBorn);
+          if (aKind > 1.5) vFade *= .55;
           #ifdef USE_INSTANCING
             // солнце в осях следа: u — поперёк (у левой ноги зеркально), v — к носку
             vec3 axU = mat3(instanceMatrix) * vec3(1.0, 0.0, 0.0);
             vec3 axV = mat3(instanceMatrix) * vec3(0.0, 0.0, -1.0);
-            vSun = vec2(dot(uSun.xz, axU.xz) / dot(axU.xz, axU.xz), dot(uSun.xz, axV.xz) / dot(axV.xz, axV.xz));
+            vSun = vec2(dot(uSun.xz, axU.xz) / max(.01, dot(axU.xz, axU.xz)), dot(uSun.xz, axV.xz) / max(.01, dot(axV.xz, axV.xz)));
           #else
             vSun = vec2(0.0);
           #endif`);
@@ -176,13 +179,13 @@ export class Footsteps {
     t.x = p.x;
     t.z = p.z;
     const d = Math.hypot(dx, dz);
-    if (d > 1.5 || !grounded) return; // телепорт, прыжок, плывёт
+    if (d > 1.5 || !grounded) { t.dist = 0; return; } // телепорт, прыжок, плывёт
     const v = d / Math.max(dt, 1e-3);
     if (v < 0.25) return; // стоит или толкается на месте
     t.dist += d;
     const stride = 0.55 + 0.11 * Math.min(v, 6); // ~0,7 м шагом, ~1,1 м бегом
     if (t.dist < stride) return;
-    t.dist = 0;
+    t.dist -= stride;
     t.foot ^= 1; // 0 — правая, 1 — левая
     const nx = dx / d;
     const nz = dz / d;
@@ -201,21 +204,31 @@ export class Footsteps {
         else this.effects.burst(this.tmp.set(fx, wy + 0.02, fz), 0x9fe8f2, { count: 3, speed: 0.6, size: 0.02, up: 1.2, ttl: 0.35 });
         this.onWaterStep?.(fx, fz, run ? 1.0 : 0.75);
       }
-    } else if (g === 'snow' && (hero || dist < PRINT_R)) {
-      this.print(fx, fz, p.y, Math.atan2(-nx, -nz), t.foot, hero ? 0 : 1);
+    } else if ((hero || dist < PRINT_R) && (g === 'snow' || (g === 'wood' && this.surface.hasPowder(fx, fz, p.y)))) {
+      this.print(fx, fz, p.y, Math.atan2(-nx, -nz), t.foot, hero ? 0 : 1, g === 'wood');
     }
   }
 
-  private print(x: number, z: number, y: number, yaw: number, foot: number, kind: number): void {
-    const gy = this.level.groundHeightAt(x, z, y + 0.3);
+  private print(x: number, z: number, y: number, yaw: number, foot: number, kind: number, deck: boolean): void {
+    const surface = this.surface.topAt(x, z, y);
+    const gy = deck ? this.level.groundHeightAt(x, z, y + .04)
+      : Number.isFinite(surface) ? surface : this.level.baseHeightAt(x, z);
+    if (Math.abs(gy - y) > .27) return;
     const i = this.next;
     this.next = (i + 1) % CAP;
     _q.setFromAxisAngle(_y, yaw + (Math.random() - 0.5) * 0.12);
+    // След повторяет касательную к склону, а на досках остаётся горизонтальным.
+    if (!deck && !Number.isFinite(surface)) {
+      const h = (a: number, b: number) => this.level.baseHeightAt(x+a, z+b);
+      _normal.set(h(-.1,0) - h(.1,0), .2, h(0,-.1) - h(0,.1)).normalize();
+      if (_normal.y < .64) return;
+      _q.premultiply(_slope.setFromUnitVectors(_y, _normal));
+    }
     // в атласе нарисована правая нога; левая — зеркально
     _m.compose(_p.set(x, gy + 0.015, z), _q, _s.set(foot ? -1 : 1, 1, 1));
     this.mesh.setMatrixAt(i, _m);
-    this.born[i] = this.time;
-    this.kind[i] = kind;
+    this.born[i] = this.time - (deck ? 24 : 0);
+    this.kind[i] = kind + (deck ? 2 : 0);
     this.dirty = true;
   }
 }

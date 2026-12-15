@@ -10,6 +10,7 @@ import {
   type JetStationSpec, type JetsResult, type LoungerSpot,
 } from './Props';
 import { Forest, type TreeSpot } from './Trees';
+import { understory } from './Understory';
 import { createSkyMaterial, makeEnvironmentMap } from './Environment';
 import { FLOOR_Y, buildInterior } from './Interior';
 import { SWIM, buildWing } from './Wing';
@@ -307,6 +308,14 @@ export class Level {
   get atmosphere(): AtmosphereTargets {
     const water = this.water ? (this.water.mesh.material as THREE.ShaderMaterial) : null;
     return { sky: this.skyMat, hemi: this.hemi, sun: this.sun, sunDir: SUN_POS, halos: this.haloMat, water, surf: this.surf };
+  }
+
+  reflectWindows(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera,
+    sharp: boolean, photo = false) {
+    const enabled = sharp && !this.lowSpec;
+    const updated = this.surf.windows.update(renderer, scene, camera, this.buildings, this.water?.mesh, enabled, photo);
+    // В обычном движении разносим пересчёт главного и бокового витражей по кадрам.
+    this.surf.sides.update(renderer, scene, camera, this.buildings, this.water?.mesh, enabled, photo, updated);
   }
 
   // ---------- примитивы ----------
@@ -884,7 +893,7 @@ export class Level {
       spots.push({ x, z, y: terrainHeight(x, z) - .2, far: true, kind: pine ? 'pine' : 'spruce',
         scale: (pine ? 1.1 : .98) + .57 * rnd() });
     }
-    this.group.add(new Forest(spots, this.lowSpec).group);
+    this.group.add(new Forest(spots, this.lowSpec).group, understory(this.lowSpec));
   }
 
   /**
