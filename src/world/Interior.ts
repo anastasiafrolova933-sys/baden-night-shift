@@ -85,6 +85,7 @@ export class Batch {
         }
         mesh.userData.panes = panes;
         if (mat.userData.cabinPane) mesh.userData.cabinPane = true;
+        if (mat.userData.roofPane) mesh.userData.roofPane = true;
       }
       group.add(mesh);
       if (e.solid) raycast.push(mesh);
@@ -400,11 +401,22 @@ export function buildInterior(surf: Surfaces): InteriorResult {
   parasols.push([-9.6, -28.3], [-8.4, -29.9], [-9.9, -30.2]);
   parasols.forEach(([x, z], i) => {
     const y = F + 2.72 + ((i * 37) % 5) * 0.08;
-    const canopy = new THREE.ConeGeometry(0.82, 0.24, 28, 1, true);
+    // The white paper shades in the foyer have the hub at the bottom,
+    // a pleated edge and a short suspension above.
+    const canopy = new THREE.ConeGeometry(.796+(i%3)*.035,.217,96,3,true);
+    const v=canopy.attributes.position;
+    for(let n=0;n<v.count;n++) {
+      const t=canopy.attributes.uv.getX(n)*Math.PI*96;
+      const f=1-canopy.attributes.uv.getY(n);
+      v.setY(n,v.getY(n)+f*.012*Math.cos(t));
+    }
+    canopy.computeVertexNormals();
+    canopy.rotateX(Math.PI);
+    put(I,M.paper,new THREE.SphereGeometry(.052,10,6).translate(x,y-.113,z));
     canopy.translate(x, y, z);
     put(I, M.paper, canopy);
-    const handle = new THREE.CylinderGeometry(0.012, 0.012, 0.62, 6);
-    handle.translate(x, y - 0.2, z);
+    const handle = new THREE.CylinderGeometry(0.012, 0.012, 0.31, 6);
+    handle.translate(x, y + .038, z);
     put(I, M.black, handle);
     cyl(I, M.black, 0.004, TOP - (y + 0.12), x, y + 0.12, z, 4);
   });
@@ -415,7 +427,14 @@ export function buildInterior(surf: Surfaces): InteriorResult {
   ribbons.push([-12.0, -28.1], [-8.0, -28.0], [-11.6, -30.6], [-8.2, -30.4]);
   for (const [x, z] of ribbons) {
     const len = 0.9 + rnd() * 0.75;
-    const g = new THREE.PlaneGeometry(0.12, len);
+    const g = new THREE.PlaneGeometry(.154, len, 2, 8);
+    const v=g.attributes.position;
+    for(let i=0;i<v.count;i++) {
+      const f=1-g.attributes.uv.getY(i);
+      if(f===1 && i%3===1) v.setY(i,v.getY(i)+.094);
+      v.setZ(i,.056*f*Math.sin(6*f+x)+v.getX(i)*.45*f);
+    }
+    g.computeVertexNormals();
     g.rotateY(rnd() * Math.PI);
     g.translate(x + (rnd() - 0.5) * 0.5, TOP - 0.03 - len / 2, z + (rnd() - 0.5) * 0.5);
     I.add(M.red, g, false, false);
@@ -645,8 +664,12 @@ function parasolTexture(): THREE.CanvasTexture {
   grad.addColorStop(1, '#e8e1d3');
   g.fillStyle = grad;
   g.fillRect(0, 0, 256, 64);
-  g.fillStyle = '#cfc6b5';
-  for (let k = 0; k < 16; k++) g.fillRect(k * 16, 0, 2, 64);
+  for(let i=0;i<256;i++) {
+    g.fillStyle='rgba(104,75,47,'+(.15+.13*Math.cos(i*48*2*Math.PI/256))+')';
+    g.fillRect(i,0,1,64);
+  }
+  g.fillStyle='#beac97';
+  for(let i=0;i<24;i++) g.fillRect(i*256/24,0,.7,64);
   return tex(c);
 }
 

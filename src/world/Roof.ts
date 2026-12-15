@@ -251,8 +251,7 @@ export function buildGableRoof(bay: GableBay, S: Batch, IN: Batch, M: RoofMats, 
   if (top) S.add(M.snow, top, true, true);
   const topFlat = lift(flat, hFlat, 0, true, 2);
   if (topFlat) S.add(M.snow, topFlat, true, true);
-  const gl = lift(glass, h, -0.02, true, 2);
-  if (gl) S.add(M.glass, gl, false, false);
+  // The roof strip is cut along its actual mullions below.
   if (bay.ceiling) {
     const ceil = lift([...opaque, ...flat], (p) => h(p) - bay.thick, 0, false, 2.4);
     if (ceil) IN.add(M.ceiling, ceil, true, false);
@@ -350,7 +349,16 @@ export function buildGableRoof(bay: GableBay, S: Batch, IN: Batch, M: RoofMats, 
         beam(IN, M.frame, v3(at(s0, off), -bay.thick / 2), v3(at(s1, off), -bay.thick / 2), 0.08, bay.thick + 0.02, false);
       }
     }
+    const pane = M.glass.clone();
+    pane.side=THREE.DoubleSide;
+    Object.assign(pane.userData,{roofPane:true,hit:'glass',fall:1});
+    const along=(p:P2)=>(p[0]-a[0])*u[0]+(p[1]-a[1])*u[1];
     for (let s = -Math.ceil(len / g.step) * g.step; s <= 2 * len; s += g.step) {
+      for (const strip of glass) {
+        const part=clipHalf(clipHalf(strip,p=>s-along(p)),p=>along(p)-s-g.step);
+        const sheet=lift([part],h,-.02,true,2);
+        if(sheet) S.add(pane,sheet,true,false);
+      }
       const p0 = at(s, g.d0);
       const p1 = at(s, g.d1);
       if (!pointInPoly(p0[0], p0[1], bay.poly) || !pointInPoly(p1[0], p1[1], bay.poly) || !ownSide(p1, g.d1)) continue;

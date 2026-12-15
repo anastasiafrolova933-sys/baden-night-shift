@@ -2,8 +2,8 @@
   display: none !important;
 }
 body.driving #btn-fire,body.driving #btn-reload,body.driving #btn-aim,body.driving #btn-weapon,
-body.driving #pov,body.driving #crosshair,body.driving #keys {display:none!important}
-body.driving #door-hint { top:auto; bottom:14%; padding:8px 14px; background:#0c1629c9; border-radius:9px; }
+body.driving #crosshair,body.driving #keys {display:none!important}
+body.driving #door-hint { top:9%; bottom:auto; padding:8px 14px; background:#0c1629c9; border-radius:9px; }
 body.driving #btn-jump { right:36px; bottom:115px; }
 body.walking #overlay:not(.start) #overlay-stats { display:none }
 #rpg {

@@ -1099,6 +1099,20 @@ export function buildBath(surf: Surfaces): BathResult {
       const [x, z] = at(s, off);
       return v3(x, y, z);
     };
+    // Folded metal returns, snow lip, icicles and warm service light at the western canopy.
+    k.beam(S,Mt.frameBlack,p3(c0,1.308,cy+.061),p3(c1,1.308,cy+.061),.065,.124);
+    k.beam(S,Mt.snow,p3(c0,1.314,cy+.156),p3(c1,1.314,cy+.156),.103,.083);
+    const frost=rng(219);
+    for(let j=0;j<20;j++) {
+      const length=.05+frost()**3*.291, radius=.011+length*.042;
+      const t=p3(c0+.02+j*(c1-c0-.04)/20,1.35,cy+.126-length*.5);
+      S.add(Mt.ice,new THREE.ConeGeometry(radius,length,6).rotateX(Math.PI)
+        .translate(t.x,t.y,t.z),false,false);
+    }
+    const porchLight=new THREE.MeshBasicMaterial({color:0xffda8c});
+    porchLight.userData.fall=1;
+    const light=p3((d0+d1)/2,T+.168,g+2.36);
+    S.add(porchLight,new THREE.SphereGeometry(.089,12,8).translate(light.x,light.y,light.z),false,false);
     for (const rs of [ls - 0.37, ls + 0.37]) {
       k.beam(S, ladder, p3(rs, lo, y0), p3(rs, lo, y1), 0.05, 0.05);
       for (const y of [y0 + 0.4, (y0 + y1) / 2, y1 - 1.3]) k.beam(S, ladder, p3(rs, 0.02, y), p3(rs, lo, y), 0.04, 0.04);

@@ -39,6 +39,9 @@ export class ThirdPersonCamera {
 
   firstPerson=false;
   driving=false;
+  get inCabin() { return this.firstPerson && this.driving && !this.isOrbiting; }
+  private headYaw=0;
+  private headPitch=0;
   get atEyes() { return this.firstPerson && !this.driving && !this.isOrbiting; }
   private aiming = false;
   private orbiting = false;
@@ -98,6 +101,11 @@ export class ThirdPersonCamera {
   handleMouse(dx: number, dy: number): void {
     // в прицеле чувствительность падает вместе с углом обзора — оптикой можно навестись точно
     const sens = C.sens * Math.min(1, this.camera.fov / C.fov);
+    if(this.inCabin) {
+      this.headYaw=THREE.MathUtils.clamp(this.headYaw-dx*sens,-.77,.77);
+      this.headPitch=THREE.MathUtils.clamp(this.headPitch-dy*sens,-.27,.23);
+      return;
+    }
     if (this.orbiting) this.orbit -= dx * C.sens * 1.6;
     else this.yaw -= dx * sens;
     this.pitch = THREE.MathUtils.clamp(this.pitch - dy * sens, C.minPitch, C.maxPitch);
@@ -136,7 +144,7 @@ export class ThirdPersonCamera {
     this.pitch = THREE.MathUtils.clamp(this.pitch + rp, C.minPitch, C.maxPitch);
     this.yaw += ry;
 
-    const targetFov = this.aiming ? ap.fov : this.atEyes ? 76 : C.fov;
+    const targetFov = this.inCabin ? 76 : this.aiming ? ap.fov : this.atEyes ? 76 : C.fov;
     this.camera.fov += (targetFov - this.camera.fov) * k;
     this.camera.updateProjectionMatrix();
 
@@ -157,6 +165,18 @@ export class ThirdPersonCamera {
       this.height = THREE.MathUtils.damp(this.height, playerPos.y, 13, dt);
     }
     this.previous.copy(playerPos);
+    if(this.inCabin) {
+      const car=this.level.car.group;
+      this.lastDist=0;
+      this.camera.position.set(-.342,1.203,.292).applyMatrix4(car.matrixWorld);
+      this.camera.quaternion.copy(car.quaternion);
+      this.camera.rotateY(this.headYaw);
+      this.camera.rotateX(-.15+this.headPitch);
+      this.headYaw*=Math.exp(-dt*2);
+      this.headPitch*=Math.exp(-dt*2);
+      return;
+    }
+    this.headYaw=this.headPitch=0;
     _pivot.copy(playerPos);
     _pivot.y = this.height + (this.driving ? 1.99 : C.height);
     if(this.atEyes) {

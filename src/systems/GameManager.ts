@@ -3,6 +3,7 @@ import { CONFIG } from '../core/config';
 import { events } from '../core/EventBus';
 import { Zombie } from '../enemies/Zombie';
 import type { ZombieKind } from '../enemies/ZombieKinds';
+import type { Vehicle } from './Vehicle';
 import type { Level } from '../world/Level';
 import type { FlowField } from '../world/FlowField';
 
@@ -77,7 +78,7 @@ export class GameManager {
     return alive + this.toSpawn;
   }
 
-  update(dt: number, playerPos: THREE.Vector3, playerAlive: boolean): void {
+  update(dt: number, playerPos: THREE.Vector3, playerAlive: boolean, vehicle?:Vehicle): void {
     if (!this.active) return;
     this.lastPlayer.copy(playerPos);
     if (playerAlive) this.flow.update(dt, playerPos);
@@ -109,7 +110,7 @@ export class GameManager {
 
     for (let i = this.zombies.length - 1; i >= 0; i--) {
       const z = this.zombies[i];
-      z.update(dt, playerPos, this.zombies, playerAlive);
+      z.update(dt, playerPos, this.zombies, playerAlive, vehicle);
       if (z.expired) {
         z.dispose(this.scene);
         this.zombies.splice(i, 1);

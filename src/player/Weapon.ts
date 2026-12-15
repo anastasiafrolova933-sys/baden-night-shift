@@ -287,6 +287,13 @@ export class Weapon {
     const ray = ++this.rayId;
     const struck = new Set<Zombie>();
     for (const h of hits) {
+      // A pane takes its own hit, without also counting as a dent in the body.
+      if (h.object.userData.carPane) {
+        const result=this.glass?.hit(h,_dir,1,ray);
+        if(result===-1) continue;
+        _end.copy(h.point);
+        return 1;
+      }
       if (h.object.userData.car && !this.tagged.has(-1)) {
         this.tagged.add(-1);
         this.onCar?.();
@@ -348,7 +355,7 @@ export class Weapon {
     const n = hitNormal(h, dir, _n);
     const leaf = h.object.userData.doorLeaf as number | undefined;
     const dyn = h.object.userData.dynamic as DynamicTarget | undefined;
-    this.effects.surfaceHit(h.point, n, surf.kind, surf.color, leaf !== undefined ? h.object : null, !dyn && mark);
+    this.effects.surfaceHit(h.point, n, surf.kind, surf.color, leaf !== undefined || h.object.userData.car ? h.object : null, !dyn && mark);
     if (leaf !== undefined) this.level.doors.kick(leaf, dir);
     if (dyn) dyn.hit(h.instanceId, h.point, dir, power); // шезлонг дёргается и отъезжает
     if (withSound) this.impactSound(surf.kind, h.point);

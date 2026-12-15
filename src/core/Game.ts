@@ -311,6 +311,7 @@ export class Game {
     // урон от зомби → здоровье игрока
     events.on('playerDamaged', (dmg, from) => {
       if (this.state === 'playing' && !this.player.health.isDead) {
+        if(this.vehicle.driving) return;
         this.player.health.damage(dmg);
         // укус слышно с той стороны, откуда напали
         this.sound.bite(from ? this.voiceAt.set(from.x, from.y + 1.3, from.z) : undefined);
@@ -599,11 +600,15 @@ export class Game {
     document.getElementById('tour-close')!.onclick = () => routes.close();
     const stops: [string, number, number, number, number, number][] = [
       ['Основной бассейн', 51.3, 0, -24.68, -1.05, -0.075],
-      ['Синий W205',-20.7,-2,2.9,-1.406,-.22],
+      ['Синий W205',-20.7,-1.71,2.9,-1.52,-.2],
+      ['W205 у бассейна', 48.2, 0, -19, -1.60, -.16],
+      ['Холл АБК', -6.6, 1.05, -31.5, -1.74, .084],
+      ['Остекление крыши', 19.04, 7.01, 7.67, 0, -.77],
       ['Крыша у пул-бара',-11.98,-2,-4.93,-1.96,.14],
       ['К барнхаусам', 75.65, 2.8, -10.14, 0, 0.015],
       ['Барнхаус № 1', 62.9, 3, -56, 0.78, -0.04],
       ['Крыльцо № 1', 57.76, 3.63, -60.36, -.04, -.04],
+      ['Гостиная БХ № 1', 59.14, 3.63, -62.54, .273, -.18],
       ['Боковое окно', 62.48, 2.85, -64.84, 1.53, -.085],
       ['Над водопадом', 53, 3.04, -47, Math.PI, -0.29],
       ['Лестница в БК', 52.96, 0, -4.78, -1.66, 0.045],
@@ -627,6 +632,16 @@ export class Game {
         this.shift.set(Number(hour.value));
         this.night.apply(this.shift.hours, true);
         this.player.position.set(x, y, z);
+        if(label==='W205 у бассейна') {
+          this.level.car.move(50,-19,0);
+          this.vehicle.toggle();
+          this.camera.firstPerson=false;
+          this.camera.yaw=0;
+          this.camera.pitch=-.31;
+          this.heroPrev.copy(this.player.position);
+          return;
+        }
+        if(['Синий W205','Гостиная БХ № 1','Холл АБК','Остекление крыши'].includes(label)) this.camera.firstPerson=true;
         this.heroPrev.copy(this.player.position);
         this.camera.yaw = yaw;
         this.camera.pitch = pitch;
@@ -1077,7 +1092,7 @@ export class Game {
       // часы смены идут, пока герой жив; 06:00 — рассвет, смена окончена
       if (!this.arena.active && !this.exploring) {
         if (!this.player.health.isDead && this.shift.update(dt)) this.onDawn();
-        this.manager.update(dt, this.player.position, !this.player.health.isDead);
+        this.manager.update(dt, this.player.position, !this.player.health.isDead, this.vehicle);
         this.pickups.update(dt, this.player.position, this.player.health);
         this.updateGroans(dt);
       }
@@ -1140,6 +1155,7 @@ export class Game {
     this.camera.driving=this.vehicle.driving;
     this.player.mesh.scale.y=playing && this.level.atSill(this.player.position) ? .77 : 1;
     this.camera.update(dt, this.player.position, this.player.grounded);
+    this.level.car.driverView(this.camera.inCabin,this.vehicle.speed,this.vehicle.steering);
     this.player.mesh.visible=(!this.camera.atEyes && !this.vehicle.driving) || this.player.health.isDead;
     this.demolition.update((paused || inMenu) && !this.arena.active ? 0 : dt,
       playing && !paused && !inMenu && !this.arena.down && !this.arena.done &&
@@ -1190,6 +1206,7 @@ export class Game {
     if ((this.shadowFrame++ & 1) === 0) this.renderer.shadowMap.needsUpdate = true;
     this.scene.updateMatrixWorld();
     syncLamps(this.camera.camera.position); // фонари, свет зала, вспышка — в шейдеры
+    this.level.car.reflectBehind(this.renderer,this.scene,this.photoPending,this.touchMode);
     if (this.exploring && this.photoPending) {
       this.photoPending = false;
       this.takePhoto();
@@ -1232,7 +1249,7 @@ export class Game {
       n++;
     };
     if (!this.player.health.isDead && !this.vehicle.driving) put(this.player.position, CONFIG.player.radius * 0.85);
-    for(const p of this.vehicle.contacts) put(p,.88);
+    if(!this.vehicle.flooded) for(const p of this.vehicle.contacts) put(p,.88);
     for (const z of this.manager.zombies) if (!z.isDead) put(z.position, CONFIG.zombie.radius * 0.9);
     this.pushers.length = n;
   }

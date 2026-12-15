@@ -1226,7 +1226,7 @@ export class Level {
     const step = this.climbStep(x, z, feetY);
     if (!permanentOnly && feetY > 5.42 && this.buildings.parts[2].stage < 3) {
       const roof = bathRoofAt(x,z);
-      if (roof <= feetY + .46) h = Math.max(h,roof);
+      if (roof <= feetY + .46 && !this.roofOpening(x,z)) h = Math.max(h,roof);
     }
     for (const c of this.colliders) {
       // Обломки должны приземлиться одинаково и после восстановления сетевого матча.
@@ -1270,6 +1270,30 @@ export class Level {
       if (Math.abs(dx * c + dz * s) <= p.w / 2 + WET_MARGIN && Math.abs(dz * c - dx * s) <= p.d / 2 + WET_MARGIN) return WATER_Y + p.base;
     }
     return WATER_Y;
+  }
+
+  // Roof panels are sloped and clipped at the gables. Keep their exact projected
+  // triangles for the walkable surface, including glass lost in a building collapse.
+  private roofPanes:{mesh:THREE.Mesh;parts:[number,number][][];broken:boolean}[]=[];
+  registerRoofPane(mesh:THREE.Mesh,start:number,count:number) {
+    const parts:[number,number][][]=[];
+    mesh.updateWorldMatrix(true,false);
+    const points=mesh.geometry.attributes.position;
+    for(let i=start;i<start+count;i+=3) {
+      const tri:[number,number][]=[];
+      for(let j=0;j<3;j++) {
+        const v=new THREE.Vector3().fromBufferAttribute(points,i+j).applyMatrix4(mesh.matrixWorld);
+        tri.push([v.x,v.z]);
+      }
+      parts.push(tri);
+    }
+    const panel={mesh,parts,broken:false};
+    this.roofPanes.push(panel);
+    return panel;
+  }
+  private roofOpening(x:number,z:number) {
+    return this.roofPanes.some(p=>(p.broken || !p.mesh.visible || this.buildings.parts[2].stage>=1)
+      && p.parts.some(tri=>pointInPoly(x,z,tri)));
   }
 
   private paneGates: AABB[] = [];
@@ -1418,6 +1442,7 @@ export class Level {
 
   /** Новая игра: стены снова целые (Glass.reset), поле путей пересчитает их клетки. */
   closeOpenings(): void {
+    for(const panel of this.roofPanes) panel.broken=false;
     if (!this.openings.length) return;
     for (const o of this.openings) {
       for (const col of o.cut) col.off = false;

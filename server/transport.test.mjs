@@ -92,6 +92,10 @@ try {
   ownerDo({pos:[-19,-2,4,2.4],driving:true});
   await wait(400);
   assert.equal(frame().car.x,-19);
+  // Car front and skylight IDs should reach the rider and survive reconnect.
+  await guestDo({pane:604},{pane:618});
+  await wait(180);
+  for(const id of [604,618]) assert(owner.data.some(m=>m.pane===id));
   ownerDo({ride:false});
   await wait(250);
   ownerDo({rpg:true,pulse:[34,-19,-1.2,4]});
@@ -112,6 +116,7 @@ try {
   assert.equal(resume.data[0].buildings[3], 0);
   assert.equal(guest2.packets[0].buildings[3], 0);
   assert.equal(resume.data[0].car.hp,0);
+  for(const id of [604,618]) assert(resume.data[0].panes.includes(id));
   assert.equal(resume.data[0].buildings[0], 1);
   assert.equal(guest2.packets[0].buildings[0], 1);
   assert.equal((await post(backup, b + 1)).err, 'stale');

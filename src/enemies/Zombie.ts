@@ -4,6 +4,7 @@ import { CONFIG } from '../core/config';
 import { Health } from '../systems/Health';
 import { events } from '../core/EventBus';
 import type { CharacterAsset } from '../core/ModelLoader';
+import type { Vehicle } from '../systems/Vehicle';
 import type { Level } from '../world/Level';
 import type { FlowField } from '../world/FlowField';
 import { MAIN_ONLY_LAYER } from '../world/layers';
@@ -134,6 +135,7 @@ export class Zombie {
   private navT = Math.random() * 0.3;
   private readonly navPt = new THREE.Vector3();
   private attackDidHit = false;
+  private attackingCar = false;
 
   private model: THREE.Group | null = null;
   private mixer: THREE.AnimationMixer | null = null;
@@ -593,15 +595,17 @@ export class Zombie {
     }
   }
 
-  update(dt: number, playerPos: THREE.Vector3, neighbors: Zombie[], playerAlive: boolean): void {
+  update(dt: number, playerPos: THREE.Vector3, neighbors: Zombie[], playerAlive: boolean, vehicle?: Vehicle): void {
     this.t += dt;
     const dx = playerPos.x - this.position.x;
     const dz = playerPos.z - this.position.z;
     const dist = Math.hypot(dx, dz);
     // достаёт, если игрок примерно на его уровне (на улице, на террасе, в здании)
     // и между ними нет закрытой двери (сквозь створку не кусает — ломится в неё)
+    const inCar = !!vehicle?.driving;
     const heightOk = Math.abs(playerPos.y - this.position.y) < Z.maxHitHeight
-      && !(dist < Z.attackRange + 1 && this.level.doorBetween(this.position, playerPos));
+      && !(dist < (inCar ? 4 : Z.attackRange + 1) && this.level.doorBetween(this.position, playerPos));
+    const canReach = heightOk && (inCar ? dist < 4 && vehicle.withinReach(this.position) : dist < Z.attackRange);
 
     if (this.state === 'spawn') {
       if (this.model && this.mixer) {
@@ -715,7 +719,8 @@ export class Zombie {
           this.mesh.position.set(this.position.x, this.position.y + Math.abs(Math.sin(this.wobble)) * 0.05, this.position.z);
         }
 
-        if (dist < Z.attackRange && heightOk) {
+        if (canReach) {
+          this.attackingCar = inCar;
           this.state = 'attack';
           this.t = 0;
           this.attackDidHit = false;
@@ -749,14 +754,17 @@ export class Zombie {
     }
     if (!this.attackDidHit && this.t >= Z.attackInterval * Z.hitMoment) {
       this.attackDidHit = true;
-      if (dist < Z.attackRange + 0.6 && heightOk && playerAlive) {
-        events.emit('playerDamaged', Math.round(Z.dmg * this.spec.dmgMul), this.position);
+      // A swing aimed at the bodywork cannot hit a driver who has just got out, or vice versa.
+      if (heightOk && playerAlive && inCar === this.attackingCar) {
+        if (inCar) vehicle.bash(this.position);
+        else if (dist < Z.attackRange + .6)
+          events.emit('playerDamaged', Math.round(Z.dmg * this.spec.dmgMul), this.position);
       }
     }
     if (this.t >= Z.attackInterval) {
       this.t = 0;
       this.attackDidHit = false;
-      if (!(dist < Z.attackRange && heightOk) || !playerAlive) {
+      if (!canReach || this.attackingCar !== inCar || !playerAlive) {
         this.state = 'chase';
         this.mesh.rotation.x = 0;
       }

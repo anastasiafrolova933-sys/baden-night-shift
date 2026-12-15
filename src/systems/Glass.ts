@@ -33,6 +33,7 @@ const REST_TIME = 12; // с — сколько осколок лежит, пот
 const FADE = 1.2;
 
 interface Pane {
+  roof?:{broken:boolean};
   mesh: THREE.Mesh;
   /** Первая вершина стёклышка; count < 0 — весь меш (индексированный BoxGeometry створки). */
   start: number;
@@ -170,7 +171,10 @@ export class Glass {
       });
     }
     // Стабильные индексы старых витражей в сетевых комнатах.
-    this.panes.sort((a,b) => Number(!!a.mesh.userData.cabinPane) - Number(!!b.mesh.userData.cabinPane));
+    // Pane IDs travel over the existing room protocol. Always append the six
+    // vehicle panes after the historic set, regardless of scenery quality.
+    const order=(p:Pane)=>p.mesh.userData.roofPane?3:p.mesh.userData.carPane?2:p.mesh.userData.cabinPane?1:0;
+    this.panes.sort((a,b)=>order(a)-order(b));
     console.info(`[glass] стёклышек: ${this.panes.length}`);
   }
 
@@ -284,7 +288,7 @@ export class Glass {
       if (surfaceOf(mesh).kind !== 'glass') continue;
       const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
       if (!mat.transparent && mat.map) continue; // витрина с нарисованным интерьером — только трещины
-      const moving = mesh.userData.doorLeaf !== undefined;
+      const moving = mesh.userData.doorLeaf !== undefined || !!mesh.userData.carPane;
       const ranges = mesh.userData.panes as number[] | undefined;
       const list: Pane[] = [];
       if (ranges && !mesh.geometry.index) {
@@ -298,6 +302,8 @@ export class Glass {
         if (p) list.push(p);
       }
       if (!list.length) continue;
+      if(mesh.userData.roofPane) for(const p of list)
+        p.roof=this.level.registerRoofPane(mesh,p.start,p.count<0?mesh.geometry.attributes.position.count:p.count);
       this.byMesh.set(mesh, list);
       this.panes.push(...list);
     }
@@ -328,7 +334,17 @@ export class Glass {
     this.shatter(p, p.c.clone().applyMatrix4(p.mesh.matrixWorld), new THREE.Vector3(0,0,1));
   }
 
-  private shatter(pane: Pane, at: THREE.Vector3, dir: THREE.Vector3): void {
+  wreckCar(silent:boolean):void {
+    // All clients receive the wreck state. No additional network messages needed.
+    for(const mesh of this.level.car.windows) {
+      const pane=this.find(mesh,0);
+      if(!pane || pane.broken) continue;
+      mesh.updateWorldMatrix(true,false);
+      this.shatter(pane,pane.c.clone().applyMatrix4(mesh.matrixWorld),new THREE.Vector3(0,1,0),silent);
+    }
+  }
+
+  private shatter(pane: Pane, at: THREE.Vector3, dir: THREE.Vector3, silent=false): void {
     pane.broken = true;
     const mesh = pane.mesh;
     mesh.updateWorldMatrix(true, false);
@@ -348,6 +364,7 @@ export class Glass {
     pos.needsUpdate = true;
 
     // следы-трещины, что были на нём, — тоже
+    if(silent) return;
     const hu = pane.hu + 0.12;
     const hv = pane.hv + 0.12;
     this.effects.clearDecals('glass', (p) => {
@@ -390,7 +407,8 @@ export class Glass {
     if (this.shardMesh.instanceColor) this.shardMesh.instanceColor.needsUpdate = true;
     if (!pane.moving && pane.box && !pane.tempered && !mesh.userData.cabinPane) this.addTeeth(pane, C, U, V);
     // проём в стене: в разбитый витраж пролезают (Level.openPane решит, можно ли)
-    if (mesh.userData.cabinPane) pane.opened = this.level.openCabinPane(C);
+    if(pane.roof) pane.roof.broken=pane.opened=true;
+    else if (mesh.userData.cabinPane) pane.opened = this.level.openCabinPane(C);
     else if (!pane.moving) {
       const vy = Math.abs(V.y);
       pane.opened = this.level.openPane(C, U, N, pane.hu, C.y - pane.hv * vy, C.y + pane.hv * vy);
@@ -554,7 +572,7 @@ function makePane(mesh: THREE.Mesh, start: number, count: number, moving: boolea
   const area = 4 * hu * hv;
   if (area > MAX_AREA || area < 0.01) return null;
   // мелкое (до ~0,4 м²) — с одной пули любого ствола, витраж 1,6 × 1,8 — с двух из автомата
-  const maxHp = mesh.userData.cabinPane ? 1 : THREE.MathUtils.clamp(12 + 9 * area, 16, 50);
+  const maxHp = mesh.userData.cabinPane || mesh.userData.carPane || mesh.userData.roofPane ? 1 : THREE.MathUtils.clamp(12 + 9 * area, 16, 50);
   return {
     mesh, start: s0, count, c, u, v, n: normal, hu, hv, area, maxHp, hp: maxHp,
     broken: false, saved: null, moving, ray: -1, opened: false,
