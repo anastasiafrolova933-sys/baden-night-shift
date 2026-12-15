@@ -5,3 +5,6 @@
  * проверяют все слои (raycaster.layers.enableAll()).
  */
 export const MAIN_ONLY_LAYER = 1;
+
+/** Крупные элементы БК, видимые в общем отражении пола и воды внутри здания. */
+export const BATH_REFLECTION_LAYER = 2;

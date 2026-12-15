@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { BATH_REFLECTION_LAYER } from './layers';
+import type { BathFinish } from './BathFinish';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
@@ -201,6 +203,7 @@ const vertexShader = /* glsl */ `
 `;
 
 const fragmentShader = /* glsl */ `
+  uniform float reflectionY;
   uniform sampler2D tDiffuse;   // отражение (Reflector)
   uniform sampler2D tNormal;    // бесшовная карта ряби
   uniform vec3 color;           // нужен Reflector'у, не используется
@@ -326,7 +329,9 @@ const fragmentShader = /* glsl */ `
     #ifdef USE_MIRROR
       vec2 muv = vMirrorCoord.xy / vMirrorCoord.w + N.xz * 0.09;
       // Общее отражение рассчитано по нижней плоскости. В верхнем зале отражается свод.
-      vec3 refl = vWorldPos.y > waterY + 0.1 ? vec3(0.17, 0.22, 0.24) : texture2D(tDiffuse, muv).rgb;
+      float edgeFade = smoothstep(.001,.043,min(min(muv.x,muv.y),min(1.-muv.x,1.-muv.y)));
+      vec3 fallback = vWorldPos.y>waterY+.1 ? vec3(.14,.18,.21) : skyColor(reflect(-V,N));
+      vec3 refl = abs(vWorldPos.y-reflectionY)>.19 ? fallback : mix(fallback,texture2D(tDiffuse,muv).rgb,edgeFade);
     #else
       vec3 refl = skyColor(reflect(-V, N));
     #endif
@@ -405,6 +410,17 @@ const fragmentShader = /* glsl */ `
     float nh = max(dot(N, H), 0.0);
     vec3 spec = sunColor * (pow(nh, 700.0) * 6.0 + pow(nh, 90.0) * 0.12);
 
+    if(vWorldPos.y>waterY+.1) {
+      // More froth under the jets, translucent eddies and individual bubbles along their edges.
+      float air = vnoise(p*26. + slope*3. + vec2(time*.75,-time*.32));
+      float froth = smoothstep(.48,.81,air);
+      foam *= .59 + .41 * froth;
+      foam += (1.-foam)*.36*froth*min(1.,length(slope)*2.4);
+      body = mix(body,vec3(dot(body,vec3(.21,.72,.07))),.14)*vec3(.86,.87,.9);
+      body += vec3(.038,.076,.085)*smoothstep(.72,.93,air)*min(1.,length(slope)*2.);
+      fresnel = .052 + .84*fresnel;
+      spec *= .39;
+    }
     vec3 col = mix(body, refl, fresnel) + spec;
     col = mix(col, vec3(0.9, 0.96, 1.0) * (ambient + 0.35), foam * 0.85);
 
@@ -420,6 +436,7 @@ const WATER_SHADER = {
   uniforms: THREE.UniformsUtils.merge([
     THREE.UniformsLib.fog,
     {
+      reflectionY: { value: 0 },
       tDiffuse: { value: null },
       tNormal: { value: null },
       color: { value: null },
@@ -456,6 +473,12 @@ export class PoolWater {
   readonly mesh: THREE.Mesh;
   private readonly mat: THREE.ShaderMaterial;
   private readonly mirror: Reflector | null;
+  private drawReflection?: THREE.Mesh['onBeforeRender'];
+  private preRendered=false;
+  private last=-Infinity;
+  private lastEye=new THREE.Vector3();
+  private lastRotation=new THREE.Quaternion();
+  private inverse=new THREE.Matrix4();
 
   constructor(opts: WaterOptions) {
     const geo = buildGeometry(opts.pools);
@@ -477,6 +500,10 @@ export class PoolWater {
         multisample: 0,
       });
       this.mesh = this.mirror;
+      this.drawReflection=this.mirror.onBeforeRender.bind(this.mirror);
+      this.mirror.onBeforeRender=(...args)=>{
+        if(!this.preRendered) this.drawReflection!(...args);
+      };
     }
 
     const mat = this.mesh.material as THREE.ShaderMaterial;
@@ -485,7 +512,7 @@ export class PoolWater {
     mat.defines = opts.lowSpec ? { LOW_SPEC: '' } : { USE_MIRROR: '' };
     const u = mat.uniforms;
     u.tNormal.value = makeRippleNormalMap(256);
-    u.waterY.value = opts.waterY;
+    u.waterY.value = u.reflectionY.value = opts.waterY;
     u.sunDir.value = opts.sunDir.clone().normalize();
     u.sunColor.value = new THREE.Color(opts.sunColor);
     u.skyTop.value = new THREE.Color(opts.sky.top);
@@ -502,6 +529,53 @@ export class PoolWater {
     this.mesh.userData.water = true;     // попадание пули → брызги (Weapon)
   }
 
+  /** In the spa, draw the normal water reflection early so the opaque tiles
+   * can use the same texture. Never sample the attachment while drawing it. */
+  prepareFloor(renderer:THREE.WebGLRenderer, scene:THREE.Scene, camera:THREE.PerspectiveCamera,
+    finish:BathFinish, floor:number|null, photo:boolean) {
+    const u=finish.uniforms, mat=this.mat.uniforms;
+    this.preRendered=false;
+    u.bkView.value=null;
+    u.bkHeight.value=-50;
+    if(!this.mirror || !this.drawReflection || floor===null || camera.position.y<=floor+.19) {
+      mat.reflectionY.value=mat.waterY.value;
+      this.last=-Infinity;
+      return;
+    }
+    const now=performance.now(), mesh=this.mirror;
+    const plane=floor+.06;
+    const moving=this.lastEye.distanceToSquared(camera.position)>.0001 ||
+      this.lastRotation.angleTo(camera.quaternion)>.003;
+    if(photo || plane!==mat.reflectionY.value || now-this.last>(moving ? 49 : 124)) {
+      camera.updateMatrixWorld();
+      mesh.updateMatrixWorld();
+      const world=mesh.matrixWorld;
+      const y=world.elements[13], shadows=renderer.shadowMap.needsUpdate;
+      const mask=mesh.camera.layers.mask;
+      try {
+        mesh.camera.layers.enable(BATH_REFLECTION_LAYER);
+        world.elements[13]=plane;
+        this.inverse.copy(world).invert();
+        renderer.shadowMap.needsUpdate=false;
+        this.drawReflection(renderer,scene,camera,mesh.geometry,mesh.material as THREE.Material,null!);
+        // textureMatrix was built in the displaced reflector's local coordinates.
+        u.bkClip.value.copy(mat.textureMatrix.value).multiply(this.inverse);
+      } finally {
+        mesh.camera.layers.mask=mask;
+        world.elements[13]=y;
+        renderer.shadowMap.needsUpdate=shadows;
+      }
+      mat.textureMatrix.value.copy(u.bkClip.value).multiply(world);
+      this.lastEye.copy(camera.position);
+      this.lastRotation.copy(camera.quaternion);
+      this.last=photo?-Infinity:now;
+      mat.reflectionY.value=plane;
+    }
+    u.bkView.value=mesh.getRenderTarget().texture;
+    u.bkHeight.value=floor;
+    this.preRendered=true;
+  }
+
   update(time: number): void {
     this.mat.uniforms.time.value = time;
   }
@@ -511,6 +585,7 @@ export class PoolWater {
     if (!this.mirror) return;
     const [w, h] = mirrorSize(pixelRatio);
     this.mirror.getRenderTarget().setSize(w, h);
+    this.last=-Infinity;
   }
 }
 

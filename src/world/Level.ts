@@ -14,7 +14,7 @@ import { understory } from './Understory';
 import { createSkyMaterial, makeEnvironmentMap } from './Environment';
 import { FLOOR_Y, buildInterior } from './Interior';
 import { SWIM, buildWing } from './Wing';
-import { bathRoofAt, buildBath, type BathResult } from './Bath';
+import { bathFloorView, bathRoofAt, buildBath, type BathResult } from './Bath';
 import map from '../arena/map.json';
 import { Resort } from './Resort';
 import { pointInPoly, rectPoly, scanStrips } from './Kit';
@@ -319,6 +319,8 @@ export class Level {
   reflectWindows(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera,
     sharp: boolean, photo = false) {
     const enabled = sharp && !this.lowSpec;
+    const floor = enabled && !this.buildings.parts[2].stage ? bathFloorView(camera.position) : null;
+    this.water?.prepareFloor(renderer,scene,camera,this.surf.bath,floor,photo);
     const updated = this.surf.windows.update(renderer, scene, camera, this.buildings, this.water?.mesh, enabled, photo);
     // В обычном движении разносим пересчёт главного и бокового витражей по кадрам.
     this.surf.sides.update(renderer, scene, camera, this.buildings, this.water?.mesh, enabled, photo, updated);
@@ -548,6 +550,11 @@ export class Level {
     this.buildings.register(2, [bath.shell, bath.inside], bath.colliders);
     this.doorSpecs.push(...bath.doors.map(d => ({ ...d, building: 2 })));
     this.passages.push(...bath.passages);
+    for(const [x,y,z,color,intensity,reach] of bath.lights) {
+      const lamp=addLamp(new SceneLamp(color,intensity,reach));
+      lamp.position.set(x,y,z);
+      this.buildings.parts[2].power.push(on=>{lamp.intensity=on?intensity:0;});
+    }
     this.roomSpots = bath.rooms;
     this.bathPools = bath.pools;
     this.bathFoam = bath.foam;

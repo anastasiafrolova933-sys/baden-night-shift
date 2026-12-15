@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { events } from '../src/core/EventBus';
 import { Zombie } from '../src/enemies/Zombie';
 import { Weapon } from '../src/player/Weapon';
-import { PerspectiveCamera } from 'three';
+import { PerspectiveCamera, Scene } from 'three';
+import { bathFloorView } from '../src/world/Bath';
+import { BathFinish } from '../src/world/BathFinish';
+import { BATH_REFLECTION_LAYER, MAIN_ONLY_LAYER } from '../src/world/layers';
+import { PoolWater } from '../src/world/Water';
 import { Glass } from '../src/systems/Glass';
 import { Vehicle } from '../src/systems/Vehicle';
 import { Ladder } from '../src/systems/Ladder';
@@ -32,6 +36,58 @@ const element = () => ({
 globalThis.document = { createElement: element, createElementNS: element, getElementById: element };
 globalThis.window = { innerWidth: 1000, innerHeight: 650, devicePixelRatio: 1 };
 const level = await Level.create(true);
+// Пол БК и вода используют один проход. Проверяем выбор этажа, слоёв и выход из зала.
+{
+  const eye = new PerspectiveCamera(65, 16 / 9, .05, 250);
+  const height = (x, y, z) => bathFloorView(eye.position.set(x, y, z));
+  assert.equal(height(35.92, 1.65, 1.66), .03);
+  assert.equal(height(57.14, 4.42, -12.06), COURT_Y);
+  assert.equal(height(75.6, 4.42, -8.28), null);
+  assert.equal(height(55.5, 1.63, -35), null);
+  assert.equal(height(56.15, 13, -6.99), null);
+  assert.equal(height(56.15, 4.42, -6.99), COURT_Y);
+  let fixtures = 0;
+  level.group.traverse(o => {
+    if (o.isMesh && o.layers.isEnabled(BATH_REFLECTION_LAYER)) {
+      assert(o.layers.isEnabled(MAIN_ONLY_LAYER));
+      assert(!o.layers.isEnabled(0));
+      fixtures++;
+    }
+  });
+  assert(fixtures >= 7, 'В отражении БК нет светильников и отделки');
+  const finish = new BathFinish();
+  const water = new PoolWater({
+    waterY: .14, lowSpec: false, sunDir: new Vector3(1, 2, 1), sunColor: 0xffffff,
+    sky: {top: 0, mid: 0, horizon: 0}, jets: [],
+    pools: [{x: 56, z: -7, w: 2, d: 6, radius: .25, depth: 1, base: COURT_Y}],
+  });
+  const scene = new Scene();
+  scene.add(water.mesh);
+  const passes = [];
+  const renderer = {
+    xr: {enabled: false}, shadowMap: {autoUpdate: true, needsUpdate: true},
+    state: {buffers: {depth: {setMask() {}}}}, getRenderTarget() {}, setRenderTarget() {},
+    render(s, cam) {
+      assert.equal(finish.uniforms.bkView.value, null);
+      assert(!cam.layers.isEnabled(MAIN_ONLY_LAYER));
+      passes.push(cam.layers.isEnabled(BATH_REFLECTION_LAYER));
+    },
+  };
+  for (const floor of [COURT_Y, .03]) {
+    water.prepareFloor(renderer, scene, eye, finish, floor, true);
+    assert.equal(finish.uniforms.bkHeight.value, floor);
+    assert.equal(finish.uniforms.bkView.value, water.mesh.getRenderTarget().texture);
+    assert(finish.uniforms.bkClip.value.elements.every(Number.isFinite));
+    assert.equal(renderer.shadowMap.needsUpdate, true);
+    assert.equal(water.mesh.matrixWorld.elements[13], .14);
+    water.mesh.onBeforeRender(renderer, scene, eye);
+  }
+  water.prepareFloor(renderer, scene, eye, finish, null, false);
+  assert.equal(finish.uniforms.bkView.value, null);
+  water.mesh.onBeforeRender(renderer, scene, eye);
+  assert.deepEqual(passes, [true, true, false]);
+  water.mesh.dispose();
+}
 const flow = new FlowField(level);
 flow.update(1, new Vector3(-10, 0, -16));
 const camera = { yaw: 0, pitch: 0, isAiming: false };

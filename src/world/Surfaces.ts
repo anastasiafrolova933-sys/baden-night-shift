@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { sceneShader, winterPanorama } from './SceneLight';
+import { BathFinish, mistGLSL } from './BathFinish';
 import { WindowReflection } from './WindowReflection';
 import { powderMaps } from './Powder';
 import { SKY_LIGHT } from './SkyLight';
@@ -44,6 +45,7 @@ export class Surfaces {
   private readonly shiny: THREE.MeshStandardMaterial[] = [];
   private envMap: THREE.Texture | null = null;
   private forest = winterPanorama;
+  readonly bath = new BathFinish();
   readonly windows = new WindowReflection();
   readonly sides = new WindowReflection(true);
 
@@ -54,7 +56,9 @@ export class Surfaces {
       sceneShader(m, sh, renderer);
       if (!sh.vertexShader.includes('vSlPos')) return;
       const house = kind === 'dark' || kind === 'cabin';
-      if (house) {
+      const spa = kind==='clear' || kind==='flank';
+      if(spa) sh.uniforms.bkMoisture={value:this.bath.grain};
+      if (house || spa) {
         sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 paneUV;')
           .replace('#include <begin_vertex>', '#include <begin_vertex>\npaneUV = uv;');
       }
@@ -64,7 +68,8 @@ export class Surfaces {
       sh.uniforms.winterSky = this.forest;
       Object.assign(sh.uniforms, SKY_LIGHT.uniforms);
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
-        ${house ? 'varying vec2 paneUV;' : ''}
+        ${house || spa ? 'varying vec2 paneUV;' : ''}
+        ${spa ? 'uniform sampler2D bkMoisture;' : ''}
         ${local ? `
         uniform sampler2D windowView;
         uniform mat4 windowClip;
@@ -83,6 +88,15 @@ export class Surfaces {
           float amount = ${!house ? '.63' : kind === 'dark' ? '.61' : '.51'} + .32 * angle;
           ${kind === 'facade' ? 'amount *= smoothstep(.015,.085,diffuseColor.r);' : ''}
           ${local && kind !== 'dark' ? 'diffuseColor.a = min(.72, diffuseColor.a + angle * .33);' : ''}
+          ${spa ? `
+          vec3 rN=inverseTransformDirection(normal,viewMatrix);
+          bool inBath=cameraPosition.x>51.5 && cameraPosition.x<63. &&
+            cameraPosition.z<-.6 && cameraPosition.z> -17.6 && cameraPosition.y<10.;
+          if(inBath && vSlPos.x>51.4 && vSlPos.z<-.8 && vSlPos.z> -17.8) {
+            amount *= .12+.22*angle;
+            diffuseColor.a = .075 + .24*angle;
+            outgoingLight = min(outgoingLight,vec3(.18,.22,.26));
+          }` : ''}
           outgoingLight = mix(outgoingLight, winter, amount);
           ${local ? `
           vec4 wp = vec4(vSlPos, 1.);
@@ -97,6 +111,7 @@ export class Surfaces {
             outgoingLight = mix(outgoingLight, localView, blend * (.91 + .07 * angle));
             diffuseColor.a = mix(diffuseColor.a, ${kind === 'dark' ? '1.' : house ? '.48' : '.76'} + .19 * angle, blend);
           }` : ''}
+          ${spa ? mistGLSL : ''}
           ${house ? `
             // Уплотнитель, отражение рамы и чуть запотевший нижний край.
             vec2 edge = min(paneUV, 1. - paneUV) * vec2(.85,1.4);

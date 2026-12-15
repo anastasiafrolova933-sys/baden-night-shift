@@ -1,3 +1,4 @@
+import { BATH_REFLECTION_LAYER } from './layers';
 import { COURT_Y } from './ResidenceLayout';
 import * as THREE from 'three';
 import type { AABB } from './Level';
@@ -11,6 +12,7 @@ import { terrainHeight } from './Terrain';
 import type { DoorSpec } from './Doors';
 import type { Passage } from './FlowField';
 import { handrail } from './Props';
+import { fittings, linen, runnerStrip, hangingLight, poolTrim, garland, ducts } from './BathDetails';
 
 // Банный комплекс (БК) «Баден-Баден Уктус» — по двум листам поэтажного плана, схеме
 // комплекса и фото пользователя (его InteriorBathWing — как список зон и предметов).
@@ -166,6 +168,7 @@ function ceilAt(x: number, z: number): number {
 }
 
 export interface BathResult {
+  lights: Array<[x:number,y:number,z:number,color:number,intensity:number,range:number]>;
   foundation: THREE.Group;
   supports: AABB[];
   shell: THREE.Group;
@@ -194,6 +197,8 @@ export function buildBath(surf: Surfaces): BathResult {
   const inside = new THREE.Group();
   const raycast: THREE.Object3D[] = [];
   const Mt = makeMaterials(surf);
+  const detail=fittings();
+  const lights:BathResult['lights']=[];
   for (const m of [Mt.truss, Mt.duct, Mt.frameBlack]) m.userData.fall = 2;
   for (const m of [Mt.roof, Mt.roofIn, Mt.snowRoof, Mt.deck, Mt.cladDouble, Mt.led, Mt.glowWarm]) m.userData.fall = 3;
   // две половины со своими склеенными мешами: БК длиной ~80 м одним мешем на материал
@@ -457,7 +462,9 @@ export function buildBath(surf: Surfaces): BathResult {
   for (let i = 0; i < 7; i++) {
     const [lx, lz] = M(1.0 + i * 3.5, 3.9);
     const y = ceilAt(lx, lz) - 0.05;
-    k.obox(IN, Mt.led, lx, lz, 1.8, 0.05, y - 0.04, y, ANG_M, { shadow: false });
+    hangingLight(k,detail,[lx,lz],ANG_M+Math.PI/2,1.72,y,4.23);
+    if(i%2===0) lights.push([lx,3.98,lz,0xffd5a5,12.5,6.6]);
+
   }
 
   // конец коридора: стена к залу аэро-гидро с распахнутой стеклянной дверью,
@@ -584,7 +591,24 @@ export function buildBath(surf: Surfaces): BathResult {
       const [px, pz] = at(2.2, along);
       pools.push({ spec: { x: px, z: pz, base: AERO, w: 2.2, d: 2.6, depth: 1.4, radius: 0.15, rot }, rimW: 0.45, rimH: 0.5 });
     }
-    k.seg(IN, Mt.runner, at(4.6, 0.8), at(4.6, 10.4), AERO, AERO + 0.012, 1.3, { shadow: false });
+    runnerStrip(k,detail.runner,at(4.6,.8),at(4.6,10.4),AERO,1.22);
+    poolTrim(k,detail,Mt.steel,lx,lz,rot,AERO,true);
+    for(const along of [3.4,6.6]) {
+      const [x,z]=at(2.2,along);
+      poolTrim(k,detail,Mt.steel,x,z,rot,AERO,false);
+    }
+    // Stainless towel rack at the end of the water circuit.
+    const rack=at(7.05,10.37);
+    for(const side of [-.87,.87]){
+      const [x,z]=at(7.05+side,10.37);
+      k.cyl(IN,Mt.steel,.025,1.48,x,AERO,z,12);
+      k.cyl(IN,Mt.steel,.13,.025,x,AERO,z,16);
+    }
+    for(const h of [.21,1.42]) k.obox(IN,Mt.steel,...rack,1.78,.036,AERO+h,AERO+h+.036,rot,{shadow:false});
+    for(const [i,tint] of [0xfce6b2,0xd95132,0x34666b,0x173b46].entries()){
+      const transform=(g:THREE.BufferGeometry)=>g.rotateY(-rot).translate(rack[0],AERO-.19,rack[1]);
+      linen(k,detail.towels,transform,-.53+i*.335,.075,tint);
+    }
     for (const [ac, al] of [[0.45, 4.8], [9.2, 4.8]] as P2[]) {
       const [cx, cz] = at(ac, al);
       k.obox(IN, Mt.column, cx, cz, 0.6, 0.6, AERO, HALL_TOP, rot, { collide: true, shadow: false });
@@ -601,26 +625,32 @@ export function buildBath(surf: Surfaces): BathResult {
       const R = v3(ri[0], RIDGE - 0.15, ri[1]);
       k.beam(IN, Mt.truss, W, R, 0.12, 0.18);
       k.beam(IN, Mt.truss, R, Ea, 0.12, 0.18);
-      k.beam(IN, Mt.truss, W, Ea, 0.08, 0.12);
-      k.beam(IN, Mt.truss, v3(ri[0], HALL_TOP, ri[1]), R, 0.07, 0.07);
-      for (const t of [0.25, 0.75]) {
-        const p = lerp(w, ea, t);
-        k.beam(IN, Mt.truss, v3(p[0], HALL_TOP, p[1]), R, 0.05, 0.05);
+      const chord = HALL_TOP - .28;
+      k.beam(IN, Mt.truss, v3(w[0], chord, w[1]), v3(ea[0], chord, ea[1]), .105, .16);
+      k.beam(IN, Mt.truss, v3(ri[0], chord, ri[1]), R, .088, .088);
+      for (const side of [W, Ea]) {
+        const lower = side.clone().lerp(R, .49);
+        lower.y = chord;
+        k.beam(IN, Mt.truss, lower, R, .084, .084);
+        k.beam(IN, Mt.truss, lower, side.clone().lerp(R, .26), .075, .075);
+        k.beam(IN, Mt.truss, lower, side.clone().lerp(R, .57), .075, .075);
       }
       // тёплые линейные светильники между фермами
-      const [mx, mz] = lerp(w, ea, 0.3);
-      k.obox(IN, Mt.glowWarm, mx, mz, 2.2, 0.05, HALL_TOP - 0.5, HALL_TOP - 0.46, rot, { shadow: false });
+      const lamp=lerp(w,ea,.685);
+      hangingLight(k,detail,lamp,rot,2.32,HALL_TOP,HALL_TOP-.84);
+      if(f===.35||f===.85) lights.push([lamp[0],HALL_TOP-1.09,lamp[1],0xffcf97,19,7.3]);
     }
-    // воздуховоды вдоль зала
-    for (const across of [2.6, 8.0]) {
-      const p0 = at(across, 0.4);
-      const p1 = at(across, 10.6);
-      const g = new THREE.CylinderGeometry(0.3, 0.3, 1, 16);
-      g.scale(1, Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), 1);
-      g.rotateX(Math.PI / 2);
-      g.rotateY(Math.atan2(p1[0] - p0[0], p1[1] - p0[1]));
-      g.translate((p0[0] + p1[0]) / 2, HALL_TOP + 0.6, (p0[1] + p1[1]) / 2);
-      IN.add(Mt.duct, g, false, false);
+    const fill=at(2.5,4.1);
+    lights.push([fill[0],AERO+3.4,fill[1],0xcceaff,9,6.8]);
+    for (const across of [2.4,8.52]) {
+      ducts(k,detail,Mt.duct,at(across,.06),at(across,10.69),HALL_TOP-.4);
+    }
+    // Recessed corrugations on the inside of both roof slopes.
+    for(let i=0;i<42;i++){
+      const t=(i+.5)/42;
+      const w=lerp(A,B,t),ea=lerp(D,C,t),ri=lerp(w,ea,.5);
+      const top=v3(ri[0],RIDGE-.08,ri[1]);
+      for(const side of [w,ea]) k.beam(IN,detail.graphite,v3(side[0],HALL_TOP-.12,side[1]),top,.053,.06);
     }
   }
 
@@ -651,17 +681,25 @@ export function buildBath(surf: Surfaces): BathResult {
     k.box(S, Mt.turf, 14.5, 15.9, 0.0, 0.035, -5.4, 3.3, { shadow: false });
   }
 
+  // Только крупные непрозрачные детали. Сам пол нельзя рисовать в его же отражение.
+  const reflected = new Set<THREE.Material>([
+    Mt.veneer, Mt.darkPanel, Mt.truss, Mt.duct, Mt.column, Mt.steel,
+    Mt.neon, Mt.led, detail.diffuser, detail.graphite, detail.towels,
+  ]);
   for (const kit of [kW, kE]) {
     const sh = new THREE.Group();
     const ins = new THREE.Group();
     kit.flush(sh, ins, raycast);
+    for (const child of ins.children) {
+      if (child instanceof THREE.Mesh && reflected.has(child.material)) child.layers.enable(BATH_REFLECTION_LAYER);
+    }
     shell.add(sh);
     inside.add(ins);
   }
   const foundation = new THREE.Group();
   fixed.flush(foundation, foundation, raycast);
   return {
-    foundation, supports: fixed.colliders,
+    lights, foundation, supports: fixed.colliders,
     shell, inside, colliders: [...kW.colliders, ...kE.colliders], raycastTargets: raycast,
     pools, foam, glows, doors: doorSpecs, passages, rooms,
   };
@@ -1001,12 +1039,23 @@ export function buildBath(surf: Surfaces): BathResult {
     sbox(Mt.benchWood, sI0 + L, sI1 - L, dI1 - L - 0.1, dI1 - L - 0.08, SAUNA_CEIL - 0.13, SAUNA_CEIL - 0.03, 0.6);
 
     // --- халаты на крючках справа от остекления (снаружи)
-    const robes = [0xf4f4f2, 0x2a5db0, 0xb8322e, 0x1f8f8a];
+    const robes = [0xf5efe4,0x4a8298,0xb34642,0x285953,0xc0ad99,0x354754,0xc9834b];
+    const front=dF-t/2;
+    for(const [s0,s1] of [[sA,g0],[g1,sB]]) {
+      sbox(Mt.darkPanel,s0,s1,front-.016,front,.04,.113,1.2);
+      sbox(Mt.steel,s0,s1,front-.018,front,.113,.121);
+    }
+    // Slim jambs, shadow strip and recessed threshold at the sauna entrance.
+    for(const s of [g0-.032,g1+.032]) sbox(Mt.darkPanel,s-.032,s+.032,front-.022,front,.04,2.216,1.2);
+    sbox(Mt.darkPanel,g0,g1,front-.022,front,2.15,2.216,1.2);
+    sbox(Mt.steel,g0,g1,front-.046,dF+.065,.033,.052);
     let hung = 0;
     for (; hung < 3; hung++) {
       const s = g1 + 0.35 + hung * 0.32;
       if (s > sB - 0.2) break;
-      k.pgeo(place(new THREE.BoxGeometry(0.24, 1.0, 0.06).translate(s, 1.1, dF - t / 2 - 0.035)), robes[(hung + Math.round(sA)) & 3]);
+      sbox(Mt.steel,s-.012,s+.012,front-.098,front,1.599,1.622);
+      sbox(Mt.steel,s-.012,s+.012,front-.098,front-.078,1.615,1.651);
+      linen(k,detail.towels,place,s,front,robes[(hung+Math.round(sA+1))%robes.length]);
     }
     if (hung > 0) sbox(Mt.steel, g1 + 0.2, g1 + 0.52 + (hung - 1) * 0.32, dF - t / 2 - 0.02, dF - t / 2, 1.62, 1.65);
 
@@ -1191,28 +1240,14 @@ export function buildBath(surf: Surfaces): BathResult {
 
   /** Противоскользящая дорожка-ковёр от p до q шириной w. */
   function runner(p: P2, q: P2, w: number): void {
-    k.seg(IN, Mt.runner, p, q, FLOOR, FLOOR + 0.012, w, { shadow: false });
+    runnerStrip(k,detail.runner,p,q,FLOOR,w);
   }
 
   /** «Облако» из тюля с плющом — подвесной декор коридоров. */
   function cloud(x: number, z: number, y: number): void {
-    const g = new THREE.IcosahedronGeometry(0.75, 1);
-    const p = g.attributes.position;
-    for (let i = 0; i < p.count; i++) {
-      p.setXYZ(i, p.getX(i) * (1.5 + r() * 0.3), p.getY(i) * (0.55 + r() * 0.2), p.getZ(i) * (0.9 + r() * 0.3));
-    }
-    g.computeVertexNormals();
-    g.rotateY(r() * Math.PI);
-    g.translate(x, y, z);
-    IN.add(Mt.tulle, g, false, false);
-    for (let i = 0; i < 4; i++) {
-      const len = 0.8 + r() * 0.9;
-      const s = new THREE.PlaneGeometry(0.12, len);
-      s.rotateY(r() * Math.PI);
-      s.translate(x + (r() - 0.5) * 1.6, y - 0.35 - len / 2, z + (r() - 0.5) * 0.8);
-      IN.add(Mt.ivy, s, false, false);
-    }
-    k.cyl(IN, Mt.black, 0.004, ceilAt(x, z) - (y + 0.4), x, y + 0.4, z, 4);
+    garland(k,detail,x,y,z,x>24?ANG_M:0,Math.round(x*445+z*98));
+    const top=ceilAt(x,z);
+    if(top>y) k.cyl(IN,Mt.black,.006,top-y,x,y,z,4);
   }
 
   /** Растение в кадке (фикус): ствол и крона. */
@@ -1241,6 +1276,13 @@ export function buildBath(surf: Surfaces): BathResult {
 function norm(p: P2): P2 {
   const l = Math.hypot(p[0], p[1]);
   return [p[0] / l, p[1] / l];
+}
+
+/** Высота плитки на этаже, где находится камера. Снаружи и на крыше возвращаем null. */
+export function bathFloorView(eye:THREE.Vector3):number|null {
+  if(eye.y<.2 || eye.x< -17 || eye.x>63 || eye.z>17 || eye.z< -18 || !insideBath(eye.x,eye.z)) return null;
+  if(pointInPoly(eye.x,eye.z,[A,B,C,D])) return eye.y<HALL_TOP && eye.y>AERO ? AERO : null;
+  return eye.y<DECK_BOT ? FLOOR : null;
 }
 
 /** Точка внутри БК (для проверок расстановки). */
@@ -1276,7 +1318,7 @@ function makeMaterials(surf: Surfaces) {
       return m;
     })(),
     roof: std(0x1a1c1f, 0.9),
-    roofIn: std(0x23262a, 0.85, { side: THREE.DoubleSide }),
+    roofIn: std(0x303338, 0.75, { side: THREE.DoubleSide, emissive:0x101115 }),
     snow: surf.material('snow'),
     snowRoof: (() => {
       const m = surf.material('snow').clone();
@@ -1293,14 +1335,14 @@ function makeMaterials(surf: Surfaces) {
     coldWater: std(0x1e4d4a, 0.15, { metalness: 0.1 }),
     turf: std(0x3f7a3a, 0.95),
     // интерьер (внутри солнца нет — тёплую «подсветку» даёт слабая собственная яркость)
-    floor: mapped(floorTexture(), 0x2a2016, 0.3),
+    floor: surf.bath.porcelain(floorTexture()),
     veneer: mapped(veneerTexture(), 0x2a1a0e, 0.65),
     darkPanel: mapped(darkPanelTexture(), 0x121315, 0.7),
     deck: mapped(deckTexture(), 0x0e0f11, 0.8),
     turq: lit(turqCeilingTexture(), 0.75, { roughness: 0.8 }),
     planks: lit(plankCeilingTexture(), 0.8, { roughness: 0.8 }),
     skylight: std(0xdfeaf2, 0.4, { emissive: 0xcfe0ee, emissiveIntensity: 1.0 }),
-    truss: std(0x2a2d31, 0.6, { metalness: 0.3, emissive: 0x08090a }),
+    truss: std(0x41444a, 0.6, { metalness: 0.22, emissive: 0x1c1c1d }),
     column: std(0x2c2f33, 0.75, { emissive: 0x0c0d0e }),
     slat: std(0x1e1f22, 0.7, { emissive: 0x060607 }),
     blossom: (() => {
@@ -1333,17 +1375,14 @@ function makeMaterials(surf: Surfaces) {
       return m;
     })(),
     granite: std(0x75787c, 0.6, { emissive: 0x0e0e0f }),
-    runner: std(0x5d6064, 0.95, { emissive: 0x101112 }),
     led: std(0xfff6e8, 0.5, { emissive: 0xfff0d8, emissiveIntensity: 2.2 }),
     ice: surf.shine(new THREE.MeshStandardMaterial({ color: 0xe4f3ff, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.82, emissive: 0x1a2630 })),
     bkSign: new THREE.MeshBasicMaterial({ map: bkSignTexture(), transparent: true, depthWrite: false, toneMapped: false }),
     glowWarm: std(0xffe2b0, 0.5, { emissive: 0xffb860, emissiveIntensity: 2.0 }),
-    tulle: std(0xf4f5f3, 0.95, { emissive: 0x4a4b4a, side: THREE.DoubleSide }),
-    ivy: std(0x3f7a3a, 0.9, { side: THREE.DoubleSide, emissive: 0x0a1a08 }),
     leaves: std(0x3d6f36, 0.9, { emissive: 0x081407, flatShading: true }),
     pot: std(0x2b2d31, 0.8),
     trunk: std(0x6b5137, 0.9),
-    duct: std(0xa9aeb3, 0.45, { emissive: 0x15161a }),
+    duct: std(0x67696a, 0.51, { emissive: 0x171719, metalness:.26 }),
     painted: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, emissive: 0x1a1612 }),
   };
 }
