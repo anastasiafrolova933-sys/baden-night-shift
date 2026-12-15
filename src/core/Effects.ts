@@ -213,14 +213,29 @@ export class Effects {
     this.add(spr, ttl, opacity, grow, k);
   }
 
-  pulse(at: THREE.Vector3, stage: number): void {
+  rpgTrail(at: THREE.Vector3, first: boolean) {
+    const size = first ? .56 : .17 + Math.random()*.09;
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: dustMap(), color: 0xb5bbc3, transparent:true, depthWrite:false, rotation: Math.random()*6.28,
+    }));
+    sprite.material.color.multiplyScalar(.26 + .74 * skyLight());
+    sprite.scale.setScalar(size);
+    sprite.position.copy(at);
+    this.add(sprite, first ? .45 : .7, first ? .58 : .39, 2.45, size);
+    this.list[this.list.length-1].vel = new THREE.Vector3(WIND.dir.x*.32,.24,WIND.dir.y*.32);
+    if (first) this.puff(at, 0xffc164, .38, .13, .85, .72, true);
+  }
+
+  rpgImpact(at: THREE.Vector3, stage: number, reduced: boolean): void {
+    this.puff(at, 0xff7128, 1.21, .29, reduced ? .47 : .95, .96, true);
+    if (!reduced) this.puff(at, 0xffefb5, .82, .17, .98, 1.8, true);
+    this.burst(at, 0xffaf52, { count: reduced ? 6 : 16, speed: 5.2, up: 2.7, size: .023, shape: [1,1,3], glow: true, ttl: .57 });
+    this.dust(at,2);
     if (stage === 1) {
-      this.puff(at, 0xcbf9ff, 1.65, 0.19, 0.98, 1.5, true);
       this.burst(at, 0xe9fdff, { count: 18, speed: 5.2, size: 0.032, up: 3.8, ttl: 0.42, glow: true, shape: [1, 0.25, 2.4] });
       return;
     }
     if (stage === 2) {
-      this.puff(at, 0xffd48e, 1.32, 0.22, 0.95, 1.2, true);
       this.burst(at, 0xffb248, { count: 34, speed: 5, size: 0.023, up: 5, ttl: 0.87, shape: [1, 4, 1], glow: true });
       return;
     }
@@ -229,17 +244,7 @@ export class Effects {
       this.puff(at, 0xe6f3ff, 1.7, 1.06, 0.81, 2.6);
       return;
     }
-    this.puff(at, 0xbcfaff, 3.2, 0.21, 1, 1.4, true);
-    this.puff(at, 0xffc66a, 2, 0.4, 0.8, 1.8, true);
-    this.burst(at, 0x98faff, { count: 15, speed: 6, up: 5, size: 0.045, glow: true, ttl: 0.54, shape: [1, 3, 1] });
     this.burst(at, 0x82766c, { count: 11, speed: 3.1, size: 0.13, up: 3.4, ttl: 1.3, shape: [1.5, 0.6, 1] });
-    const ring = new THREE.LineLoop(
-      new THREE.BufferGeometry().setFromPoints(Array.from({ length: 48 }, (_, j) =>
-        new THREE.Vector3(Math.cos(j * Math.PI / 24), 0, Math.sin(j * Math.PI / 24)))),
-      new THREE.LineBasicMaterial({ color: 0xaafaff, transparent: true, opacity: 1, depthWrite: false, toneMapped: false })
-    );
-    ring.position.copy(at);
-    this.add(ring, 0.46, 1, 6);
     this.dust(at);
   }
 

@@ -1,4 +1,4 @@
-import { buildings, reach, recharge } from '../src/world/BuildingList.ts';
+import { buildings, reach, recharge, flightTime } from '../src/world/BuildingList.ts';
 import map from '../src/arena/map.json';
 
 const origins = new Set([
@@ -130,6 +130,8 @@ export class MatchRoom {
       this.panes = new Set();
       this.doors = new Map();
       this.buildings = buildings.map(b => b.hp);
+      this.flights = [];
+      this.serial = 0;
       this.crates = map.crates.map(() => map.durability);
       this.timer = setInterval(() => this.tick(), 100);
     }
@@ -299,7 +301,15 @@ export class MatchRoom {
       if (Math.hypot(p.x - x, p.y - y, p.z - z) > reach + 6 ||
           Math.hypot(x - b.x, z - b.z) > b.radius + 1 || y < -4 || y > 15) return;
       p.lastPulse = now;
-      this.broadcast({ pulse: [id, --this.buildings[id], x, y, z] });
+      // Старые вкладки по-прежнему получают pulse. Новые дополнительно видят
+      // запуск. Снимок для подключившихся меняется только при попадании.
+      if (m.rpg === true) {
+        const serial = ++this.serial;
+        this.flights.push({serial, id, x, y, z, due: now + flightTime * 1000});
+        this.broadcast({ flight: [serial, id, p.x, p.y, p.z, x, y, z] });
+      } else {
+        this.broadcast({ pulse: [id, --this.buildings[id], x, y, z] });
+      }
     } else if (Number.isInteger(m.crate) && this.crates[m.crate] > 0 && now - p.lastCrate >= 90) {
       p.lastCrate = now;
       this.broadcast({ crate: [m.crate, --this.crates[m.crate]] });
@@ -335,6 +345,11 @@ export class MatchRoom {
       if (!p.hp && now >= p.back) this.spawn(p, now);
     }
     if (this.elapsed >= map.round) return;
+    while (this.flights.length && this.flights[0].due <= now) {
+      const {serial, id, x, y, z} = this.flights.shift();
+      if (this.buildings[id] > 0) this.broadcast({ landed: serial, pulse: [id, --this.buildings[id], x, y, z] });
+      else this.broadcast({ landed: serial }); // два игрока одновременно завершили одну стадию
+    }
     const all = [...this.players.values()].filter((p) => p.ready && p.present);
     if (!all.length) return;
     const active = all.length > 1;

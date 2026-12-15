@@ -29,6 +29,8 @@ export type Update = Partial<World & Frame> & {
   pane?: number;
   door?: [string, boolean];
   pulse?: [number, number, number, number, number];
+  flight?: [number, number, number, number, number, number, number, number];
+  landed?: number;
   crate?: [number, number];
 };
 
@@ -102,9 +104,10 @@ export class Arena {
   constructor(private g: Game) {
     this.field = new Field(g);
     g.weapon.onTag = (tag) => this.send({ tag });
-    g.demolition.onPulse = (id, x, y, z) => {
-      if (this.active) this.send({ pulse: [id, x, y, z] });
-      else g.demolition.apply(id, g.level.buildings.parts[id].hp - 1, x, y, z);
+    g.demolition.onLaunch = (id, x, y, z) => {
+      if (!this.active) return false;
+      this.send({ rpg: true, pulse: [id, x, y, z] });
+      return true;
     };
     g.weapon.onCrate = (crate) => (this.active ? this.send({ crate }) : g.cover.hit(crate));
     g.glass.onBreak = (pane) => this.send({ pane });
@@ -205,6 +208,7 @@ export class Arena {
     this.world.crates.forEach((v, i) => this.g.cover.hit(i, v, true));
     this.world.panes.forEach((v) => this.g.glass.sync(v));
     this.world.doors.forEach(([key, open]) => this.g.level.doors.sync(key, open));
+    this.g.demolition.cancelFlights();
     this.world.buildings?.forEach((hp, id) => this.g.demolition.apply(id, hp));
   }
   private receive(m: Update) {
@@ -230,6 +234,8 @@ export class Arena {
       if (this.active) this.g.glass.sync(m.pane);
       else this.world.panes.push(m.pane);
     }
+    if (this.active && m.flight) this.g.demolition.launch(...m.flight);
+    if (m.landed !== undefined) this.g.demolition.land(m.landed);
     if (m.pulse) {
       if (this.active) this.g.demolition.apply(...m.pulse);
       else if (this.world.buildings) this.world.buildings[m.pulse[0]] = m.pulse[1];
@@ -306,6 +312,7 @@ export class Arena {
   }
   private finish(title: string, details: string) {
     this.done = true;
+    this.g.demolition.cancelFlights();
     this.disconnect();
     this.g.weaponMenu.close(false);
     if (document.pointerLockElement) document.exitPointerLock();

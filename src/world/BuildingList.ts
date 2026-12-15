@@ -4,6 +4,8 @@ import { cabins, COURT_Y } from './ResidenceLayout';
 // Радиус охватывает корпус целиком, точное попадание проверяется в игре.
 export const reach = 32;
 export const recharge = 1.15;
+// Длительность игровой анимации на клиенте и в комнате, в секундах.
+export const flightTime = .46;
 function building(name: string, x: number, z: number, radius: number, hp: number, base = 0) {
   return { name, x, z, radius, hp, base };
 }

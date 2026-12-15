@@ -430,10 +430,21 @@ export class Sound {
     });
   }
 
-  pulse(at: At, stage: number) {
+  rpgStart(at: At) {
     if (!this.ready || !this.ctx) return;
     this.spatial(at, () => {
-      this.osc('sine', 370, 45, 0.33, 0.16);
+      this.blast(.22, .31, 1700, 170);
+      this.osc('triangle', 162, 46, .22, .26);
+      this.blast(.34, .12, 3400, 670, .07);
+    });
+  }
+
+  rpgImpact(at: At, stage: number) {
+    if (!this.ready || !this.ctx) return;
+    this.spatial(at, () => {
+      this.osc('sine', 129, 36, .51, .42);
+      this.blast(.39, .42, 2200, 120);
+      this.blast(.61, .22, 710, 80, .11);
       if (stage === 1) {
         this.blast(0.19, 0.22, 8500, 1700);
         for (let i = 0; i < 10; i++) {

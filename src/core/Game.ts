@@ -584,6 +584,8 @@ export class Game {
       ['Основной бассейн', 51.3, 0, -24.68, -1.05, -0.075],
       ['К барнхаусам', 75.65, 2.8, -10.14, 0, 0.015],
       ['Барнхаус № 1', 62.9, 3, -56, 0.78, -0.04],
+      ['Крыльцо № 1', 57.76, 3.63, -60.36, -.04, -.04],
+      ['Боковое окно', 62.48, 2.85, -64.84, 1.53, -.085],
       ['Над водопадом', 53, 3.04, -47, Math.PI, -0.29],
       ['Лестница в БК', 52.96, 0, -4.78, -1.66, 0.045],
       ['Аэро-гидро', 56.52, 2.8, -9.05, 0, -0.17],
@@ -957,8 +959,33 @@ export class Game {
     }
   }
 
+  // Добровольная диагностика ?stats=1. Только локальные показатели за последние 2 секунды.
+  private stats = new URLSearchParams(location.search).has('stats') ? document.createElement('output') : null;
+  private intervals: number[] = [];
+  private reportTime = 0;
+  private reportFrame(dt: number) {
+    const out = this.stats!;
+    if (!out.isConnected) {
+      out.style.cssText = 'position:fixed;bottom:4px;left:8px;z-index:90;padding:4px 8px;color:white;background:#071522dc;font:12px monospace;pointer-events:none';
+      document.body.append(out);
+      this.reportTime = performance.now() / 1000;
+      out.textContent = 'Старт ' + this.reportTime.toFixed(1) + ' с';
+      return;
+    }
+    if (document.hidden || dt > 1) { this.intervals.length = 0; return; }
+    this.intervals.push(dt);
+    const total = this.intervals.reduce((s,v) => s+v,0);
+    if (total < 2) return;
+    this.intervals.sort((a,b)=>a-b);
+    const p95 = this.intervals[Math.ceil(this.intervals.length * .95)-1];
+    out.textContent = 'Старт ' + this.reportTime.toFixed(1) + ' с · ' + (this.intervals.length/total).toFixed(1)
+      + ' FPS · p95 ' + Math.round(p95*1000) + ' мс';
+    this.intervals.length = 0;
+  }
+
   private tick(): void {
     const rawDt = this.clock.getDelta();
+    if (this.stats) this.reportFrame(rawDt);
     const dt = Math.min(rawDt, 0.05);
     this.adaptResolution(rawDt);
     const playing = this.state === 'playing';

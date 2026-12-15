@@ -51,6 +51,8 @@ export class Input {
       this.cursorX = e.clientX;
       this.cursorY = e.clientY;
       if (!this.locked && !this.freeMouse) return;
+      // При свободном курсоре переход на кнопку не должен сдвигать камеру с дома.
+      if (!this.locked && e.target instanceof Element && e.target.closest('#rpg')) return;
       let dx = e.movementX;
       let dy = e.movementY;
       // встроенные окна без захвата могут отдавать movementX/Y = 0 — тогда

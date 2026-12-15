@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { Rpg } from './Rpg';
 import type { Game } from '../core/Game';
 import { buildings, firstContainer, recharge } from '../world/BuildingList';
 
@@ -50,7 +51,7 @@ function contactMaterial() {
 
 // Осколки не меняют пути. Их конечное положение воспроизводимо при входе в комнату.
 export class Demolition {
-  private button = document.getElementById('pulse')!;
+  private button = document.getElementById('rpg')!;
   private label = this.button.querySelector('small')!;
   private meter = this.button.querySelector('i')!;
   private hit = new THREE.Vector3();
@@ -77,7 +78,15 @@ export class Demolition {
     240
   );
   private glassIndex = 0;
-  onPulse?: (id: number, x: number, y: number, z: number) => void;
+  private rpg = new Rpg(this.g);
+  onLaunch?: (id: number, x: number, y: number, z: number) => boolean;
+  launch(...args: Parameters<Rpg['launch']>) { this.rpg.launch(...args); }
+  land(serial: number) { this.rpg.land(serial); }
+  cancelFlights() { this.rpg.clear(); }
+  private arrive = (id: number, { x, y, z }: THREE.Vector3) => {
+    const p = this.g.level.buildings.parts[id];
+    if (p?.hp) this.apply(id, p.hp - 1, x, y, z);
+  };
 
   constructor(private g: Game) {
     this.shadows.count = this.rubble.count = 0;
@@ -108,6 +117,7 @@ export class Demolition {
   }
 
   reset() {
+    this.cancelFlights();
     this.g.level.buildings.reset();
     this.current = -1;
     this.cooldown = this.refresh = 0;
@@ -123,6 +133,7 @@ export class Demolition {
       this.cooldown = Math.max(0, this.cooldown - dt);
       level.buildings.update(dt);
       this.animate(dt);
+      this.rpg.update(dt, this.arrive);
       if (this.tremor > 0.001 && active && !this.reduced) {
         this.ringdown += dt * 48;
         // Камера восстановит свою базовую позицию в начале следующего кадра.
@@ -132,6 +143,7 @@ export class Demolition {
       this.tremor *= Math.exp(-7 * dt);
     }
     if (!active) {
+      this.rpg.show(false);
       this.current = -1;
       this.refresh = 0;
       this.button.hidden = true;
@@ -145,6 +157,7 @@ export class Demolition {
       this.refresh = 0.08;
     }
     const p = level.buildings.parts[this.current];
+    this.rpg.show(!!p?.hp, camera.pitch);
     if (!p?.hp) {
       this.button.hidden = true;
       return;
@@ -152,7 +165,10 @@ export class Demolition {
     if (pressed) {
       this.cooldown = recharge;
       const { x, y, z } = this.hit;
-      this.onPulse?.(p.id, x, y, z);
+      if (!this.onLaunch?.(p.id, x, y, z)) {
+        const pos = this.g.player.position;
+        this.launch(0, p.id, pos.x, pos.y, pos.z, x, y, z);
+      }
     }
     this.button.hidden = p.hp === 0;
     const next = p.spec.hp === 4 ? ['Стекло', 'Каркас', 'Крыша', 'Стены'][p.stage] : '';
@@ -174,8 +190,9 @@ export class Demolition {
       const power = Math.max(0, 1 - this.g.player.position.distanceTo(at) / 38);
       this.tremor = power * [0, 0.024, 0.048, 0.078, 0.105][stage];
       this.ringdown = 0;
-      effects.pulse(at, stage);
-      sound.pulse(at, stage);
+      this.rpg.flash(at);
+      effects.rpgImpact(at, stage, this.reduced);
+      sound.rpgImpact(at, stage);
       if (stage === 1) this.scatter(id, 1, false, at);
     }
     // Восстановление комнаты создаёт только уже лежащие детали.

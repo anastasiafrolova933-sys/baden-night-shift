@@ -1,7 +1,7 @@
 [hidden] {
   display: none !important;
 }
-#pulse {
+#rpg {
   position: absolute;
   bottom: 12%;
   left: 50%;
@@ -12,25 +12,28 @@
   min-height: 50px;
   padding: 8px 14px;
   overflow: hidden;
-  border: 1px solid #9deff56b;
+  border: 1px solid #ffb65f80;
   border-radius: 9px;
   background: #071724e8;
-  color: #a4edf4;
+  color: #ffce84;
   text-align: left;
   font: 600 13px/1.3 system-ui, sans-serif;
   pointer-events: auto;
   touch-action: manipulation;
   cursor: pointer;
 }
-#pulse kbd { color: #fff; padding: 0 4px; border: 1px solid #ffffff73; border-radius: 3px; }
-#pulse small { display: block; font-size: 11px; color: #fff3d7; white-space: nowrap; }
-#pulse i { position: absolute; inset: auto 0 0; height: 3px; background: currentColor; transform-origin: left; }
-#pulse.charging { color: #e8b776; }
-#pulse.ready:active { background: #195363; }
-body.touch #pulse { bottom: 16px; }
-body.touch #pulse kbd { display: none; }
+#rpg kbd { color: #fff; padding: 0 4px; border: 1px solid #ffffff73; border-radius: 3px; }
+#rpg small { display: block; font-size: 11px; color: #fff3d7; white-space: nowrap; }
+#rpg i { position: absolute; inset: auto 0 0; height: 3px; background: currentColor; transform-origin: left; }
+#rpg.charging { color: #bcbdc5; }
+#rpg.charging svg { opacity: .58; }
+#rpg b { font-size: 14px; letter-spacing: .06em; }
+#rpg.ready i { background: linear-gradient(90deg, #f19342, #ffe2aa); }
+#rpg.ready:active { background: #195363; }
+body.touch #rpg { bottom: 16px; }
+body.touch #rpg kbd { display: none; }
 @media (max-width: 760px), (max-height: 460px) {
-  body.touch #pulse { bottom: auto; top: 28%; left: 14px; transform: none; padding: 5px 8px; min-height: 44px; }
+  body.touch #rpg { bottom: auto; top: 28%; left: 14px; transform: none; padding: 5px 8px; min-height: 44px; }
 }
 :root {
   --sun: #ffbf56;

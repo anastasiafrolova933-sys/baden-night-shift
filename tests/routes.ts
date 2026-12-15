@@ -367,6 +367,28 @@ document.getElementById = () => ({ querySelector: element });
 const demo = new Demolition({
   level, scene: level.group, player: { position: new Vector3() }, effects: dummy, sound: dummy, touchMode: true,
 });
+const launch = (serial: number) => demo.launch(serial, 7, 62.9, 3, -56, 58, 4.6, -61.62);
+launch(0);
+demo.update(.2, false);
+assert.equal(parts[7].hp, 4);
+demo.update(.27, false);
+demo.update(.6, false);
+assert.equal(parts[7].hp, 3);
+demo.reset();
+launch(0);
+demo.reset();
+demo.update(.7, false);
+assert.equal(parts[7].hp, 4);
+launch(3);
+launch(3);
+demo.update(.7, false);
+assert.equal(parts[7].hp, 4);
+demo.land(3);
+demo.apply(7, 3, 58, 4.6, -61.62);
+demo.update(.5, false);
+assert.equal(parts[7].hp, 3);
+demo.reset();
+console.log('PASS RPG delayed impact, reset and authoritative multiplayer');
 for (const p of parts) {
   for (let hp = p.spec.hp - 1; hp >= 0; hp--) {
     demo.apply(p.id, hp, p.spec.x, p.spec.base + 2, p.spec.z);

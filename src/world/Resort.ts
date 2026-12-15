@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Buildings } from './Buildings';
 import { firstBarn, lodge, firstContainer, buildings } from './BuildingList';
 import { Kit, rectPoly, type P2 } from './Kit';
+import { finishBarn } from './BarnFinish';
 import { CabinDetails } from './CabinDetails';
 import { windrow } from './Powder';
 import { Birches } from './Birches';
@@ -251,7 +252,8 @@ export class Resort {
     width: number,
     low: number,
     high: number,
-    n: number
+    n: number,
+    detailed = false
   ) {
     for (let i = 0; i < n; i++) {
       const y = low + ((high - low) * (i + 1)) / n;
@@ -260,8 +262,10 @@ export class Resort {
       const w = dx ? Math.abs(dx) / n : width,
         d = dz ? Math.abs(dz) / n : width;
       const bottom = (n > 10 && dx !== 0) || low === 0 ? low : y - 0.245;
-      this.box(this.wood, cx, bottom, cz, w, y - 0.025 - bottom, d);
-      this.box(this.frosty, cx, y - 0.025, cz, w, 0.025, d);
+      if (!detailed) {
+        this.box(this.wood, cx, bottom, cz, w, y - 0.025 - bottom, d);
+        this.box(this.frosty, cx, y - 0.025, cz, w, 0.025, d);
+      }
       this.k.addCol(cx - w / 2, cx + w / 2, low - 0.05, y, cz - d / 2, cz + d / 2);
     }
   }
@@ -402,10 +406,10 @@ export class Resort {
         this.unit(id, () => {
           this.house(x, center, y, 0, 1 + i + j * 6);
           this.deck(x, z - 1.82, 2.2, 1.16, y);
-          this.steps(x, z - 2.4, 0, -1.5, 2.17, y, y + 0.63, 3);
+          this.steps(x, z - 2.4, 0, -1.5, 2.17, y, y + 0.63, 3, id === firstBarn);
         });
         if (i !== 3) this.trees.push([x - 5.22, z - 6.1]);
-        this.trees.push([x + 4.8, z - 10.65]);
+        this.trees.push([x + 4.8, z - (id === firstBarn ? 13.45 : 10.65)]);
         this.birch(x + 5.18, z - 3.84, y - 0.06, i + j);
         if (i % 2 === 0) this.lamp(x - 3.7, z - 1.54, y - 0.14);
       }
@@ -506,7 +510,12 @@ export class Resort {
     this.details.lounge(box, id, 0, 2.28, .63, w * 2 - .64, 2.49);
     this.s.windows.add(log ? lodge : firstBarn + id - 1, at(0, 2.28),
       (log ? COURT_Y : y) + 1.875, [s, c], w * 2 - .64, 2.49);
-    box(this.timber, 0, 0.39, 3.05, w * 2 + 0.18, 0.24, 1.9, true);
+    if (id === 1) {
+      // Размеры опоры сохраняются с учётом толщины отдельных досок.
+      k.addCol(x - w - .09, x + w + .09, y + .39, y + floor, z + 2.1, z + 4);
+      box(this.timber, 0, .39, 3.05, w * 2 + .18, .19, 1.9);
+      finishBarn(k, this.s, x, y, z);
+    } else box(this.timber, 0, .39, 3.05, w * 2 + .18, .24, 1.9, true);
     box(this.wood, 0, 0.38, -0.88, 2 * w + 0.2, 0.13, 6.2);
     // Веранды на металлических сваях с крестовыми связями и светом под свесом.
     for (const i of [-1, 1]) {
@@ -514,12 +523,17 @@ export class Resort {
       for (const v of [-3.55, 1.97, 3.83]) box(this.steel, u, -0.25, v, 0.115, 0.65, 0.115);
       k.beam(k.S, this.steel, p(u, 0.39, 1.95), p(u, -0.19, 3.83), 0.06, 0.06);
       k.beam(k.S, this.steel, p(u, -0.19, 1.95), p(u, 0.39, 3.83), 0.06, 0.06);
-      box(this.post, u, floor, 3.85, 0.18, roof - floor, 0.18);
-      this.rail(at(u, 2.2), at(u, 3.86), y + floor);
-      this.rail(at(u, 3.87), at(1.13 * i, 3.87), y + floor);
+      if (id === 1) {
+        k.segCollide(at(u, 2.2), at(u, 3.86), y + floor, y + floor + 1.09, .12);
+        k.segCollide(at(u, 3.87), at(1.13 * i, 3.87), y + floor, y + floor + 1.09, .12);
+      } else {
+        box(this.post, u, floor, 3.85, 0.18, roof - floor, 0.18);
+        this.rail(at(u, 2.2), at(u, 3.86), y + floor);
+        this.rail(at(u, 3.87), at(1.13 * i, 3.87), y + floor);
+      }
       const bulb = p(1.62 * i, roof - 0.33, 3.14);
       box(this.steel, 1.62 * i, roof - 0.32, 3.14, 0.058, 0.7, 0.058);
-      this.glow(bulb.x, bulb.y, bulb.z, 0.133);
+      this.glow(bulb.x, bulb.y, bulb.z, id === 1 ? .11 : .133);
       // Боковое окно с металлической коробкой, отливом и тонкой шапкой снега.
       box(this.steel, i * (w + .035), 1.18, -1.35, .086, 1.53, 2.47);
       box(this.window, i * (w + .085), 1.255, -1.35, .035, 1.38, 2.32);
