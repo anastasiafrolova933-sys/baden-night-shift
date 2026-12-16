@@ -91,12 +91,11 @@ function shirtGeometry(x:number, neck:number, z:number) {
 
 function contactShade() {
   const [c,g]=canvas(128,128);
-  const a=g.createLinearGradient(0,128,0,0);
-  a.addColorStop(0,'rgba(27,16,10,0)');
-  a.addColorStop(.8,'rgba(27,16,10,.22)');
-  a.addColorStop(1,'rgba(27,16,10,.69)');
-  g.fillStyle=a;
-  g.fillRect(0,0,128,128);
+  // Мягкая тень по всему контуру основания, с плавным спадом во все стороны.
+  for(let i=0;i<20;i++) {
+    g.fillStyle='rgba(25,15,12,'+(.008+i*.004)+')';
+    g.fillRect(i,i,128-2*i,128-2*i);
+  }
   return new T.MeshBasicMaterial({map:tex(c),transparent:true,depthWrite:false});
 }
 
@@ -113,9 +112,9 @@ export function buildReception(batch:Batch, m:InteriorMaterials, obstacles:AABB[
     g.applyQuaternion(new T.Quaternion().setFromUnitVectors(new T.Vector3(0,1,0),to.clone().sub(from).normalize()));
     put(mat,g.translate((a[0]+b[0])/2,floor+(a[1]+b[1])/2,(a[2]+b[2])/2));
   };
-  const shadow=(x:number,y:number,z:number,span:number,depth:number)=>{
-    put(shade,new T.PlaneGeometry(span,depth).rotateX(-Math.PI/2).rotateY(-Math.PI/2)
-      .translate(x-depth/2,floor+y+.001,z));
+  const shadow=(x:number,z:number,w:number,d:number)=>{
+    put(shade,new T.PlaneGeometry(w+.34,d+.32).rotateX(-Math.PI/2)
+      .translate(x,floor+.005,z));
   };
 
   // У обоих шкафов одна глубина и общая линия стыка. Задние панели
@@ -187,7 +186,8 @@ export function buildReception(batch:Batch, m:InteriorMaterials, obstacles:AABB[
             const bottle=new T.LatheGeometry([[.001,0],[.043,0],[.048,.008],[.048,h-.023],
               [.042,h-.009],[.025,h],[.024,h+.015]].map(([a,b])=>new T.Vector2(a,b)),12);
             put(mat,bottle.translate(x,floor+y,cz));
-            tube(m.prodWhite,[x,y+h*.29,cz],[x,y+h*.65,cz],.049);
+            put(m.prodWhite,new T.CylinderGeometry(.049,.049,h*.36,12,1,true)
+              .translate(x,floor+y+h*.47,cz));
             tube(m.prodBlack,[x,y+h,cz],[x,y+h+.031,cz],.027);
             box(alloy,x-.049,y+h*.48,cz,.004,.014,.025);
           }
@@ -195,7 +195,7 @@ export function buildReception(batch:Batch, m:InteriorMaterials, obstacles:AABB[
       }
     }
   }
-  shadow(front+.08,.004,join,2*width,.27);
+  shadow(2.28,join,.44,2*width);
   box(alloy,1.999,1.343,join,.007,2.38,.009);
 
 
@@ -229,7 +229,7 @@ export function buildReception(batch:Batch, m:InteriorMaterials, obstacles:AABB[
       const end=[-.55+Math.sin(a)*.476,.8-(1-Math.cos(a))*.321,z0+.405+.49*(1+Math.cos(a))*.5];
       tube(alloy,[-.55,.80,z0+.395],end,.024);
     }
-    shadow(-.96,.004,z,.30,.18);
+    shadow(-.55,z,.85,.29);
   }
   for(const z of [-33.41,-34.58,-28.3]) {
     const cx=z>-30 ? -.82 : -.87;
@@ -244,6 +244,6 @@ export function buildReception(batch:Batch, m:InteriorMaterials, obstacles:AABB[
   for (const [front,z,w] of [[-1.4,-34.05,2.50],[-1.3,-27.925,1.35]]) {
     box(m.black,front-.002,.046,z,.01,.088,w-.012);
     box(alloy,front-.005,1.023,z,.014,.023,w-.012);
-    shadow(front+.005,.004,z,w,.24);
+    shadow((front-.15)*.5,z,-.15-front,w);
   }
 }

@@ -212,6 +212,7 @@ export class Level {
   private hemi!: THREE.HemisphereLight;
   private skyDome!: THREE.Mesh;
   private resort!: Resort;
+  snowSources: readonly THREE.Vector4[] = [];
   private skyMat!: THREE.ShaderMaterial;
   private haloMat!: THREE.ShaderMaterial;
   private bathPools: BathResult['pools'] = [];
@@ -926,7 +927,9 @@ export class Level {
       spots.push({ x, z, y: terrainHeight(x, z) - .2, far: true, kind: pine ? 'pine' : 'spruce',
         scale: (pine ? 1.1 : .98) + .57 * rnd() });
     }
-    this.group.add(new Forest(spots, this.lowSpec).group, understory(this.lowSpec));
+    const forest = new Forest(spots, this.lowSpec);
+    this.snowSources = forest.snowSources;
+    this.group.add(forest.group, understory(this.lowSpec));
   }
 
   /**

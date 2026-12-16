@@ -10,6 +10,8 @@ import { BATH_REFLECTION_LAYER, MAIN_ONLY_LAYER } from '../src/world/layers';
 import { PoolWater } from '../src/world/Water';
 import { eyeResponse } from '../src/world/Night';
 import { LAMP_UNIFORMS, SceneLamp, addLamp, syncLamps } from '../src/world/SceneLight';
+import { BranchSnow } from '../src/systems/BranchSnow';
+import { Vector4 } from 'three';
 import { Steam } from '../src/world/Steam';
 import { WindowReflection } from '../src/world/WindowReflection';
 import { Glass } from '../src/systems/Glass';
@@ -68,6 +70,27 @@ globalThis.window = { innerWidth: 1000, innerHeight: 650, devicePixelRatio: 1 };
   console.log('PASS steam lamp on/off, exposure transition both ways at 20/60 fps');
 }
 const level = await Level.create(true);
+{
+  assert.ok(level.snowSources.length>20);
+  assert.ok(level.snowSources.every(p=>Number.isFinite(p.x+p.y+p.z+p.w) && p.y>p.w+1.5));
+  const eye=new Vector3(), sources=[new Vector4(2,5,0,1)];
+  for(const low of [true,false]) {
+    const dry=new BranchSnow(sources,{roofed:()=>true},low);
+    const open=new BranchSnow(sources,{roofed:()=>false},low);
+    let visible=0;
+    for(let i=0;i<240;i++) {
+      const t=i*.25;
+      dry.update(t,eye);
+      open.update(t,eye);
+      if (open.mesh.visible) visible++;
+      assert.ok(!dry.mesh.visible);
+    }
+    assert.ok(visible>12 && visible<240);
+    open.update(64,new Vector3(30,0,50));
+    assert.ok(!open.mesh.visible);
+  }
+  console.log('PASS',level.snowSources.length,'canopy anchors, gusts, shelter, range and particle expiry');
+}
 {
   let windows = 0;
   level.group.traverse(o => {

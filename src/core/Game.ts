@@ -36,6 +36,7 @@ import { Wading } from '../systems/Wading';
 import { Shift } from '../systems/Shift';
 import { Ambience, type AmbienceState } from '../systems/Ambience';
 import { Music, type MusicState } from '../systems/Music';
+import { BranchSnow } from '../systems/BranchSnow';
 import { SurfaceMap } from '../world/SurfaceMap';
 import { updateWind, windGustAt } from '../world/Wind';
 import type { LoungerSet, Pusher } from '../world/Loungers';
@@ -95,6 +96,7 @@ export class Game {
   readonly pickups: Pickups;
   /** Покрытие под точкой (снег / плитка / дерево / металл / вода) — гильзы, шаги, следы. */
   readonly surface: SurfaceMap;
+  private readonly branchSnow: BranchSnow;
   readonly shells: Shells;
   /** Бьющееся стекло: витражи, окна, зеркала, стёкла дверей (Glass.ts). */
   readonly glass: Glass;
@@ -263,6 +265,8 @@ export class Game {
     this.weapon = new Weapon(this.effects, this.level, this.sound);
     this.cover = new Cover(this);
     this.surface = new SurfaceMap(this.level);
+    this.branchSnow = new BranchSnow(this.level.snowSources, this.surface, this.touchMode);
+    this.scene.add(this.branchSnow.mesh);
     this.ambience = new Ambience({
       pools: this.level.pools,
       waterY: this.level.waterY,
@@ -1205,6 +1209,8 @@ export class Game {
     if (!inMenu && !paused) this.shells.update(dt, this.player.position);
     if (!inMenu && !paused) this.glass.update(dt);
     updateWind(this.clock.elapsedTime); // ветер: деревья, пар бассейнов, пар изо рта
+    if (playing) this.branchSnow.update(this.clock.elapsedTime, this.player.position);
+    else this.branchSnow.mesh.visible = false;
     this.level.update(this.clock.elapsedTime, this.player.position); // вода и пар — и на паузе, и в меню; тени — у игрока
     const w = this.weapon;
     const ammo = w.switching
