@@ -147,6 +147,19 @@ export class Zombie {
   // реакция на попадания (с 05.12.2026)
   /** Толчок пулей, м/с (затухает); и после смерти тащит тело по ходу выстрела. */
   private readonly knockVel = new THREE.Vector3();
+  get contactRadius(): number { return Z.radius*this.scaleK; }
+
+  struckByCar(direction:THREE.Vector3, speed:number) {
+    if(this.isDead) return;
+    this.takeHit(Math.round(speed*speed*1.9),direction,this.position,false,Math.min(11,speed*1.6));
+    if(this.isDead) return;
+    this.stagger=Math.min(.82,.18+speed*.081);
+    this.state='chase';
+    this.t=0;
+    this.attackDidHit=false;
+    this.knockVel.copy(direction).multiplyScalar(Math.min(9,speed*1.62));
+  }
+
   /** Наклон корпуса от попадания 0…1 и мировая ось наклона (корпус уходит по ходу пули). */
   private flinch = 0;
   private readonly flinchAxis = new THREE.Vector3(1, 0, 0);
@@ -159,6 +172,7 @@ export class Zombie {
   /** Последняя пуля: направление (горизонталь) и сила — по ним падает тело. */
   private readonly lastHitDir = new THREE.Vector3(0, 0, 1);
   private lastKnock = 0;
+  private stagger = 0;
   private deathYaw0 = 0;
   private deathTurn = 0;
   /** Тело: высота в воде, дрейф по бассейну, распад (−1 — ещё лежит), лужа крови. */
@@ -328,7 +342,7 @@ export class Zombie {
   get panting(): boolean { return this.state === 'attack' || this.speed > 2.4 || this.kind === 'steamed'; }
 
   /** Скорость шага, м/с: идёт к игроку — своя, стоит или бьёт — 0 (клубы пара её подхватывают). */
-  get pace(): number { return this.state === 'chase' ? this.speed * (1 - 0.75 * this.flinch) * this.waterK : 0; }
+  get pace(): number { return this.state === 'chase' && this.stagger<=0 ? this.speed * (1 - 0.75 * this.flinch) * this.waterK : 0; }
 
   /** Пар от тела 0…1 (после парной), пока жив и уже поднялся. */
   get steam(): number { return this.state === 'chase' || this.state === 'attack' ? this.spec.steam : 0; }
@@ -635,6 +649,17 @@ export class Zombie {
       return;
     }
     this.applyKnock(dt);
+    if(this.stagger>0) {
+      this.stagger=Math.max(0,this.stagger-dt);
+      if(this.model && this.mixer) {
+        this.play('z_idle',.11);
+        this.mixer.update(dt);
+        this.applyPoseOffsets(dt);
+      }
+      this.mesh.rotation.x=-Math.min(.57,this.stagger*1.4);
+      this.mesh.position.copy(this.position);
+      return;
+    }
 
     if (this.state === 'chase') {
       this.mesh.rotation.x = 0;

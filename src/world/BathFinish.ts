@@ -91,7 +91,7 @@ function wetNoise() {
 }
 
 export const mistGLSL = /* glsl */ `
-  if (vSlPos.x>51.4 && vSlPos.x<63.1 && vSlPos.z<-.8 && vSlPos.z> -17.8 && vSlPos.y>2.78) {
+  if (poolWindow || (vSlPos.x>51.4 && vSlPos.x<63.1 && vSlPos.z<-.8 && vSlPos.z> -17.8 && vSlPos.y>2.78)) {
     // Reflections of the surrounding forest belong on the outside of the glass.
     // Keep silhouettes and the clear doorway readable from indoors.
     vec2 sideAxis = normalize(vec2(-rN.z,rN.x)+vec2(.0001));
@@ -101,11 +101,11 @@ export const mistGLSL = /* glsl */ `
     vec4 drops=texture2D(bkMoisture,gp*vec2(1.7,.74));
     vec2 rimDist=min(paneUV,1.-paneUV);
     float rim=max(0.,min(rimDist.x,rimDist.y));
-    float height=vSlPos.y-2.8;
+    float height=vSlPos.y-(poolWindow ? 0. : 2.8);
     float mist=(1.-smoothstep(.1,2.1,height+(.47-patchNoise.r)*1.6));
     float foggy=.14+.49*mist+.24*(1.-smoothstep(.0,.115,rim));
     foggy*=.53+.54*patchNoise.r+.31*(drops.b-.53);
-    if (!inBath) foggy*=.73;
+    if (!inBath && !inPoolBar) foggy*=.73;
     float runoff=smoothstep(.67,.79,.55*drops.b+.45*patchNoise.b);
     float beads=smoothstep(.86,.99,drops.a)*(.3+.7*mist);
     float seal=1.-smoothstep(.006,.018,rim);

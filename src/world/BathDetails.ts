@@ -3,7 +3,7 @@ import { canvas, rng, tex } from './Interior';
 import type { Kit, P2 } from './Kit';
 import { handrail } from './Props';
 
-function tread() {
+export function tread() {
   const [c,g]=canvas(512,512);
   g.fillStyle='#958c7c';g.fillRect(0,0,512,512);
   for(let j=0;j<=32;j++) for(let i=-1;i<=32;i++) {

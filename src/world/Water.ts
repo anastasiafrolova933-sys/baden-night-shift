@@ -13,6 +13,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 // фонари, а толща воды по пути гасит красный канал (бирюза глубже, светлее у бортика).
 
 export interface PoolSpec {
+  /** Partly sheltered swim-out channel, with warm light under the canopy. */
+  swimOut?: boolean;
   /** Отметка площадки, на которой стоит чаша. */
   base?: number;
   x: number; z: number;   // центр зеркала воды
@@ -34,7 +36,7 @@ export interface PoolSpec {
    * Свой оттенок воды: 'sea' — морской бассейн БК (на фото оливково-зелёный: другая плитка,
    * поглощение и рассеяние в толще, зеленоватый свет подводных фонарей). Без tint — бирюза.
    */
-  tint?: 'sea';
+  tint?: 'sea' | 'poolbar';
 }
 
 /** Прямоугольник со скруглёнными углами в плоскости XY (для Shape/Path). */
@@ -384,10 +386,12 @@ const fragmentShader = /* glsl */ `
     bool onFloor = tFloor <= tWall;
     vec2 tuv = onFloor ? hitL.xz : (onArc ? vec2(hitL.x + hitL.z, hitL.y) : (tx < tz ? hitL.zy : hitL.xy));
     // оттенок чаши: бирюза или морской (зеленоватый) — плитка, толща воды, свет фонарей
-    vec3 tileC = mix(tileColor, tileSea, vTint);
-    vec3 absorbC = mix(absorb, absorbSea, vTint);
-    vec3 scatterC = mix(scatterColor, scatterSea, vTint);
-    vec3 glowC = mix(glowColor, glowSea, vTint);
+    bool indoorBar = vTint < -.5;
+    float sea = max(0.,vTint);
+    vec3 tileC = mix(tileColor, tileSea, sea);
+    vec3 absorbC = mix(absorb, absorbSea, sea);
+    vec3 scatterC = mix(scatterColor, scatterSea, sea);
+    vec3 glowC = mix(glowColor, glowSea, sea);
     vec3 surf = tiles(tuv, 0.25, tileC);
 
     float blur = clamp(length(fwidth(hit.xz)) * 1.5, 0.0, 1.0);
@@ -420,6 +424,20 @@ const fragmentShader = /* glsl */ `
       body += vec3(.038,.076,.085)*smoothstep(.72,.93,air)*min(1.,length(slope)*2.);
       fresnel = .052 + .84*fresnel;
       spec *= .39;
+    }
+    if (indoorBar) {
+      // Голубовато-зелёная чаша, подсветка от стенок и подвижные блики под плафонами.
+      float edge = min(hi.x-abs(o.x),hi.y-abs(o.z));
+      float sideLight = exp(-1.85*max(edge,.0))*(.64+.35*cos(o.x*3.1));
+      body = body*vec3(.85,.96,.78) + vec3(.035,.21,.17)*(.32+sideLight+.17*caus);
+      vec3 up = reflect(-V,N);
+      if (up.y>.05) {
+        vec2 uv = (p+up.xz*(4.46/up.y))/1.5;
+        float d = length(fract(uv)-.5);
+        refl += vec3(1.,.84,.6)*smoothstep(.05,.4,up.y)*(.24*exp(-48.*d*d)+2.55*exp(-700.*d*d));
+      }
+      fresnel = .064 + .86*fresnel;
+      spec *= .28;
     }
     vec3 col = mix(body, refl, fresnel) + spec;
     col = mix(col, vec3(0.9, 0.96, 1.0) * (ambient + 0.35), foam * 0.85);
@@ -613,7 +631,7 @@ function buildGeometry(pools: PoolSpec[]): THREE.BufferGeometry {
     const pool = new Float32Array(n * 4);
     const shape = new Float32Array(n * 3);
     const open = new Float32Array(n * 4);
-    const tint = new Float32Array(n).fill(pl.tint === 'sea' ? 1 : 0);
+    const tint = new Float32Array(n).fill(pl.tint === 'sea' ? 1 : pl.tint === 'poolbar' ? -1 : 0);
     const code = pl.open ? { w: 1, e: 2, n: 3, s: 4 }[pl.open.side] : 0;
     // участок проёма — в осях чаши (от её центра)
     const along = pl.open && (pl.open.side === 'w' || pl.open.side === 'e') ? pl.z : pl.x;

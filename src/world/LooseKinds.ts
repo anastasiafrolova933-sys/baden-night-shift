@@ -87,13 +87,34 @@ function tag<T extends THREE.Material>(m: T, hit: HitKind, dust: number): T {
   return m;
 }
 
-/** Тёмный пластиковый стул кафе (Wing.chair): сиденье, спинка с наклоном, четыре ножки. */
+/** Both moulded shells follow the old contact points, including the tilted back. */
+function shellSeat(white:boolean): THREE.BufferGeometry[] {
+  const seat=new THREE.CylinderGeometry(.218,.208,.04,24).scale(1.05,1,.97).translate(0,.445,0);
+  const back=new THREE.BoxGeometry(.446,.34,.026,16,8,1);
+  const p=back.attributes.position;
+  for(let i=0;i<p.count;i++) {
+    const u=p.getX(i)/.223,v=p.getY(i)/.34+.5;
+    const corner=Math.pow(Math.abs(u),5);
+    p.setXYZ(i,u*(.216+.013*v-.014*corner*v),.515+.358*v-.055*corner*v*v,
+      -.182-.079*v+.119*u*u+.019*Math.cos(v*Math.PI*2)+p.getZ(i));
+  }
+  back.computeVertexNormals();
+  const parts:THREE.BufferGeometry[]=[seat,back];
+  for(const sign of [-1,1]) {
+    const stay=cyl(.012,.014,.134,.427,8).translate(sign*.171,0,-.143);
+    parts.push(stay);
+  }
+  if(white) for(const g of parts) paint(g,0xf1f1ef);
+  for(const x of [-1,1]) for(const z of [-1,1]) {
+    const leg=cyl(.018,.012,.444,0,8,white?0xb98b5a:undefined);
+    leg.rotateZ(.11*x).rotateX(-.11*z).translate(x*.177,0,z*.157);
+    parts.push(leg);
+  }
+  return parts;
+}
+
 function cafeChair(): LooseKind {
-  const parts = [
-    box(0.44, 0.05, 0.42, 0, 0.45, 0),
-    box(0.44, 0.34, 0.05, 0, 0.7, -0.2, undefined, -0.22),
-  ];
-  for (const [x, z] of [[-0.18, -0.16], [0.18, -0.16], [-0.18, 0.16], [0.18, 0.16]]) parts.push(box(0.03, 0.45, 0.03, x, 0.225, z));
+  const parts=shellSeat(false);
   return {
     id: 'cafeChair',
     geo: mergeGeometries(parts)!,
@@ -112,12 +133,7 @@ function cafeChair(): LooseKind {
 
 /** Белый стул холла детской: белые сиденье и спинка, деревянные ножки. */
 function whiteChair(): LooseKind {
-  const W = 0xf1f1ef;
-  const parts = [
-    box(0.46, 0.05, 0.42, 0, 0.44, 0, W),
-    box(0.46, 0.34, 0.05, 0, 0.7, -0.2, W, -0.2),
-  ];
-  for (const [x, z] of [[-0.17, -0.15], [0.17, -0.15], [-0.17, 0.15], [0.17, 0.15]]) parts.push(box(0.025, 0.42, 0.025, x, 0.21, z, 0xb98b5a));
+  const parts=shellSeat(true);
   return {
     id: 'whiteChair',
     geo: mergeGeometries(parts)!,
@@ -134,12 +150,25 @@ function whiteChair(): LooseKind {
   };
 }
 
-/** Барный табурет: тяжёлое чёрное основание, стальная стойка, круглое сиденье. */
+/** Menu holders are part of the dynamic table, including their top contact points. */
 function cafeTable(id:'cafeTable'|'roundTable'|'barTable'): LooseKind {
   const long=id==='barTable', round=id==='roundTable';
   const w=long?1.3:.4,d=long?.35:.4, h=long?1.06:.76;
-  const iron=0x20232b, enamel=0xe6ded4;
+  const iron=0x20232b, enamel=0xf5ebdf;
   const parts=[round ? cyl(.45,.45,.04,h-.04,28,enamel) : box(w*2,.04,d*2,0,h-.02,0,enamel)];
+  const detailPts:number[]=[];
+  for(const x of long ? [-.79,.79] : [0]) {
+    parts.push(box(.112,.13,.105,x,h+.065,.034,iron));
+    for(const dir of [-1,1]) parts.push(box(.088,.09,.003,x,h+.058,.034+.053*dir,0xf7ecda));
+    parts.push(box(.07,.004,.014,x,h+.131,.034,0x0e0e10));
+    parts.push(box(.166,.018,.063,x+.129,h+.009,-.058,0x814729));
+    parts.push(box(.145,.195,.008,x+.129,h+.111,-.058,0x863820));
+    for(const dir of [-1,1]) {
+      parts.push(box(.11,.011,.002,x+.129,h+.17,-.058+.0046*dir,0xffcf84));
+      for(let i=0;i<4;i++) parts.push(box(.086-.009*i,.004,.002,x+.129,h+.127-.017*i,-.058+.0046*dir,0xffeed4));
+    }
+    detailPts.push(x,h+.132,.034,x+.129,h+.208,-.058);
+  }
   if(long) {
     for(const i of [-1,1]) {
       parts.push(box(.065,h-.06,.085,1.15*i,h/2,0,iron));
@@ -153,7 +182,7 @@ function cafeTable(id:'cafeTable'|'roundTable'|'barTable'): LooseKind {
     id,geo:mergeGeometries(parts)!,
     mat:tag(new THREE.MeshStandardMaterial({vertexColors:true,roughness:.48,emissive:0x15120f}),'wood',0xb7ae9f),
     mass:long?26:11, com:[0,h*.53,0], inertia:long?[4,14,16]:[1.65,1.17,1.65],
-    pts:[...(long?quad(1.2,0,.27):ring(.25,0,8)),...(round?ring(.45,h,10):quad(w,h,d))],
+    pts:[...(long?quad(1.2,0,.27):ring(.25,0,8)),...(round?ring(.45,h,10):quad(w,h,d)),...detailPts],
     r:long?.52:.35, mu:.62,bounce:.09,knock:'wood',shadow:false,
   };
 }

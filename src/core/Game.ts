@@ -598,59 +598,87 @@ export class Game {
     const hour = document.getElementById('hour') as HTMLSelectElement;
     for (const id of ['explore', 'relocate']) document.getElementById(id)!.onclick = () => routes.showModal();
     document.getElementById('tour-close')!.onclick = () => routes.close();
-    const stops: [string, number, number, number, number, number][] = [
-      ['Основной бассейн', 51.3, 0, -24.68, -1.05, -0.075],
-      ['Синий W205',-20.7,-1.71,2.9,-1.52,-.2],
-      ['W205 у бассейна', 48.2, 0, -19, -1.60, -.16],
-      ['Холл АБК', -6.6, 1.05, -31.5, -1.74, .084],
-      ['Остекление крыши', 19.04, 7.01, 7.67, 0, -.77],
-      ['Крыша у пул-бара',-11.98,-2,-4.93,-1.96,.14],
-      ['К барнхаусам', 75.65, 2.8, -10.14, 0, 0.015],
-      ['Барнхаус № 1', 62.9, 3, -56, 0.78, -0.04],
-      ['Крыльцо № 1', 57.76, 3.63, -60.36, -.04, -.04],
-      ['Гостиная БХ № 1', 59.14, 3.63, -62.54, .273, -.18],
-      ['Боковое окно', 62.48, 2.85, -64.84, 1.53, -.085],
-      ['Над водопадом', 53, 3.04, -47, Math.PI, -0.29],
-      ['Лестница в БК', 52.96, 0, -4.78, -1.66, 0.045],
-      ['Аэро-гидро', 56.15, 2.8, -6.99, -.126, -.035],
-      ['Коридор саун', 35.92, .03, 1.66, -1.34, .03],
-      ['У гидромассажа', 57.14, 2.8, -12.06, -1.225, -.255],
-      ['Вход с улицы', 75.6, 2.8, -8.28, 1.005, -0.015],
-      ['Резиденция', 87.45, 2.83, -2.35, -1.47, -0.023],
-      ['Пляж', 105.73, 6.25, 7.18, 1.247, -0.123],
-      ['Дома-контейнеры', 91.75, 2.83, -3.78, -0.54, -0.048],
-      ['Аквапарк', 95.17, 2.91, 10.1, 2.44, -0.06],
-      ['Выход в РЗ', 59.86, 2.8, -4.43, -Math.PI / 2, -0.045],
+    type Stop = [string,number,number,number,number,number];
+    const zones: [string,Stop[]][] = [
+      ['Главный корпус', [
+        ['Холл АБК', -6.6, 1.05, -31.5, -1.74, .084],
+        ['Витрина у касс', -3.09, 1.05, -31.97, -1.88, -.025],
+        ['Раздевалка', 11.91, 1.05, -29.91, -1.33, -.125],
+        ['Душевые', 24.36, 1.05, -34.6, -1.57, -.075],
+        ['Детская', 34.13, 1.05, -43.09, 1.09, -.012],
+        ['Кафе', 32.95, 1.05, -24.93, 2.15, -.018],
+        ['Выплыв', 31.52, 1.05, -30.89, -1.40, -.162],
+        ['Основной бассейн', 51.3, 0, -24.68, -1.05, -0.075],
+      ]],
+      ['Банный комплекс', [
+        ['Пул-бар', 2.57, .03, 6.14, 1.73, -.083],
+        ['Коридор пул-бара', 5.94, .03, 5.04, 1.22, -.038],
+        ['Немецкий бар', 15.13, .03, 13.42, 1.08, .008],
+        ['У стойки', 11.84, .03, 9.67, -2.37, -.115],
+        ['Коридор саун', 35.92, .03, 1.66, -1.34, .03],
+        ['Лестница в БК', 52.96, 0, -4.78, -1.66, 0.045],
+        ['Аэро-гидро', 56.15, 2.8, -6.99, -.126, -.035],
+        ['У гидромассажа', 57.14, 2.8, -12.06, -1.225, -.255],
+      ]],
+      ['Дома и настилы', [
+        ['К барнхаусам', 75.65, 2.8, -10.14, 0, 0.015],
+        ['Барнхаус № 1', 62.9, 3, -56, 0.78, -0.04],
+        ['Крыльцо № 1', 57.76, 3.63, -60.36, -.04, -.04],
+        ['Гостиная БХ № 1', 59.14, 3.63, -62.54, .273, -.18],
+        ['Боковое окно', 62.48, 2.85, -64.84, 1.53, -.085],
+        ['Над водопадом', 53, 3.04, -47, Math.PI, -0.29],
+        ['Резиденция', 87.45, 2.83, -2.35, -1.47, -0.023],
+        ['Дома-контейнеры', 91.75, 2.83, -3.78, -0.54, -0.048],
+      ]],
+      ['На улице', [
+        ['Вход с улицы', 75.6, 2.8, -8.28, 1.005, -0.015],
+        ['Выход в РЗ', 59.86, 2.8, -4.43, -Math.PI / 2, -0.045],
+        ['Пляж', 105.73, 6.25, 7.18, 1.247, -0.123],
+        ['Аквапарк', 95.17, 2.91, 10.1, 2.44, -0.06],
+        ['Синий W205',-20.7,-1.71,2.9,-1.52,-.2],
+        ['W205 у бассейна', 48.2, 0, -19, -1.60, -.16],
+        ['Крыша у пул-бара',-11.98,-2,-4.93,-1.96,.14],
+        ['Остекление крыши', 19.04, 7.01, 7.67, 0, -.77],
+      ]],
     ];
-    for (const [label, x, y, z, yaw, pitch] of stops) {
-      const button = document.createElement('button');
-      button.textContent = label;
-      button.onclick = () => {
-        routes.close();
-        this.exploring = true;
-        document.body.classList.add('walking');
-        this.sound.ensure();
-        this.startGame();
-        this.shift.set(Number(hour.value));
-        this.night.apply(this.shift.hours, true);
-        this.player.position.set(x, y, z);
-        if(label==='W205 у бассейна') {
-          this.level.car.move(50,-19,0);
-          this.vehicle.toggle();
-          this.camera.firstPerson=false;
-          this.camera.yaw=0;
-          this.camera.pitch=-.31;
+    const grid=document.getElementById('tour-grid')!;
+    for (const [zone,stops] of zones) {
+      const area=document.createElement('section'), heading=document.createElement('h3');
+      heading.textContent=zone;
+      area.append(heading);
+      grid.append(area);
+      for (const [label,x,y,z,yaw,pitch] of stops) {
+        const button = document.createElement('button');
+        button.textContent = label;
+        button.onclick = () => {
+          routes.close();
+          this.exploring = true;
+          document.body.classList.add('walking');
+          this.sound.ensure();
+          this.startGame();
+          this.shift.set(Number(hour.value));
+          this.night.apply(this.shift.hours, true);
+          this.player.position.set(x, y, z);
+          if(label==='W205 у бассейна') {
+            this.level.car.move(50,-19,0);
+            this.vehicle.toggle();
+            this.camera.firstPerson=false;
+            this.camera.yaw=0;
+            this.camera.pitch=-.31;
+            this.heroPrev.copy(this.player.position);
+            return;
+          }
+          if(['Синий W205','Гостиная БХ № 1','Холл АБК','Остекление крыши',
+            'Витрина у касс','Раздевалка','Душевые','Детская','Кафе','Выплыв',
+            'Пул-бар','Коридор пул-бара','Немецкий бар','У стойки',
+            'Аэро-гидро','Коридор саун','У гидромассажа'].includes(label)) this.camera.firstPerson=true;
           this.heroPrev.copy(this.player.position);
-          return;
-        }
-        if(['Синий W205','Гостиная БХ № 1','Холл АБК','Остекление крыши',
-          'Аэро-гидро','Коридор саун','У гидромассажа'].includes(label)) this.camera.firstPerson=true;
-        this.heroPrev.copy(this.player.position);
-        this.camera.yaw = yaw;
-        this.camera.pitch = pitch;
-        this.player.mesh.rotation.y = yaw;
-      };
-      document.getElementById('tour-grid')!.append(button);
+          this.camera.yaw = yaw;
+          this.camera.pitch = pitch;
+          this.player.mesh.rotation.y = yaw;
+        };
+        area.append(button);
+      }
     }
   }
 
@@ -1153,7 +1181,8 @@ export class Game {
     }
     if (!paused && !inMenu) this.cover.update(dt);
     this.arena.update(dt, this.clock.elapsedTime, this.state === 'playing' && !paused && !inMenu);
-    this.vehicle.update(!paused || this.arena.active ? dt : 0,playing && !paused && !inMenu && !this.arena.down);
+    this.vehicle.update(!paused || this.arena.active ? dt : 0,playing && !paused && !inMenu && !this.arena.down,
+      this.exploring || this.arena.active ? undefined : this.manager.zombies);
     this.sound.engine(this.vehicle.driving && playing && !paused && !this.arena.down,this.vehicle.speed);
     this.camera.driving=this.vehicle.driving;
     this.player.mesh.scale.y=playing && this.level.atSill(this.player.position) ? .77 : 1;

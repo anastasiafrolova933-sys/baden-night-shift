@@ -53,6 +53,9 @@ function glazing(a:Point[],b:Point[],bow:number) {
   return g;
 }
 
+// Each hull section is shared by the static capsule solver and the moving bumper.
+export const HULL = { spacing:1.13, halfWidth:.86, halfDepth:.58, end:1.5 } as const;
+
 export class Sedan {
   readonly id=buildings.length;
   readonly spec={name:'W205',hp:8};
@@ -379,9 +382,10 @@ export class Sedan {
       wheel.position.y=.33+T.MathUtils.clamp(contact(u,v)-y+v*Math.sin(pitch)-u*Math.sin(roll),-.11,.10);
       wheel.rotation.set(this.wheelRoll,i%2?0:turn,0,'YXZ');
     });
-    const w=.86*Math.abs(c)+.58*Math.abs(s), d=.86*Math.abs(s)+.58*Math.abs(c);
+    const w=HULL.halfWidth*Math.abs(c)+HULL.halfDepth*Math.abs(s);
+    const d=HULL.halfWidth*Math.abs(s)+HULL.halfDepth*Math.abs(c);
     this.boxes.forEach((b,i)=>{
-      const dx=x+(i-1.5)*1.13*s,dz=z+(i-1.5)*1.13*c;
+      const dx=x+(i-HULL.end)*HULL.spacing*s,dz=z+(i-HULL.end)*HULL.spacing*c;
       Object.assign(b,{minX:dx-w,maxX:dx+w,minZ:dz-d,maxZ:dz+d,minY:y-.24,maxY:y+(this.hp?1.44:1.04)});
     });
     this.group.updateMatrixWorld(true);

@@ -92,6 +92,15 @@ export class Surfaces {
           vec3 rN=inverseTransformDirection(normal,viewMatrix);
           bool inBath=cameraPosition.x>51.5 && cameraPosition.x<63. &&
             cameraPosition.z<-.6 && cameraPosition.z> -17.6 && cameraPosition.y<10.;
+          bool poolWindow = vSlPos.x<4.2 && vSlPos.x> -16.5 && vSlPos.z<12.75 && vSlPos.z>-.69 &&
+            (abs(vSlPos.z-12.174-.10588*vSlPos.x)<.065 || abs(vSlPos.x+12.029+.40454*vSlPos.z)<.065);
+          bool inPoolBar = poolWindow && cameraPosition.y<4.7 && cameraPosition.x<5. && cameraPosition.z> -5. &&
+            cameraPosition.x> -12.02-.405*cameraPosition.z && cameraPosition.z<12.17+.106*cameraPosition.x;
+          if(inPoolBar) {
+            amount *= .21+.39*angle;
+            diffuseColor.a = .12+.26*angle;
+            outgoingLight = min(outgoingLight,vec3(.26,.28,.29));
+          }
           if(inBath && vSlPos.x>51.4 && vSlPos.z<-.8 && vSlPos.z> -17.8) {
             amount *= .12+.22*angle;
             diffuseColor.a = .075 + .24*angle;

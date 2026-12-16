@@ -1,3 +1,4 @@
+import { barInteriors } from './Bars';
 import { BATH_REFLECTION_LAYER } from './layers';
 import { COURT_Y } from './ResidenceLayout';
 import * as THREE from 'three';
@@ -314,8 +315,9 @@ export function buildBath(surf: Surfaces): BathResult {
   for (const z of [-3.3, -2.3]) closedDoor(IN, -7.4, z, z + 0.8, 'e', Mt.white, Mt.wcSign);
 
   // пулбар: чаша вдоль зала, бирюзовый потолок (в оболочке — его отражает вода)
-  pools.push({ spec: { x: -6.2, z: 7.0, w: 13, d: 5.2, depth: 1.3, radius: 0.6, rot: 0.2793 }, rimW: 0.35, rimH: 0.18 });
-  k.flat(S, Mt.turq, POOLHALL, POOLBAR_CEIL, false, 3);
+  pools.push({ spec: { x: -6.2, z: 7.0, w: 13, d: 5.2, depth: 1.3, radius: 0.6, rot: 0.2793, tint: 'poolbar' }, rimW: 0.35, rimH: 0.18 });
+  const bars=barInteriors(surf,kW,Mt,detail,lights);
+  bars.ceiling(POOLHALL,POOLBAR_CEIL,false);
   k.seg(S, Mt.darkPanel, L34A, L34B, POOLBAR_CEIL, ROOF, 0.16, { uv: 1.2, shadow: false });
   // реечная перегородка с сакурой между коридором и бассейном (проёмы — проходы к воде)
   {
@@ -335,11 +337,14 @@ export function buildBath(surf: Surfaces): BathResult {
       const [cx, cz] = at(len * t, 0.55);
       k.box(IN, Mt.column, cx - 0.25, cx + 0.25, FLOOR, ROOF, cz - 0.25, cz + 0.25, { collide: true, shadow: false });
     }
+    bars.corridor(at(5.45,2.38),at(len,2.38));
     // кадки с растениями у витража коридора
     for (const t of [0.15, 0.4, 0.62]) {
       const p = lerp(P1, P2, t);
       const ni = inwardNormal(P1, P2, BATH_OUTLINE);
-      plant(p[0] + ni[0] * 0.8, p[1] + ni[1] * 0.8, 0.9);
+      const x=p[0]+ni[0]*.8,z=p[1]+ni[1]*.8;
+      bars.plant(x,z,t===.4?1.26:1.04);
+      k.addCol(x-.26,x+.26,FLOOR,1.05,z-.26,z+.26);
     }
   }
   // пул-бар у восточного торца чаши: стойка лицом к воде, полки с бутылками, лебедь, жилеты
@@ -353,18 +358,7 @@ export function buildBath(surf: Surfaces): BathResult {
     k.obox(IN, Mt.black, bx, bz, 0.85, 3.95, 1.1, 1.16, rot, { shadow: false });
     const [sx, sz] = at(8.7, 0);
     k.obox(IN, Mt.darkPanel, sx, sz, 0.35, 3.4, FLOOR, 2.6, rot, { collide: true, shadow: false });
-    const [fx, fz] = at(8.51, 0);
-    k.plane(IN, Mt.bottles, 3.2, 1.3, fx, 1.75, fz, Math.atan2(-ux, -uz));
-    // надувной лебедь и стойка со спасательными жилетами
-    const [wx, wz] = at(5.4, 3.6);
-    k.pgeo(new THREE.SphereGeometry(0.42, 12, 8).scale(1.2, 0.6, 0.8).translate(wx, FLOOR + 0.26, wz), 0xf4f4f2);
-    k.pgeo(new THREE.CylinderGeometry(0.07, 0.09, 0.75, 8).translate(wx + 0.38, FLOOR + 0.6, wz), 0xf4f4f2);
-    k.pgeo(new THREE.ConeGeometry(0.06, 0.16, 8).rotateZ(-Math.PI / 2).translate(wx + 0.48, FLOOR + 0.95, wz), 0xe66a2c);
-    const [rx, rz] = at(3.0, 3.9);
-    k.box(IN, Mt.steel, rx - 0.45, rx + 0.45, 1.7, 1.75, rz - 0.04, rz + 0.04, { shadow: false });
-    for (const dx of [-0.42, 0.42]) k.cyl(IN, Mt.steel, 0.02, 1.75, rx + dx, FLOOR, rz, 6);
-    for (let i = 0; i < 6; i++) k.pbox([0xe66a2c, 0x2f8f5a, 0x2a5db0][i % 3], rx - 0.38 + i * 0.13, rx - 0.28 + i * 0.13, 0.75, 1.62, rz - 0.12, rz + 0.12);
-    k.addCol(rx - 0.5, rx + 0.5, FLOOR, 1.75, rz - 0.2, rz + 0.2);
+    bars.pool(at,rot);
   }
 
   // лестничная клетка (6) — глухая, с дверью
@@ -376,31 +370,10 @@ export function buildBath(surf: Surfaces): BathResult {
     const zf = (x: number) => P6[1] + ((x - P6[0]) * (P5[1] - P6[1])) / (P5[0] - P6[0]) - 0.25;
     for (const [x0, x1] of [[8.7, 11.4], [13.6, 16.2]]) k.box(IN, Mt.darkPanel, x0, x1, FLOOR, DECK_BOT, 8.85, 9.05, { collide: true, uv: 1.2, shadow: false });
     k.box(IN, Mt.darkPanel, 11.4, 13.6, 2.6, DECK_BOT, 8.85, 9.05, { uv: 1.2, shadow: false });
-    k.flat(IN, Mt.planks, [[8.7, 9.05], [16.2, 9.05], [16.2, zf(16.2)], [8.7, zf(8.7)]], BAR_CEIL, false, 2.4);
+    bars.lounge(zf,BAR_CEIL);
     // стойка вдоль западной стены, полки с бутылками, сакура над ними, ёлочка на стойке
     k.box(IN, Mt.barFront, 9.6, 10.3, FLOOR, 1.1, 9.8, 13.2, { collide: true, uv: 1.2, shadow: false });
-    k.box(IN, Mt.black, 9.5, 10.4, 1.1, 1.16, 9.7, 13.3, { shadow: false });
     k.box(IN, Mt.wood, 8.7, 9.0, FLOOR, 1.0, 9.2, 13.1, { shadow: false });
-    k.plane(IN, Mt.bottles, 3.8, 1.5, 8.72, 1.95, 11.1, 'e');
-    k.plane(IN, Mt.blossom, 4.0, 0.7, 8.73, 3.2, 11.1, 'e');
-    k.pgeo(new THREE.ConeGeometry(0.22, 0.6, 8).translate(9.95, 1.46, 12.95), 0x2f6e3a);
-    for (const z of [10.3, 11.4, 12.5]) {
-      k.cyl(IN, Mt.wood, 0.17, 0.05, 10.75, FLOOR + 0.72, z, 12);
-      k.cyl(IN, Mt.black, 0.025, 0.72, 10.75, FLOOR, z, 6);
-    }
-    // круглые деревянные столы и ротанговые стулья, серый диван вдоль фасада
-    for (const [tx, tz] of [[12.6, 11.2], [14.8, 11.2], [12.8, 13.1]] as P2[]) {
-      k.cyl(IN, Mt.wood, 0.42, 0.04, tx, FLOOR + 0.72, tz, 20);
-      k.cyl(IN, Mt.black, 0.04, 0.72, tx, FLOOR, tz, 6);
-      k.addCol(tx - 0.42, tx + 0.42, FLOOR, 0.76, tz - 0.42, tz + 0.42);
-      for (const a of [0.6, 2.7, 4.6]) {
-        const px = tx + Math.cos(a) * 0.72;
-        const pz = tz + Math.sin(a) * 0.72;
-        rattanChair(px, pz, Math.atan2(tx - px, tz - pz));
-      }
-    }
-    k.box(IN, Mt.sofa, 11.2, 15.6, FLOOR, 0.45, zf(15.6) - 0.6, zf(15.6) - 0.05, { collide: true, shadow: false });
-    k.box(IN, Mt.sofa, 11.2, 15.6, 0.45, 0.9, zf(15.6) - 0.2, zf(15.6) - 0.05, { shadow: false });
   }
 
   // сауны 7 и 8 (лист 1, оси мира): фасад на север, к зоне входа; оси стен — середина толщины
@@ -422,9 +395,9 @@ export function buildBath(surf: Surfaces): BathResult {
       for (const off of [1.6, 3.6]) k.cyl(IN, Mt.led, 0.07, 0.03, p[0] + ni[0] * off, ROOF - 0.08, p[1] + ni[1] * off, 10);
     }
   }
-  plant(11.8, 4.6, 1.3);
+  bars.plant(11.8,4.6,1.27);
+  k.addCol(11.54,12.06,FLOOR,1.2,4.34,4.86);
   for (let i = 0; i < 4; i++) cloud(12.5 + i * 3.6, 5.6 + (i % 2) * 0.5, 4.6 + (i % 3) * 0.25);
-  for (let i = 0; i < 3; i++) cloud(-6 + i * 4.8, -0.5 + i * 1.9, 4.7);
 
   // =====================================================================
   // ЛИСТ 2: второй коридор, сауны 12–16, конец коридора, морской бассейн, аэро-гидро
@@ -684,7 +657,7 @@ export function buildBath(surf: Surfaces): BathResult {
   // Только крупные непрозрачные детали. Сам пол нельзя рисовать в его же отражение.
   const reflected = new Set<THREE.Material>([
     Mt.veneer, Mt.darkPanel, Mt.truss, Mt.duct, Mt.column, Mt.steel,
-    Mt.neon, Mt.led, detail.diffuser, detail.graphite, detail.towels,
+    Mt.neon, Mt.led, detail.diffuser, detail.graphite, detail.towels, ...bars.reflect,
   ]);
   for (const kit of [kW, kE]) {
     const sh = new THREE.Group();
@@ -1260,17 +1233,6 @@ export function buildBath(surf: Surfaces): BathResult {
     IN.add(Mt.leaves, g, false, false);
     k.addCol(x - 0.3, x + 0.3, FLOOR, 1.2, z - 0.3, z + 0.3);
   }
-
-  /** Ротанговый стул немецкого бара; ang — куда смотрит сидящий. */
-  function rattanChair(cx: number, cz: number, ang: number): void {
-    k.part(IN, Mt.rattan, 0.46, 0.05, 0.44, 0, FLOOR + 0.45, 0, cx, cz, ang);
-    k.part(IN, Mt.rattan, 0.44, 0.32, 0.04, 0, FLOOR + 0.72, -0.21, cx, cz, ang);
-    for (const [lx, lz] of [[-0.2, -0.19], [0.2, -0.19], [-0.2, 0.19], [0.2, 0.19]]) {
-      k.part(IN, Mt.wood, 0.04, 0.45, 0.04, lx, FLOOR + 0.225, lz, cx, cz, ang);
-    }
-    k.part(IN, Mt.wood, 0.04, 0.04, 0.44, -0.22, FLOOR + 0.62, 0, cx, cz, ang);
-    k.part(IN, Mt.wood, 0.04, 0.04, 0.44, 0.22, FLOOR + 0.62, 0, cx, cz, ang);
-  }
 }
 
 function norm(p: P2): P2 {
@@ -1339,8 +1301,6 @@ function makeMaterials(surf: Surfaces) {
     veneer: mapped(veneerTexture(), 0x2a1a0e, 0.65),
     darkPanel: mapped(darkPanelTexture(), 0x121315, 0.7),
     deck: mapped(deckTexture(), 0x0e0f11, 0.8),
-    turq: lit(turqCeilingTexture(), 0.75, { roughness: 0.8 }),
-    planks: lit(plankCeilingTexture(), 0.8, { roughness: 0.8 }),
     skylight: std(0xdfeaf2, 0.4, { emissive: 0xcfe0ee, emissiveIntensity: 1.0 }),
     truss: std(0x41444a, 0.6, { metalness: 0.22, emissive: 0x1c1c1d }),
     column: std(0x2c2f33, 0.75, { emissive: 0x0c0d0e }),
@@ -1349,7 +1309,6 @@ function makeMaterials(surf: Surfaces) {
       const t = blossomTexture();
       return new THREE.MeshStandardMaterial({ map: t, emissiveMap: t, emissive: 0xffffff, emissiveIntensity: 0.55, alphaTest: 0.35, side: THREE.DoubleSide, roughness: 0.8 });
     })(),
-    bottles: lit(bottlesTexture(), 0.85),
     neon: (() => {
       const t = neonTexture();
       return new THREE.MeshStandardMaterial({ map: t, emissiveMap: t, emissive: 0xffffff, emissiveIntensity: 1.6, alphaTest: 0.3, roughness: 0.5 });
@@ -1359,8 +1318,6 @@ function makeMaterials(surf: Surfaces) {
     wcSign: lit(wcTexture(), 0.7),
     barFront: mapped(oakTexture(), 0x1e1209, 0.7),
     black: std(0x111317, 0.6),
-    sofa: std(0x585b60, 0.95, { emissive: 0x0d0d0e }),
-    rattan: std(0xc9a36b, 0.9, { emissive: 0x1c140a }),
     // сауны: вагонка и доски полков светятся сами (тёплый тон, как под лампами сауны) —
     // в коридоре их видно сквозь стекло, пока свет не переехал внутрь
     lining: woodLit(liningTexture(), 0.3),
@@ -1523,51 +1480,6 @@ function deckTexture(): THREE.CanvasTexture {
   return tex(c, true);
 }
 
-/** Бирюзовый потолок пулбара с точечными светильниками (тайл 3 м). */
-function turqCeilingTexture(): THREE.CanvasTexture {
-  const S = 256;
-  const [c, g] = canvas(S, S);
-  g.fillStyle = '#9fd2cf';
-  g.fillRect(0, 0, S, S);
-  for (const [x, y] of [[64, 64], [192, 64], [64, 192], [192, 192]]) {
-    const gr = g.createRadialGradient(x, y, 2, x, y, 26);
-    gr.addColorStop(0, 'rgba(255,248,225,1)');
-    gr.addColorStop(0.35, 'rgba(255,236,190,0.7)');
-    gr.addColorStop(1, 'rgba(255,236,190,0)');
-    g.fillStyle = gr;
-    g.fillRect(x - 28, y - 28, 56, 56);
-  }
-  return tex(c, true);
-}
-
-/** Дощатый потолок немецкого бара с рядами лампочек (тайл 2,4 м). */
-function plankCeilingTexture(): THREE.CanvasTexture {
-  const S = 512;
-  const [c, g] = canvas(S, S);
-  const r = rng(47);
-  const pw = S / 16;
-  for (let i = 0; i < 16; i++) {
-    const l = 0.75 + r() * 0.2;
-    g.fillStyle = `rgb(${Math.round(120 * l)},${Math.round(78 * l)},${Math.round(45 * l)})`;
-    g.fillRect(0, i * pw, S, pw);
-    g.fillStyle = 'rgba(40,24,12,0.6)';
-    g.fillRect(0, i * pw, S, 1.5);
-  }
-  for (let i = 0; i < 4; i++) {
-    for (let j = 0; j < 4; j++) {
-      const x = 64 + i * 128;
-      const y = 64 + j * 128 + (i % 2) * 32;
-      const gr = g.createRadialGradient(x, y, 1, x, y, 20);
-      gr.addColorStop(0, 'rgba(255,245,215,1)');
-      gr.addColorStop(0.3, 'rgba(255,210,140,0.85)');
-      gr.addColorStop(1, 'rgba(255,190,110,0)');
-      g.fillStyle = gr;
-      g.fillRect(x - 22, y - 22, 44, 44);
-    }
-  }
-  return tex(c, true);
-}
-
 /** Ветки сакуры: розовые и белые цветы на прозрачном фоне. */
 function blossomTexture(): THREE.CanvasTexture {
   const [c, g] = canvas(512, 256);
@@ -1596,32 +1508,6 @@ function blossomTexture(): THREE.CanvasTexture {
       g.beginPath();
       g.arc(x + Math.cos(a) * 4, y + Math.sin(a) * 4, 3.5, 0, Math.PI * 2);
       g.fill();
-    }
-  }
-  return tex(c);
-}
-
-/** Полки бара с бутылками и подсветкой. */
-function bottlesTexture(): THREE.CanvasTexture {
-  const [c, g] = canvas(512, 224);
-  const r = rng(83);
-  g.fillStyle = '#2a1d14';
-  g.fillRect(0, 0, 512, 224);
-  for (let s = 0; s < 3; s++) {
-    const y = 20 + s * 70;
-    const gr = g.createLinearGradient(0, y, 0, y + 60);
-    gr.addColorStop(0, 'rgba(255,200,120,0.35)');
-    gr.addColorStop(1, 'rgba(255,200,120,0.05)');
-    g.fillStyle = gr;
-    g.fillRect(0, y, 512, 60);
-    g.fillStyle = '#5a3d25';
-    g.fillRect(0, y + 58, 512, 6);
-    for (let i = 0; i < 18; i++) {
-      const x = 10 + i * 28 + r() * 6;
-      const h = 30 + r() * 22;
-      g.fillStyle = ['#6b3d1e', '#2f5d3a', '#c9a24a', '#e8e3d8', '#7a1f25', '#1f3e5a'][Math.floor(r() * 6)];
-      g.fillRect(x, y + 58 - h, 12, h);
-      g.fillRect(x + 4, y + 58 - h - 10, 4, 10);
     }
   }
   return tex(c);

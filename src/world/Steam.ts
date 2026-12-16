@@ -15,7 +15,7 @@ import { SKY_LIGHT } from './SkyLight';
 // пар не залеплял обзор, когда герой заходит в бассейн.
 
 /** Зеркало воды: центр, размеры, скругление углов и поворот (как у PoolSpec). */
-export interface SteamArea { base?: number; x: number; z: number; w: number; d: number; radius?: number; rot?: number; }
+export interface SteamArea { swimOut?: boolean; base?: number; x: number; z: number; w: number; d: number; radius?: number; rot?: number; }
 
 /** Точка над водой (отступ 0,5 м от края, углы скруглены как у чаши)? lx, lz — в осях чаши. */
 function overWater(ar: SteamArea, lx: number, lz: number): boolean {
@@ -30,6 +30,8 @@ const vertexShader = /* glsl */ `
   uniform float waterY;
   ${WIND_GLSL}
   attribute float aBase;
+  attribute float aShelter;
+  varying float vWarm;
   attribute vec4 aSpawn;   // x, z, фаза 0..1, размер
   attribute vec4 aSeed;    // жизнь (с), скорость подъёма, завихрение, случайное 0..1
   varying vec2 vUv;
@@ -43,10 +45,11 @@ const vertexShader = /* glsl */ `
     float rnd = aSeed.w;
     vec3 c = vec3(aSpawn.x, waterY + aBase + 0.35 + age * aSeed.y * life, aSpawn.y);
     float t = age * life;
-    c.xz += uWindDir * (uWindSpeed * 0.6 * (0.5 + 0.5 * age)
+    c.xz += uWindDir * (1.-.86*aShelter) * (uWindSpeed * 0.6 * (0.5 + 0.5 * age)
           * (windTravelAt(aSpawn.xy, time) - windTravelAt(aSpawn.xy, time - t)));
     c.xz += vec2(sin(time * 0.31 + rnd * 6.28), cos(time * 0.27 + rnd * 5.1)) * aSeed.z * age;
-    float size = aSpawn.w * (0.75 + age * 1.5);
+    float size = aSpawn.w * (0.75 + age * 1.5) * (1.0-.31*aShelter);
+    vWarm = aShelter * smoothstep(.2, 1.65, c.y-waterY-aBase);
 
     vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
     vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
@@ -75,6 +78,7 @@ const fragmentShader = /* glsl */ `
   uniform float opacity;
   uniform float waterY;
   uniform float uSkyLight;
+  varying float vWarm;
   varying vec2 vUv;
   varying float vAlpha;
   varying float vWorldY;
@@ -87,6 +91,7 @@ const fragmentShader = /* glsl */ `
     if (a < 0.002) discard;
     // низ клубов подсвечен бирюзой из воды (фонари в чаше горят и ночью), верх — светом неба
     vec3 col = mix(glowTint * (0.45 + 0.55 * uSkyLight), steamColor * uSkyLight, smoothstep(waterY + 0.2, waterY + 1.6, vWorldY));
+    col = mix(col,vec3(.93,.73,.53),.38*vWarm);
     gl_FragColor = vec4(col, a);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -110,11 +115,11 @@ export class Steam {
       return s / 4294967296;
     };
     const density = lowSpec ? 0.3 : 0.6; // клубов на м² зеркала
-    const levels: number[] = [];
+    const levels: number[] = [], shelter: number[] = [];
     const spawn: number[] = [];
     const seed: number[] = [];
     for (const ar of areas) {
-      const n = Math.max(6, Math.round(ar.w * ar.d * density));
+      const n = Math.max(6, Math.round(ar.w * ar.d * density * (ar.swimOut ? 2.4 : 1)));
       for (let i = 0; i < n; i++) {
         let lx = 0;
         let lz = 0;
@@ -126,10 +131,13 @@ export class Steam {
         const c = Math.cos(ar.rot ?? 0);
         const s = Math.sin(ar.rot ?? 0);
         levels.push(ar.base ?? 0);
+        // Keep the outside end windy. Under the lintel smaller clouds turn in the warm air.
+        shelter.push(ar.swimOut ? THREE.MathUtils.smoothstep(ar.w/2-lx,0,ar.w*.7) : 0);
         spawn.push(ar.x + lx * c - lz * s, ar.z + lx * s + lz * c, rnd(), 1.3 + rnd() * 1.5);
         seed.push(7 + rnd() * 6, 0.1 + rnd() * 0.14, 0.25 + rnd() * 0.5, rnd());
       }
     }
+    geo.setAttribute('aShelter', new THREE.InstancedBufferAttribute(new Float32Array(shelter), 1));
     geo.setAttribute('aBase', new THREE.InstancedBufferAttribute(new Float32Array(levels), 1));
     geo.setAttribute('aSpawn', new THREE.InstancedBufferAttribute(new Float32Array(spawn), 4));
     geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(new Float32Array(seed), 4));

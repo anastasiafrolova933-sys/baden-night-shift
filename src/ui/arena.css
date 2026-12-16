@@ -373,6 +373,29 @@ body.walking #overlay:not(.start) #walk-actions {
 }
 #routes {
   pointer-events: auto;
+  width: min(94vw, 930px);
+  padding: clamp(18px, 3.2vmin, 32px);
+}
+#routes h2 { margin: 0 0 5px; font-size: clamp(26px,4.2vmin,38px); }
+#routes p { margin: 0 0 18px; }
+#tour-grid section {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  grid-template-rows: auto repeat(8,1fr);
+}
+#tour-grid h3 {
+  color: #b6ecfb;
+  margin: 0 0 5px;
+  font-size: 13px;
+  letter-spacing: .03em;
+}
+@media(min-width: 740px) {
+  #routes #tour-grid { grid-template-columns: repeat(4, minmax(0,1fr)); gap: 14px; }
+}
+@media(max-width: 739px) {
+  #tour-grid section { padding-bottom: 12px; }
+  #routes #tour-grid button { font-size: 13px; }
 }
 #tour-grid {
   display: grid;
@@ -381,9 +404,11 @@ body.walking #overlay:not(.start) #walk-actions {
 }
 #tour-grid button {
   font-size: 14px;
-  padding: 9px 5px;
-  min-height: 46px;
+  min-width: 0;
+  padding: 7px 4px;
+  min-height: clamp(38px, 5.85vmin, 46px);
 }
+#tour-grid button:focus-visible,
 #tour-grid button:hover {
   color: var(--sun);
   border-color: var(--sun);
@@ -836,7 +861,6 @@ body.touch #results {
     margin-bottom: 8px;
   }
   #tour-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
   }
   #tour-grid button {

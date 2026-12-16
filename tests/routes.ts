@@ -8,6 +8,7 @@ import { bathFloorView } from '../src/world/Bath';
 import { BathFinish } from '../src/world/BathFinish';
 import { BATH_REFLECTION_LAYER, MAIN_ONLY_LAYER } from '../src/world/layers';
 import { PoolWater } from '../src/world/Water';
+import { WindowReflection } from '../src/world/WindowReflection';
 import { Glass } from '../src/systems/Glass';
 import { Vehicle } from '../src/systems/Vehicle';
 import { Ladder } from '../src/systems/Ladder';
@@ -88,6 +89,43 @@ const level = await Level.create(true);
   assert.deepEqual(passes, [true, true, false]);
   water.mesh.dispose();
 }
+// Walk past two panes. The old view fades to zero before the plane or clip matrix changes.
+{
+  const reflection=new WindowReflection(), eye=new PerspectiveCamera(80,1.78,.05,160);
+  const scene=new Scene(), water=new Scene(), buildings={parts:[{stage:0},{stage:0}]};
+  const u=reflection.uniforms;
+  reflection.add(0,[-3,0],2,[0,1],5,4);
+  reflection.add(1,[3,-.4],2,[0,1],5,4);
+  const targets=new Set();
+  const renderer={
+    extensions:{has:()=>false},shadowMap:{needsUpdate:true},
+    getRenderTarget:()=>null,setRenderTarget(target){if(target)targets.add(target);},
+    render(){assert(!water.visible);assert.equal(u.windowMix.value,0);}
+  };
+  let now=0;
+  const tick=(x,photo=false,enabled=true)=>{
+    eye.position.set(x,2,5);
+    reflection.update(renderer,scene,eye,buildings,water,enabled,photo,false,now+=25);
+    assert(water.visible && renderer.shadowMap.needsUpdate);
+    return u.windowMix.value;
+  };
+  assert.equal(tick(-3,true),1);
+  let prev=1, crossed=false;
+  for(let i=0;i<35;i++) {
+    const w=tick(Math.min(3,-3+i*.4));
+    assert(Math.abs(w-prev)<.17);
+    if(u.windowPlane.value.w>.3&&!crossed) {assert.equal(prev,0); crossed=true;}
+    prev=w;
+  }
+  assert(crossed && prev===1);
+  assert.equal(targets.size,1);
+  assert.equal(tick(3,false,false),0);
+  assert.equal(u.windowView.value,null);
+  assert.equal(tick(3,true),1);
+  buildings.parts[1].stage=1;
+  assert(tick(3)<.12 && u.windowPlane.value.w===0);
+  console.log('PASS reflection handoff, single render target, photo, disabled and collapse');
+}
 const flow = new FlowField(level);
 flow.update(1, new Vector3(-10, 0, -16));
 const camera = { yaw: 0, pitch: 0, isAiming: false };
@@ -108,6 +146,26 @@ const driveInput=(x,z,t)=>{
   input.touchMove.x=x; input.touchMove.z=z;
   for(let i=0;i<60*t;i++) avatar.update(1/60);
 };
+// The glass perimeter of the playroom used to enclose a room-sized solid box.
+for(const [x,z,dx,dz] of [[32.3,-44.9,-1,0],[28.58,-42.6,0,-1]]) {
+  avatar.reset();
+  avatar.travel(x,1.05,z,0);
+  driveInput(dx,dz,.43);
+  const intact=avatar.position.clone();
+  assert(dx ? intact.x>30.9 : intact.z>-44);
+  const direction=new Vector3(dx,0,dz), ray=new Raycaster(new Vector3(x,2.4,z),direction);
+  ray.layers.enableAll();
+  const [hit]=ray.intersectObjects(level.raycastTargets,false);
+  assert(hit && hit.distance<1.6,'playroom panel');
+  assert.equal(glass.hit(hit,direction,90,1),2);
+  driveInput(dx,dz,.45);
+  assert(dx ? avatar.position.x<30.5 : avatar.position.z<-44.4,'playroom '+avatar.position.toArray());
+  glass.reset();
+  avatar.travel(x,1.05,z,0);
+  driveInput(dx,dz,.43);
+  assert(avatar.position.distanceTo(intact)<.04);
+}
+console.log('PASS playroom glass, entry through both facades, reset');
 for(const ordinary of [true,false]) {
   avatar.reset();
   avatar.travel(58,3.63,-60.36,0);
@@ -309,6 +367,56 @@ assert.equal(wounds,1);
 events.off('playerDamaged',hurt);
 vehicle.reset();
 console.log('PASS zombies hit body only, entering/leaving during wind-up, on-foot damage');
+// Overlapping hull boxes must register one contact per pass, including in reverse.
+for(const fps of [20,60]) {
+  const approach=(speed, distance, offset=0, height=0, yaw=0, wave=1)=>{
+    vehicle.reset();
+    avatar.reset();
+    startPoolDrive();
+    car.move(50,-19,yaw);
+    input.touchMove.x=input.touchMove.z=0;
+    const c=Math.cos(yaw),s=Math.sin(yaw);
+    const z=new Zombie(new Vector3(50+c*offset+s*distance,0,-19-s*offset+c*distance),wave,level,flow,'robe');
+    z.position.y=height;
+    z.state='attack';
+    z.t=.43;
+    let hits=0,deaths=0;
+    z.health.onDamage(()=>hits++);
+    z.health.onDeath(()=>deaths++);
+    vehicle.speed=speed;
+    const step=(live=true)=>vehicle.update(1/fps,live,[z]);
+    return {z,step,count:()=>[hits,deaths]};
+  };
+  for(const [speed,dist,yaw] of [[11,-3.15,0],[-6,3.15,0],[12,-3.65,Math.PI/4]]) {
+    const t=approach(speed,dist,0,0,yaw);
+    t.step(false);
+    assert.deepEqual(t.count(),[0,0]);
+    for(let i=0;i<fps*.36;i++) {
+      t.step();
+      t.z.update(1/fps,avatar.position,[t.z],true,vehicle);
+    }
+    assert.deepEqual(t.count(),[1,1],'bumper '+[fps,speed,yaw]);
+    assert(t.z.isDead && t.z.deadTime>0);
+  }
+  for(const [speed,distance,off,height] of [[0,-2.8,0,0],[1.2,-2.8,0,0],[10,2.8,0,0],
+    [10,-3.2,1.8,0],[10,-3.2,0,3]]) {
+    const t=approach(speed,distance,off,height);
+    for(let i=0;i<fps*.26;i++) t.step();
+    assert.deepEqual(t.count(),[0,0],'false contact '+[fps,speed,off,height]);
+  }
+  const survivor=approach(3.9,-2.84,.12,0,0,6);
+  for(let i=0;i<fps*.24;i++) survivor.step();
+  assert.deepEqual(survivor.count(),[1,0]);
+  assert.equal(survivor.z.state,'chase');
+  assert.equal(survivor.z.pace,0);
+  vehicle.speed=-5;
+  for(let i=0;i<fps*.6;i++) survivor.step();
+  vehicle.speed=6;
+  for(let i=0;i<fps*.6;i++) survivor.step();
+  assert.deepEqual(survivor.count(),[2,0]);
+  vehicle.reset();
+}
+console.log('PASS W205 front, reverse, angled contact, stagger, separation, re-entry and misses at 20/60 fps');
 avatar.travel(-20.7,-2,2.9,0);
 driveInput(0,0,.5);
 assert(vehicle.hint,'vehicle '+avatar.position.toArray());
@@ -349,6 +457,16 @@ for (let i = 1; i < promenade.length; i++) {
   }
 }
 const routes = [
+  ['Кассы — витрина',[-3.09,1.05,-31.97],[[-2.2,-31.97,1.05],[-1.42,-31.85,1.05]]],
+  ['Проход между шкафчиками',[11.91,1.05,-29.91],[[15.25,-29.91,1.05],[19,-29.91,1.05]]],
+  ['Душевые — выплыв',[24.36,1.05,-34.6],[[27.7,-34.6,1.05],[31.4,-34.6,1.05]]],
+  ['Вдоль детской',[34.13,1.05,-43.09],[[32.57,-43.09,1.05],[32.57,-45.6,1.05]]],
+  ['Столики у витража кафе',[32.95,1.05,-24.93],[[31.6,-24.24,1.05],[30.84,-22.53,1.05],[29.21,-22.53,1.05]]],
+  ['К ступеням выплыва',[31.52,1.05,-30.89],[[32.55,-30.65,1.05],[33.8,-30.65,1.05]]],
+  ['Вход БК — коридор пул-бара', [15.2,0,5.6], [[10,5.6,0],[5.94,5.04,0],[2.98,3.98,0],[-2.42,1.49,0],[-5.65,-.23,0]]],
+  ['Коридор — край чаши пул-бара', [5.94,0,5.04], [[2.57,6.14,0],[1.38,6.04,0]]],
+  ['Вход БК — стойка бара', [12.5,0,5.63], [[12.5,9.7,0],[11.84,9.67,0],[11.38,10.45,0],[11.38,12.77,0]]],
+  ['Столики в немецком баре', [15.13,0,13.42], [[13.91,12.32,0],[13.74,9.93,0],[12.5,9.64,0],[12.5,8,0]]],
   [
     'Нижняя веранда',
     [65, 3, -56],

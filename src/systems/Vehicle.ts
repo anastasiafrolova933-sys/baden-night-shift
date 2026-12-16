@@ -1,5 +1,7 @@
 import * as T from 'three';
 import type { Game } from '../core/Game';
+import type { Zombie } from '../enemies/Zombie';
+import { HULL } from '../world/Sedan';
 
 export type CarState = { x:number; z:number; yaw:number; driver:number; hp:number };
 
@@ -13,6 +15,8 @@ export class Vehicle {
   private waitingForExit=false;
   get flooded(){ return !!this.sinking; }
   private dents=0;
+  private readonly touching=new Set<Zombie>();
+  private readonly hitDir=new T.Vector3();
   private dentCooldown=0;
   // A zombie must reach the vehicle itself. Check in its local frame on slopes too.
   withinReach(from:T.Vector3,extra=0) {
@@ -49,6 +53,7 @@ export class Vehicle {
     this.sinking=undefined;
     this.waitingForExit=false;
     this.dents=this.dentCooldown=0;
+    this.touching.clear();
     this.speed=this.turn=this.smoke=0;
     this.g.level.car.reset();
   }
@@ -65,6 +70,7 @@ export class Vehicle {
   private ride(enter:boolean) {
     if(this.driving===enter) return;
     this.driving=enter;
+    this.touching.clear();
     this.mode(enter);
     this.turn=this.speed=0;
     const g=this.g, car=g.level.car, {position:p,rotation:r}=car.group;
@@ -194,7 +200,55 @@ export class Vehicle {
     }
     return true;
   }
-  update(dt:number,live:boolean) {
+  // Check only accepted movement. Sweep the leading bumper through the step before
+  // next frame's capsule solver separates the actors from the four body colliders.
+  private bump(zombies:readonly Zombie[], oldX:number, oldZ:number, oldYaw:number, distance:number) {
+    const {car}=this.g.level;
+    const body=car.group, p=body.position, yaw=body.rotation.y, dir=-Math.sign(distance);
+    const fx=Math.sin(yaw)*dir, fz=Math.cos(yaw)*dir;
+    const vx=p.x-oldX, vz=p.z-oldZ;
+    const steps=Math.max(1,Math.ceil((Math.abs(distance)+Math.abs(yaw-oldYaw)*2.34)/.18));
+    const speed=Math.abs(this.speed);
+    let sound=0;
+    for(const z of this.touching) {
+      if(z.isDead || !this.withinReach(z.position,.2)) this.touching.delete(z);
+    }
+    for(const z of zombies) {
+      if(z.isDead || this.touching.has(z)) continue;
+      const pos=z.position, dx=pos.x-oldX, dz=pos.z-oldZ;
+      if(Math.abs(pos.y-p.y)>1.3 || dx*fx+dz*fz<1.38 ||
+        Math.hypot(dx,dz)>3.96+Math.abs(distance)) continue;
+      const radius=z.contactRadius+.055;
+      let touch=false, side=0;
+      for(let i=0;i<=steps;i++) {
+        const f=i/steps, a=oldYaw+(yaw-oldYaw)*f, s=Math.sin(a), c=Math.cos(a);
+        const x=dx-vx*f, y=dz-vz*f;
+        side=x*c-y*s;
+        const u=Math.abs(side), v=dir*(x*s+y*c);
+        if(u>.94+radius || v<1.46) continue;
+        // Match the foremost AABB from Sedan.move, including a turned car.
+        const ex=HULL.halfWidth*Math.abs(c)+HULL.halfDepth*Math.abs(s);
+        const ez=HULL.halfWidth*Math.abs(s)+HULL.halfDepth*Math.abs(c);
+        const ax=Math.max(0,Math.abs(x-dir*HULL.end*HULL.spacing*s)-ex);
+        const az=Math.max(0,Math.abs(y-dir*HULL.end*HULL.spacing*c)-ez);
+        if(ax*ax+az*az<=radius*radius) { touch=true; break; }
+      }
+      if(!touch) continue;
+      if(speed<2) {
+        this.g.level.resolveCapsule(pos,z.contactRadius,1.7);
+        continue;
+      }
+      const glance=T.MathUtils.smoothstep(Math.abs(side),.65,1.42);
+      const outward=side*(.32+.54*glance);
+      this.hitDir.set(fx+outward*Math.cos(yaw),0,fz-outward*Math.sin(yaw)).normalize();
+      this.touching.add(z);
+      z.struckByCar(this.hitDir,speed*(1-.46*glance));
+      sound=Math.max(sound,Math.min(1,speed/9));
+    }
+    if(sound>0) this.g.sound.impact('metal',.34+.56*sound,p);
+  }
+
+  update(dt:number,live:boolean,zombies:readonly Zombie[]=[]) {
     const g=this.g,car=g.level.car,{position:p,rotation:r}=car.group;
     if(this.flooded) {
       if(this.sinking!.time<3) this.submerge(dt);
@@ -229,7 +283,11 @@ export class Vehicle {
     const travel=dt*this.speed;
     const yaw=r.y+travel*Math.tan(this.turn)/(2.9+Math.abs(this.speed)*.18);
     const x=p.x-Math.sin(yaw)*travel,z=p.z-Math.cos(yaw)*travel;
-    if(Math.abs(travel)>.0001 && this.clear(x,z,yaw)) car.move(x,z,yaw,travel,this.turn);
+    if(Math.abs(travel)>.0001 && this.clear(x,z,yaw)) {
+      const px=p.x,pz=p.z,oldYaw=r.y;
+      car.move(x,z,yaw,travel,this.turn);
+      if(!g.arena.active && car.hp && zombies.length) this.bump(zombies,px,pz,oldYaw,travel);
+    }
     else if(Math.abs(travel)>.0001) {
       if(Math.abs(this.speed)>3) g.sound.impact('metal',.8);
       this.speed=0;

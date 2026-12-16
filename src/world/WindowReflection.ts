@@ -29,6 +29,8 @@ export class WindowReflection {
   private eye = new THREE.Vector3();
   private offset = new THREE.Vector3();
   private last = -Infinity;
+  private tick = -Infinity;
+  private weight = 0;
 
   constructor(private secondary = false) {}
 
@@ -39,26 +41,38 @@ export class WindowReflection {
   }
 
   update(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera,
-    buildings: Buildings, water: THREE.Object3D | undefined, enabled: boolean, photo: boolean, defer = false) {
+    buildings: Buildings, water: THREE.Object3D | undefined, enabled: boolean, photo: boolean, defer = false, now = performance.now()) {
     const u = this.uniforms;
     u.windowMix.value = 0;
     u.windowView.value = null;
-    if (!enabled) { this.active = undefined; return; }
+    // Do not sample one facade's render target on the next wall. Fade via the
+    // forest panorama while reusing the same texture and secondary pass budget.
+    const dt = Math.min(60, Math.max(0, now-this.tick));
+    this.tick=now;
+    if (!enabled) { this.active = undefined; this.weight = 0; return; }
     camera.updateMatrixWorld();
     this.eye.setFromMatrixPosition(camera.matrixWorld);
     this.frustum.setFromProjectionMatrix(this.projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     let best = 0, dist = 0, depth = 0;
-    let face: Facade | undefined;
+    let face: Facade | undefined, previousVisible=false;
     for (const f of this.faces) {
       if (buildings.parts[f.owner].stage) continue;
       const delta = this.offset.subVectors(this.eye, f.bounds.center);
       const d = delta.length(), side = delta.dot(f.normal);
       if (d >= f.range || side < .23 || !this.frustum.intersectsSphere(f.bounds)) continue;
+      if(f===this.active) previousVisible=true;
       const score = f.width * f.height * side / (d * d * d) * (f === this.active ? 1.18 : 1);
       if (score > best) { best = score; face = f; dist = d; depth = side; }
     }
-    if (!face) { this.active = undefined; return; }
-    const now = performance.now(), v = this.view, center = face.bounds.center, n = face.normal;
+    if (!face) { this.active = undefined; this.weight=0; return; }
+    if (!photo && face !== this.active && previousVisible && this.weight>0) {
+      this.weight = Math.max(0,this.weight-dt/155);
+      u.windowView.value=this.target!.texture;
+      u.windowMix.value=this.weight;
+      return false;
+    }
+    if (face !== this.active) this.weight=0;
+    const v = this.view, center = face.bounds.center, n = face.normal;
     this.eye.addScaledVector(n, -2 * depth);
     const moved = v.position.distanceToSquared(this.eye) > .0001;
     const interval = moved ? (this.secondary ? 110 : 75) : 240;
@@ -99,8 +113,10 @@ export class WindowReflection {
       this.last = photo ? -Infinity : now;
     }
     u.windowView.value = this.target!.texture;
-    u.windowMix.value = (1 - THREE.MathUtils.smoothstep(dist / face.range, .66, 1))
-      * THREE.MathUtils.smoothstep(depth, .23, .95);
+    const amount = (1-THREE.MathUtils.smoothstep(dist/face.range,.58,1))
+      * THREE.MathUtils.smoothstep(depth,.23,1.22);
+    this.weight = photo ? amount : Math.min(amount, this.weight+dt/235);
+    u.windowMix.value = this.weight;
     return refreshed;
   }
 }

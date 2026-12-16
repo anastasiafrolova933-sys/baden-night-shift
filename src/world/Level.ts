@@ -538,6 +538,26 @@ export class Level {
     this.raycastTargets.push(...wing.raycastTargets);
     this.looseSpots.push(...wing.loose);
     this.buildings.register(1, [wing.shell, wing.inside], wing.colliders);
+    // The local light budget is shared with the rest of the resort. Each wing owns its circuit.
+    const downlight = (id:number,x:number,h:number,z:number,power:number,reach:number,color=0xffe6c6) => {
+      const lamp = addLamp(new SceneLamp(color,power,reach));
+      lamp.position.set(x,FLOOR_Y+h,z);
+      this.buildings.parts[id].power.push(on=>{ lamp.intensity = on ? power : 0; });
+    };
+    downlight(0,-.45,2.65,-33.5,6,5.1,0xffd49f);
+    downlight(0,1.16,2.65,-31.3,4,4,0xffd49f);
+    for(const x of [7.6,12.4,17.8,22]) {
+      downlight(1,x,3.19,-29.65,10,6,0xffeed9);
+      downlight(1,x,3.19,-38.1,9,5.65,0xffeed9);
+      downlight(1,x,3.15,-33.6,7,5.5,0xffeed9);
+    }
+    for(const x of [25.95,29.03]) for(const z of [-34.6,-37.97]) downlight(1,x,2.95,z,8,4.7);
+    downlight(1,28.7,2.67,-45.5,8,4.95,0xffda92);
+    downlight(1,33,3.6,-44,12,6.6,0xfff0d7);
+    for(const [x,z] of [[22.7,-20.3],[26,-20.6],[29.8,-23.3],[33,-25.5],[24.3,-24.4]])
+      downlight(1,x,2.75,z,7,5.35,0xffd29b);
+    downlight(1,32,3.3,-35,10,6.4);
+    downlight(1,34,2.7,-31.25,8,5.8,0xacebff);
 
     // банный комплекс к югу: сауны, пулбар, немецкий бар, морской и аэро-гидро бассейны
     await this.stage('Банный комплекс', 43);
@@ -673,7 +693,7 @@ export class Level {
     // канал: от подножия ступеней в здании до бассейна (под витражом — притолока и шторка)
     this.poolSpecs.push({
       x: (SWIM.x0 + P.x0) / 2, z: (SWIM.z0 + SWIM.z1) / 2, w: P.x0 - SWIM.x0, d: SWIM.z1 - SWIM.z0,
-      depth: P.depth, radius: 0, open: { side: 'e', from: SWIM.z0, to: SWIM.z1 },
+      swimOut: true, depth: P.depth, radius: 0, open: { side: 'e', from: SWIM.z0, to: SWIM.z1 },
     });
     const rims = [
       rimWithGaps(P.x0, P.x1, P.z0, P.z1, P.radius, t, h, [gap]),
@@ -847,7 +867,7 @@ export class Level {
       [20, 29.5], [29, 24], [29, -6], [-24.3, -27],
       [-22.5, 22.5], [16, 28.5],
       // у банного комплекса и во дворе за ним
-      [-18.6, 13.8], [-1, 19.5], [14, 16.2], [34, 24], [44, 20.5], [52, 27], [60, 20], [64.5, 12], [30, 28.5],
+      [-18.6, 13.8], [-1, 19.5], [14, 18.5], [34, 24], [44, 20.5], [52, 27], [60, 20], [64.5, 12], [30, 28.5],
       // задворки за корпусом
       [-24.3, -38], [-17, -36.5],
       // северо-восток: у забора вокруг бассейна выплыва и перед кафе

@@ -491,17 +491,62 @@ function shelving(b: Batch, M: Mats, colliders: AABB[], x0: number, x1: number, 
     const z = z0 + ((z1 - z0) * k) / n;
     add(M.white, x0, x1, F, F + h, z - 0.025, z + 0.025);          // вертикальные стойки
   }
-  const levels = [0.62, 1.12, 1.62, 2.08].filter((y) => y < h - 0.2);
-  const glowX = face === 'w' ? [back[0] - 0.02, back[0]] : [back[1], back[1] + 0.02];
-  for (const y of levels) {
-    add(M.white, x0, x1, F + y, F + y + 0.03, z0, z1);                         // полка
-    add(M.glow, glowX[0], glowX[1], F + y + 0.03, F + y + 0.38, z0 + 0.1, z1 - 0.1); // подсветка задника
-    // товар: кепки, футболки, бутылки — чередуем цвета
-    for (let k = 0; k < n * 2; k++) {
-      const zc = z0 + ((z1 - z0) * (k + 0.5)) / (n * 2);
-      const mat = [M.prodBlack, M.prodWhite, M.prodBlack, M.prodOrange][(k + Math.round(y * 10)) % 4];
-      const fx = face === 'w' ? [front + 0.08, front + 0.3] : [front - 0.3, front - 0.08];
-      add(mat, fx[0], fx[1], F + y + 0.03, F + y + 0.2 + (k % 3) * 0.06, zc - 0.09, zc + 0.09);
+  const sign = face === 'w' ? 1 : -1;
+  const bay = (z1-z0)/n, x = front+sign*.195;
+  const cylinder = (mat: THREE.Material, z: number, y: number, top: number, base: number, height: number) => {
+    b.add(mat,new THREE.CylinderGeometry(top,base,height,14).translate(x,y+height/2,z),false,false);
+  };
+  for(let k=0;k<n;k++) {
+    const zc = z0+(k+.5)*bay, half = bay/2-.035;
+    const hanging = h>2.4 && k!==1;
+    const levels = hanging ? [.12] : [.12,.59,1.04,1.49,1.94,...(h>2.4?[2.32]:[])];
+    // Warm strips are recessed below the shelf in front of a ribbed back.
+    for(let i=0;i<levels.length;i++) {
+      const y = F+levels[i], top = F+(levels[i+1] ?? h-.06);
+      if(i) add(M.white,x0,x1,y-.022,y,zc-half,zc+half);
+      add(M.glow,x-.016,x+.016,top-.036,top-.022,zc-half+.01,zc+half-.01);
+      if(hanging) {
+        const railY = F+2.08;
+        b.add(M.steel,new THREE.CylinderGeometry(.013,.013,bay,8).rotateX(Math.PI/2).translate(x,railY,zc),false,false);
+        for(let j=0;j<4;j++) {
+          const cx = x + sign*(.09-j*.064);
+          const mat = j===3 ? M.prodBlack : j===2 ? M.prodWhite : M.prodBlack;
+          b.add(M.steel,new THREE.TorusGeometry(.042,.005,4,12).rotateY(Math.PI/2)
+            .translate(cx,railY-.026,zc),false,false);
+          const neck=railY-.085;
+          add(mat,cx-.026,cx+.026,neck-.87,neck,zc-.197,zc+.197);
+          for(const side of [-1,1]) {
+            b.add(mat,new THREE.BoxGeometry(.053,.28,.144).rotateX(-side*.48)
+              .translate(cx,neck-.16,zc+side*.224),false,false);
+          }
+          add(M.white,cx-.028,cx+.028,neck-.165,neck-.143,zc+.096,zc+.14);
+        }
+        continue;
+      }
+      const type = (i+k*2)%4;
+      if(type===0) {
+        for(const z of [zc-.157,zc+.157]) for(let j=0;j<3;j++) {
+          const mat = [M.prodWhite,M.prodOrange,M.prodBlack][(k+j)%3];
+          const roll = new THREE.CylinderGeometry(.042,.042,.25,10).rotateX(Math.PI/2);
+          b.add(mat,roll.translate(x-.091*sign,y+.042+j*.084,z),false,false);
+          add(mat,x-.092,x+.092,y+j*.084,y+(j+1)*.084,z-.125,z+.125);
+        }
+      } else if(type===1 && top-y>.32) {
+        for(const z of [zc-.165,zc+.165]) {
+          cylinder(M.prodBlack,z,y,.06,.134,.21);
+          cylinder(M.prodBlack,z,y,.143,.155,.037);
+          cylinder(M.prodBlack,z,y+.207,.016,.018,.03);
+          add(M.prodOrange,x-sign*.117-.009,x-sign*.117+.009,y+.067,y+.094,z-.018,z+.018);
+        }
+      } else {
+        for(let j=-2;j<=2;j++) {
+          const z=zc+j*.123, mat=[M.prodWhite,M.prodOrange,M.prodBlack][(j+2+k)%3];
+          const height=Math.min(top-y-.085,.132+.043*((i+j+3)%3));
+          cylinder(mat,z,y,.041,.046,height);
+          cylinder(M.prodWhite,z,y+height*.31,.047,.047,height*.35);
+          cylinder(M.prodBlack,z,y+height,.027,.027,.026);
+        }
+      }
     }
   }
   colliders.push({ minX: x0, maxX: x1, minY: F, maxY: F + h, minZ: z0, maxZ: z1 });
@@ -530,7 +575,16 @@ function makeMaterials(surf: Surfaces) {
     wallLight: std(0xcfcbc3, 0.85, { emissive: 0x1c1812 }),
     ceiling: std(0x15171b, 0.95),
     white: std(0xeceae4, 0.5, { emissive: 0x24201a }),
-    backlit: std(0xfff1dc, 0.5, { emissive: 0xffc98a, emissiveIntensity: 1.0 }),
+    backlit: (() => {
+      const [c,g]=canvas(512,512);
+      for(let x=0;x<512;x++) {
+        const l=.93+.07*Math.sin(Math.PI*x/4);
+        g.fillStyle='rgb('+[253,208,156].map(v=>Math.round(v*l)).join(',')+')';
+        g.fillRect(x,0,1,512);
+      }
+      const t=tex(c);
+      return std(0xfff6e5,.68,{map:t,emissiveMap:t,emissive:0xffe7be,emissiveIntensity:.75});
+    })(),
     stone: std(0x8d8a85, 0.6, { emissive: 0x14110d }),
     upholstery: std(0xd8c9ad, 0.95, { emissive: 0x2e2418 }),
     coat: std(0x23272d, 0.9),
