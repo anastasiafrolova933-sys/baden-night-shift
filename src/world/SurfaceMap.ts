@@ -72,7 +72,7 @@ export class SurfaceMap {
     return this.cell(x, z, y).y;
   }
 
-  /** Тонкий слой снега на настиле оставляет следы при звуке деревянной доски. */
+  /** На припорошенной плитке и дереве остаются следы, звук шага зависит от основания. */
   hasPowder(x: number, z: number, y: number): boolean {
     return this.cell(x, z, y).powder === true;
   }

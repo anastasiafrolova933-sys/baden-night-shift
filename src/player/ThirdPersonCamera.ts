@@ -38,6 +38,22 @@ export class ThirdPersonCamera {
   private recoilYaw = 0;
 
   firstPerson=false;
+  scopeZoom = 4;
+  private wheelDelay = 0;
+  private lastWheel = 0;
+  changeZoom(direction: number, wheel=false) {
+    if (!direction || (wheel && this.wheelDelay > 0 && this.lastWheel===Math.sign(direction))) return;
+    this.scopeZoom = THREE.MathUtils.clamp(this.scopeZoom + Math.sign(direction)*2, 2, 8);
+    if(wheel) {
+      this.lastWheel=Math.sign(direction);
+      this.wheelDelay=.105;
+    }
+  }
+
+  private scopeFov(zoom: number): number {
+    const half = THREE.MathUtils.degToRad(this.atEyes ? 76 : C.fov) * .5;
+    return THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(half) / zoom));
+  }
   driving=false;
   get inCabin() { return this.firstPerson && this.driving && !this.isOrbiting; }
   private headYaw=0;
@@ -120,7 +136,8 @@ export class ThirdPersonCamera {
 
   /** В оптике: прицел почти навёлся (чёрное кольцо прицела на экране). */
   get isScoped(): boolean {
-    return this.aiming && this.aimProfile.scope && this.camera.fov < this.aimProfile.fov + 8;
+    // Окантовка сохраняется, пока камера плавно переходит между ступенями.
+    return this.aiming && this.aimProfile.scope && this.camera.fov < this.scopeFov(2) + 6;
   }
 
   /** Отдача выстрела: подброс ствола (рад) и случайный увод вбок до yaw. */
@@ -144,7 +161,10 @@ export class ThirdPersonCamera {
     this.pitch = THREE.MathUtils.clamp(this.pitch + rp, C.minPitch, C.maxPitch);
     this.yaw += ry;
 
-    const targetFov = this.inCabin ? 76 : this.aiming ? ap.fov : this.atEyes ? 76 : C.fov;
+    this.wheelDelay = Math.max(0, this.wheelDelay-dt);
+    const targetFov = this.inCabin ? 76 : this.aiming
+      ? (ap.scope ? this.scopeFov(this.scopeZoom) : ap.fov)
+      : this.atEyes ? 76 : C.fov;
     this.camera.fov += (targetFov - this.camera.fov) * k;
     this.camera.updateProjectionMatrix();
 

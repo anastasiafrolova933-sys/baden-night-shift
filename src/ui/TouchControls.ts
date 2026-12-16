@@ -128,6 +128,15 @@ export class TouchControls {
     fire.addEventListener('touchend', () => { this.input.fireHeld = false; });
     fire.addEventListener('touchcancel', () => { this.input.fireHeld = false; });
 
+    for (const [id,code] of [['zoom-less','Minus'],['zoom-more','Equal']]) {
+      const button = document.getElementById(id)!;
+      button.addEventListener('mousedown', e => e.stopPropagation());
+      button.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.input.press(code);
+      });
+    }
     this.aimBtn = document.getElementById('btn-aim')!;
     this.aimBtn.addEventListener('touchstart', (e) => {
       e.preventDefault();
@@ -191,10 +200,10 @@ export class TouchControls {
     const controls = document.getElementById('overlay-controls');
     if (controls) {
       controls.innerHTML =
-        'Левая половина — джойстик · свайп справа — камера<br />кнопки: ОГОНЬ · ПРИЦЕЛ · ПРЫЖОК · R<br />' +
+        'Левая половина — джойстик · свайп справа — камера<br />ОГОНЬ · ПРИЦЕЛ · ПРЫЖОК · R<br />' +
         'ОБЗОР — включить и свайпом облететь героя, ещё раз — камера за спину<br />' +
         'у двери появляется кнопка ДВЕРЬ — закрыть или открыть<br />' +
-        'ОРУЖИЕ — выбрать из пяти стволов';
+        'ОРУЖИЕ — выбор из шести моделей<br />«Полюс» — ПРИЦЕЛ, затем − / + для зума';
     }
   }
 }

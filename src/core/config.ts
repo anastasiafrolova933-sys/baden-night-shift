@@ -75,6 +75,11 @@ export type WeaponId = 'rifle' | 'smg' | 'shotgun' | 'sniper' | 'lmg';
 /** Какая гильза летит из окна: винтовочная, пистолетная, гильза дроби, крупнокалиберная. */
 export type ShellKind = 'rifle' | 'pistol' | 'shotgun' | 'magnum';
 
+// Игровые имена не меняют идентификаторы сохранений и сетевой игры.
+export const MODEL_NAMES: Record<WeaponId | 'rpg', string> = {
+  rifle: 'Иней', smg: 'Рысь', shotgun: 'Гром', sniper: 'Полюс', lmg: 'Тайга', rpg: 'Метеор',
+};
+
 export interface WeaponDef {
   id: WeaponId;
   name: string;
@@ -127,7 +132,7 @@ export interface WeaponDef {
 
 export const WEAPONS: readonly WeaponDef[] = [
   {
-    id: 'rifle', name: 'АВТОМАТ', desc: 'Универсальный: точный в прицеле, держит очередь',
+    id: 'rifle', name: 'АВТОМАТ', desc: 'Универсальная модель для смены',
     damage: 26, pellets: 1, headMul: 2, interval: 0.115, magSize: 30, reloadTime: 2.1,
     spreadHip: 0.02, spreadAim: 0.004, bloom: 0.003, bloomMax: 0.02, range: 120, falloff: [60, 120, 0.7],
     pierce: 0, recoil: 0.0065, recoilYaw: 0.004, knock: 1.1, move: 1,
@@ -143,7 +148,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     card: [0.3, 0.95, 0.5, 0.4, 1],
   },
   {
-    id: 'shotgun', name: 'ДРОБОВИК', desc: 'Помповый: сноп из 9 дробин сбивает с ног вплотную',
+    id: 'shotgun', name: 'ДРОБОВИК', desc: 'Сбивает зомби с ног вблизи',
     damage: 13, pellets: 9, headMul: 1.5, interval: 0.85, magSize: 7, reloadTime: 0.48,
     perShell: true, reloadStart: 0.35,
     spreadHip: 0.06, spreadAim: 0.045, bloom: 0, bloomMax: 0, range: 45, falloff: [8, 28, 0.25],
@@ -152,7 +157,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     card: [0.85, 0.2, 0.2, 0.25, 0.8],
   },
   {
-    id: 'sniper', name: 'СНАЙПЕРСКАЯ ВИНТОВКА', desc: 'Оптика, прошивает до трёх зомби. Shift в прицеле — задержать дыхание',
+    id: 'sniper', name: 'СНАЙПЕРСКАЯ ВИНТОВКА', desc: 'Зум 2×–8× · Колесо или клавиши − и +',
     damage: 150, pellets: 1, headMul: 2.5, interval: 1.3, magSize: 5, reloadTime: 2.6,
     spreadHip: 0.045, spreadAim: 0.0003, bloom: 0, bloomMax: 0, range: 200, falloff: [200, 200, 1],
     pierce: 3, recoil: 0.045, recoilYaw: 0.008, knock: 3, move: 0.85,

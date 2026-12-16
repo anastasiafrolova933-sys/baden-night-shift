@@ -10,6 +10,9 @@ import { BATH_REFLECTION_LAYER, MAIN_ONLY_LAYER } from '../src/world/layers';
 import { PoolWater } from '../src/world/Water';
 import { eyeResponse } from '../src/world/Night';
 import { LAMP_UNIFORMS, SceneLamp, addLamp, syncLamps } from '../src/world/SceneLight';
+import { Footsteps } from '../src/systems/Footsteps';
+import { SurfaceMap } from '../src/world/SurfaceMap';
+import { winterTracks } from '../src/world/WinterTrail';
 import { BranchSnow } from '../src/systems/BranchSnow';
 import { Vector4 } from 'three';
 import { Steam } from '../src/world/Steam';
@@ -22,7 +25,9 @@ import { Level } from '../src/world/Level';
 import { Demolition } from '../src/systems/Demolition';
 import { FlowField } from '../src/world/FlowField';
 import { PlayerController } from '../src/player/PlayerController';
-import { CONFIG } from '../src/core/config';
+import { CONFIG, MODEL_NAMES, WEAPONS } from '../src/core/config';
+import { ThirdPersonCamera } from '../src/player/ThirdPersonCamera';
+import { buildWeaponModel } from '../src/player/Arsenal';
 import { cabins, promenade, COURT_Y } from '../src/world/ResidenceLayout';
 
 const dummy = new Proxy(
@@ -70,6 +75,100 @@ globalThis.window = { innerWidth: 1000, innerHeight: 650, devicePixelRatio: 1 };
   console.log('PASS steam lamp on/off, exposure transition both ways at 20/60 fps');
 }
 const level = await Level.create(true);
+{
+  assert.equal(new Set(Object.values(MODEL_NAMES)).size, 6);
+  for(const entry of WEAPONS) for(const close of [false,true]) {
+    const model = buildWeaponModel(entry.id,close);
+    assert(MODEL_NAMES[entry.id] && model.tip.parent && model.port.parent);
+    model.group.traverse(o=>{
+      if(!o.isMesh) return;
+      assert(o.geometry.attributes.position.count>0);
+      assert(o.geometry.attributes.position.array.every(Number.isFinite));
+    });
+  }
+  for(const fps of [20,60]) for (const first of [true,false]) {
+    const eye=new PerspectiveCamera(CONFIG.camera.fov,16/9,.05,250);
+    const camera=new ThirdPersonCamera(eye,level);
+    const point=new Vector3(62.9,3,-56);
+    camera.firstPerson=first;
+    camera.aimProfile.scope=true;
+    const advance=()=>{ for(let i=0;i<fps;i++) camera.update(1/fps,point); };
+    advance();
+    const start=eye.projectionMatrix.elements[5];
+    camera.setAiming(true);
+    for (const [direction,zoom] of [[0,4],[1,6],[1,8],[1,8],[-1,6],[-1,4],[-1,2],[-1,2]]) {
+      camera.changeZoom(direction);
+      advance();
+      assert.equal(camera.scopeZoom,zoom);
+      assert(camera.isScoped && Math.abs(eye.projectionMatrix.elements[5]/start - zoom)<.003);
+    }
+    camera.changeZoom(1,true);
+    camera.changeZoom(1,true);
+    assert.equal(camera.scopeZoom,4,'trackpad bounce');
+    camera.setAiming(false);
+    advance();
+    assert(!camera.isScoped && Math.abs(eye.projectionMatrix.elements[5]-start)<.001);
+  }
+  console.log('PASS six model names, both views, 2/4/6/8x projection, zoom limits and exit at 20/60 fps');
+}
+{
+  const surface = new SurfaceMap(level);
+  const trail = winterTracks();
+  assert.equal(trail, winterTracks(), 'both routes reuse the same texture');
+  const {width:w, height:h, data} = trail.image;
+  let verge=0, center=0, worn=0;
+  for (let x=0;x<w;x++) {
+    verge += data[x*4];
+    center += data[(x+(h/2)*w)*4];
+    for (let y=0;y<h;y++) if (data[(x+y*w)*4+1]>64) worn++;
+  }
+  assert(verge>center*2 && worn>3000, 'snow at edges and settled traces in lane');
+  const walk = (x,z,y,dx,dz,material,fps) => {
+    const scene = new Scene(), hero = {pos:new Vector3(x,y,z),grounded:true,run:false};
+    const sounds = [];
+    const prints = new Footsteps(scene,level,surface,{footstep:g=>sounds.push(g)},dummy);
+    const mesh=scene.children[0];
+    assert.equal(mesh.count,0);
+    prints.update(.1,hero,[],hero.pos);
+    for(let i=0;i<fps;i++) {
+      hero.pos.x+=dx/fps;
+      hero.pos.z+=dz/fps;
+      prints.update(1/fps,hero,[],hero.pos);
+    }
+    assert.equal(mesh.count,2,material+' at '+fps+' fps, '+sounds.join(','));
+    assert.deepEqual(sounds,[material,material]);
+    for (let i=0;i<mesh.count;i++) {
+      assert.equal(mesh.geometry.attributes.aKind.getX(i),2);
+      assert(mesh.geometry.attributes.aBorn.getX(i)>0);
+      const base = surface.topAt(mesh.instanceMatrix.array[i*16+12],mesh.instanceMatrix.array[i*16+14],y);
+      const above = mesh.instanceMatrix.array[i*16+13] - base;
+      assert(above > 0 && above < .01, 'print must sit above the actual surface');
+    }
+    prints.clear();
+    assert.equal(mesh.count,0);
+    prints.update(.1,hero,[],hero.pos);
+    assert.equal(mesh.count,0);
+    hero.pos.x+=5;
+    prints.update(.1,hero,[],hero.pos);
+    assert.equal(mesh.count,0,'teleport');
+  };
+  for (const fps of [20,60]) {
+    walk(62.9,-56,3,-2,0,'wood',fps);
+    walk(98,-5.56,COURT_Y,1.77,-.93,'stone',fps);
+  }
+  let n=0;
+  level.group.traverse(o=>{
+    if(!o.isMesh||!o.geometry.attributes.trailUV) return;
+    const {normal,trailUV}=o.geometry.attributes;
+    for(let i=0;i<normal.count;i++) {
+      assert(normal.getY(i)>.99 && Number.isFinite(trailUV.getX(i)));
+      assert(trailUV.getY(i)===0 || trailUV.getY(i)===1);
+    }
+    n+=normal.count;
+  });
+  assert.equal(n,(promenade.length-1)*6);
+  console.log('PASS snow margins, curved walkway UVs, gait, thin prints and reset at 20/60 fps');
+}
 {
   assert.ok(level.snowSources.length>20);
   assert.ok(level.snowSources.every(p=>Number.isFinite(p.x+p.y+p.z+p.w) && p.y>p.w+1.5));

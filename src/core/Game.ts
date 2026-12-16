@@ -40,7 +40,7 @@ import { BranchSnow } from '../systems/BranchSnow';
 import { SurfaceMap } from '../world/SurfaceMap';
 import { updateWind, windGustAt } from '../world/Wind';
 import type { LoungerSet, Pusher } from '../world/Loungers';
-import { CONFIG, WEAPONS } from './config';
+import { CONFIG, WEAPONS, MODEL_NAMES } from './config';
 import type { WeaponId } from './config';
 import { Hud } from '../ui/Hud';
 import { TouchControls } from '../ui/TouchControls';
@@ -196,6 +196,7 @@ export class Game {
   readonly ladder=new Ladder(this);
   private hands?:FirstPerson;
   rpgSelected=false;
+  private zoomToggle = false;
   private buried=false;
   crushed(id:number) {
     if (this.state!=='playing' || this.player.health.isDead) return;
@@ -706,7 +707,7 @@ export class Game {
     }
   }
 
-  /** Взять оружие i (меню, клавиши 1–5, колесо) и запомнить выбор. */
+  /** Слоты 1–6. Последний выводится отдельно от основного набора. */
   private pickWeapon(i: number): void {
     this.rpgSelected=i===WEAPONS.length;
     if(this.rpgSelected) return;
@@ -769,6 +770,9 @@ export class Game {
     this.freePause = false;
     this.player.reset();
     this.weapon.reset();
+    this.zoomToggle = false;
+    this.camera.scopeZoom = 4;
+    this.camera.setAiming(false);
     this.level.doors.reset();
     this.effects.clear();
     this.glass.reset();
@@ -1074,7 +1078,11 @@ export class Game {
       && (this.touchMode || this.input.freeMouse ? this.freePause : !this.input.locked);
     document.body.classList.toggle('paused', paused);
     this.lastPaused = paused;
-    if (!playing || paused || inMenu) this.camera.setOrbiting(false);
+    if (!playing || paused || inMenu || this.arena.down) {
+      this.camera.setOrbiting(false);
+      this.camera.setAiming(false);
+      this.zoomToggle=false;
+    }
     this.syncWeapon();
 
     if (playing && !paused && !inMenu && !this.arena.down) {
@@ -1099,13 +1107,23 @@ export class Game {
       for (let i = 0; i <= WEAPONS.length && !busy; i++) {
         if (this.input.wasPressed(`Digit${i + 1}`) || this.input.wasPressed(`Numpad${i + 1}`)) this.pickWeapon(i);
       }
-      if (this.input.wheel !== 0 && !busy) {
+      const orbiting = this.camera.isOrbiting;
+      const available = !busy && !this.rpgSelected && !orbiting;
+      const zoomable = available && this.weapon.targetDef.scope === true;
+      if (!zoomable || this.input.aimHeld) this.zoomToggle = false;
+      else if (this.input.wasPressed('KeyZ')) this.zoomToggle = !this.zoomToggle;
+      const plus = this.input.wasPressed('Equal') || this.input.wasPressed('NumpadAdd');
+      const minus = this.input.wasPressed('Minus') || this.input.wasPressed('NumpadSubtract');
+      if (zoomable && (plus || minus) && !this.input.aimHeld) this.zoomToggle = true;
+      const aiming = available && (this.input.aimHeld || this.zoomToggle);
+      if (zoomable && aiming) {
+        if (plus !== minus) this.camera.changeZoom(plus ? 1 : -1);
+        else if (this.input.wheel) this.camera.changeZoom(-this.input.wheel, true);
+      } else if (this.input.wheel && !busy) {
         const count=WEAPONS.length+1, current=this.rpgSelected ? count-1 : this.weapon.targetIndex;
         this.pickWeapon((current+Math.sign(this.input.wheel)+count)%count);
       }
-      // пока камера не за спиной, прицел смотрит не туда — не целимся и не стреляем
-      const orbiting = this.camera.isOrbiting;
-      this.camera.setAiming(!busy && !this.rpgSelected && this.input.aimHeld && !orbiting);
+      this.camera.setAiming(aiming && !this.rpgSelected && (!this.weapon.switching || this.weapon.def.id===this.weapon.targetDef.id));
       if (this.ladder.active) this.ladder.update(dt);
       else if (!busy) this.player.update(dt, this.weapon.reloading);
       this.player.showGear(!busy && !this.rpgSelected);
@@ -1194,7 +1212,7 @@ export class Game {
     this.player.mesh.scale.y=playing && this.level.atSill(this.player.position) ? .77 : 1;
     this.camera.update(dt, this.player.position, this.player.grounded);
     this.level.car.driverView(this.camera.inCabin,this.vehicle.speed,this.vehicle.steering);
-    this.player.mesh.visible=(!this.camera.atEyes && !this.vehicle.driving) || this.player.health.isDead;
+    this.player.mesh.visible=(!this.camera.atEyes && !this.camera.isScoped && !this.vehicle.driving) || this.player.health.isDead;
     this.demolition.update((paused || inMenu) && !this.arena.active ? 0 : dt,
       playing && !paused && !inMenu && !this.arena.down && !this.arena.done &&
       !this.camera.isOrbiting && !this.player.health.isDead);
@@ -1227,7 +1245,10 @@ export class Game {
       maxHp: this.player.health.max,
       ammo: this.vehicle.driving?Math.round(Math.abs(this.vehicle.speed)*3.6)+' км/ч':this.rpgSelected?(this.demolition.ready?'ГОТОВ':'ЗАРЯДКА…'):ammo,
       reloading: !this.rpgSelected && w.reloading,
-      weaponName: this.vehicle.driving?'W205':this.rpgSelected?'РПГ':w.targetDef.name,
+      weaponName: this.vehicle.driving ? 'W205' : MODEL_NAMES[this.rpgSelected ? 'rpg' : w.targetDef.id],
+      weaponClass: this.vehicle.driving ? '' : this.rpgSelected ? 'РПГ' : w.targetDef.name,
+      scopeZoom: this.camera.scopeZoom,
+      zoomable: !this.vehicle.driving && !this.rpgSelected && !!w.targetDef.scope,
       crossPx,
       scoped: this.camera.isScoped,
       wave: this.manager.wave,

@@ -1,4 +1,4 @@
-import { WEAPONS } from '../core/config';
+import { WEAPONS, MODEL_NAMES } from '../core/config';
 import { renderWeaponIcons } from '../player/Arsenal';
 
 export interface WeaponMenuHooks {
@@ -52,7 +52,8 @@ export class WeaponMenu {
         <div class="wm-key">${i + 1}</div>
         <div class="wm-badge">В РУКАХ</div>
         <div class="wm-img"></div>
-        <div class="wm-name">${w.name}</div>
+        <div class="wm-name">${MODEL_NAMES[w.id]}</div>
+        <div class="wm-type">${w.name}</div>
         <div class="wm-desc">${w.desc}</div>
         <div class="wm-stats">${stats}</div>
         <div class="wm-foot"><span class="wm-ammo"></span><span>${reload}</span></div>`;
@@ -67,7 +68,7 @@ export class WeaponMenu {
     const extra = document.createElement('div');
     extra.className='wm-card';
     extra.innerHTML='<div class="wm-key">6</div><div class="wm-badge">В РУКАХ</div>'+
-      '<div class="wm-img wm-pod"></div><div class="wm-name">РПГ</div>'+
+      '<div class="wm-img wm-pod"></div><div class="wm-name">'+MODEL_NAMES.rpg+'</div><div class="wm-type">РПГ</div>'+
       '<div class="wm-desc">Разрушает здания и транспорт</div><div class="wm-foot">Быстрый доступ · F</div>';
     extra.querySelector('.wm-pod')!.append(document.querySelector('#rpg svg')!.cloneNode(true));
     extra.onclick=()=>this.pick(WEAPONS.length);
@@ -118,6 +119,9 @@ export class WeaponMenu {
       // значки — один раз, при первом открытии (маленький отдельный рендерер)
       this.icons = true;
       const urls = renderWeaponIcons();
+      const last = this.grid.querySelector<HTMLElement>('.wm-pod');
+      const pod = urls.get('rpg');
+      if(last && pod) { last.replaceChildren(); last.style.backgroundImage='url('+pod+')'; }
       WEAPONS.forEach((w, i) => {
         const url = urls.get(w.id);
         const img = this.cards[i].querySelector<HTMLElement>('.wm-img');

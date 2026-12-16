@@ -348,7 +348,7 @@ dialog .sun {
 }
 #overlay #walk-actions,
 body.walking #topbar,
-body.walking #bottombar,
+body.walking #bottombar > :first-child,
 body.walking #keys,
 body.walking #overlay-sub,
 body.walking #mission-fill {
@@ -909,4 +909,71 @@ body.touch #pov { display:block }
   #wmenu .wm-img { height:38px; margin-top:13px }
   #wmenu .wm-name { font-size:12px }
   #wmenu .wm-desc, #wmenu .wm-foot, #wmenu .wm-stats, #wmenu .wm-badge { display:none }
+}
+
+/* Подписи моделей остаются и на прогулке. Встроенное фото снимает только сцену. */
+body.walking #bottombar { justify-content:flex-end }
+body.walking #ammo { display:none }
+#ammo-box { text-shadow:0 1px 5px #000; border-right:2px solid #edc17a; padding-right:11px; }
+#bottombar #weapon-name {
+  font:700 19px/1.1 system-ui,sans-serif; text-transform:uppercase; color:#fff6e3;
+  letter-spacing:.075em; margin:2px 0; text-shadow:0 1px 5px #000,0 0 12px #0009;
+}
+#weapon-class { font-size:10px; font-weight:650; color:#e4edf5; letter-spacing:.1em; }
+#zoom-hint { font-size:12px; color:#ffe1a3; margin-top:5px }
+body.touch #ammo-box { border-right:0; border-left:2px solid #edc17a; padding:0 0 0 9px }
+body.touch.walking #bottombar { justify-content:flex-start }
+body.touch #bottombar #weapon-name { font-size:14px }
+body.touch #weapon-class { font-size:8px; max-width:142px; letter-spacing:.03em }
+#scope::before { outline:2px solid #73899859; outline-offset:3px }
+#zoom-bar {
+  position:absolute; top:max(53px,calc(50% - var(--d) * .46)); left:50%; transform:translateX(-50%);
+  display:flex; align-items:center; gap:10px; background:#0a111bee; border-radius:24px;
+  border:1px solid #dae7f340; padding:6px 15px; color:#ffd48d;
+}
+#zoom-value { font:700 17px/1.2 system-ui; font-variant-numeric:tabular-nums; min-width:27px; text-align:center }
+#zoom-bar small { color:#e5edf5; letter-spacing:.035em; white-space:nowrap; font-size:12px }
+#zoom-bar button { display:none }
+body.touch #zoom-bar { pointer-events:auto; padding:0; gap:4px; z-index:3; top:54px }
+body.touch #zoom-bar small { display:none }
+body.touch #zoom-bar button {
+  display:block; touch-action:none; height:44px; width:44px; font-size:24px; color:#fff;
+  border:0; border-radius:50%; background:#abc5e421;
+}
+body.touch #zoom-bar button:disabled { opacity:.36 }
+body.touch #zoom-bar button:active { background:#ffc55d55 }
+body.touch:has(#scope:not(.hidden)) #touch-ui { z-index:1 }
+body:has(#scope:not(.hidden)) #rpg { display:none }
+#wmenu .wm-name { color:#fff0d6; font-size:17px; font-weight:700; letter-spacing:.065em; margin-top:10px; text-transform:uppercase }
+#wmenu .wm-type { font:600 10px/1.3 system-ui; letter-spacing:.06em; color:#b5cbe3; margin:3px 0 10px }
+#wmenu .wm-desc { color:#aab8ca }
+#wmenu .wm-img { background-color:transparent; margin-top:23px }
+#wmenu .wm-card { background:linear-gradient(148deg,#253347ee,#131e2af7 54%,#0e141def) }
+#wmenu .wm-card.hover { background:linear-gradient(148deg,#4b4233f2,#262626f7 62%,#14161ef7) }
+@media(max-width:610px),(max-height:590px) {
+  #wmenu .wm-name { font-size:13px; margin-top:5px }
+  #wmenu .wm-type { margin:2px 0; font-size:9px; min-height:2.6em; letter-spacing:.025em; overflow-wrap:anywhere }
+  #wmenu .wm-img { margin-top:19px; height:clamp(34px,10vh,70px) }
+  #wmenu .wm-hint { font-size:10px }
+}
+@media(max-width:470px) and (orientation:portrait) {
+  #wmenu #wm-grid { grid-template-columns:repeat(2,minmax(0,1fr)); padding:0 14px; gap:9px }
+  #wmenu .wm-type { min-height:1.3em }
+}
+@media(max-height:440px) {
+  body.touch #zoom-bar { top:35px }
+  #wmenu .wm-type { min-height:1.2em; }
+}
+@media (orientation:portrait) {
+  body.touch #zoom-bar { top:max(102px,16vh) }
+  body.touch #ammo-box { max-width:42vw }
+}
+body.touch #wmenu .wm-hint { display:none }
+body.touch #wmenu::after { content:'Коснитесь карточки для выбора'; color:#b5cbe3; font-size:12px }
+#zoom-hint { text-shadow:0 1px 5px #000,0 1px 3px #000 }
+#ammo-box { padding:6px 10px 6px 18px; background:linear-gradient(90deg,transparent,#0815269c) }
+body.touch #ammo-box { background:linear-gradient(90deg,#081526a6,transparent) }
+@media (max-width:680px) {
+  #zoom-bar { top:90px }
+  #zoom-bar small { display:none }
 }

@@ -17,7 +17,7 @@ import { MAIN_ONLY_LAYER } from '../world/layers';
 // одинаково читается и на солнце, и в тени, и не светится в сумерках.
 
 const PRINT_LIFE = 65;
-const PRINT_FADE = 20;
+const THIN_LIFE = 41;
 const CAP = 480;
 const HEAR = 14;
 const PRINT_R = 32;
@@ -39,10 +39,9 @@ const _s = new THREE.Vector3();
 const _y = new THREE.Vector3(0, 1, 0);
 const _slope = new THREE.Quaternion();
 const _normal = new THREE.Vector3();
-const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
 
 export class Footsteps {
-  private readonly tracks = new WeakMap<THREE.Vector3, Track>();
+  private tracks = new WeakMap<THREE.Vector3, Track>();
   private readonly mesh: THREE.InstancedMesh;
   private readonly born: Float32Array;
   private readonly bornAttr: THREE.InstancedBufferAttribute;
@@ -99,12 +98,16 @@ export class Footsteps {
           attribute float aKind;
           uniform float uTime;
           uniform vec3 uSun;
-          varying float vFade;
+          varying float vFade, vFill;
           varying vec2 vSun;`)
         .replace('#include <uv_vertex>', '#include <uv_vertex>\n#ifdef USE_MAP\nvMapUv.x = (vMapUv.x + mod(aKind, 2.)) * 0.5;\n#endif')
         .replace('#include <begin_vertex>', `#include <begin_vertex>
-          vFade = 1.0 - smoothstep(${(PRINT_LIFE - PRINT_FADE).toFixed(1)}, ${PRINT_LIFE.toFixed(1)}, uTime - aBorn);
-          if (aKind > 1.5) vFade *= .55;
+          float thin = step(1.5, aKind);
+          float life = mix(${PRINT_LIFE.toFixed(1)}, ${THIN_LIFE.toFixed(1)}, thin);
+          float age = clamp((uTime - aBorn) / life, 0., 1.);
+          vFade = (1. - smoothstep(.54, 1., age)) * mix(1., .57, thin);
+          vFill = smoothstep(.035, .88, age);
+          if (vFade == 0.) transformed = vec3(0.);
           #ifdef USE_INSTANCING
             // солнце в осях следа: u — поперёк (у левой ноги зеркально), v — к носку
             vec3 axU = mat3(instanceMatrix) * vec3(1.0, 0.0, 0.0);
@@ -117,15 +120,17 @@ export class Footsteps {
       // цвет. Затенение: дно темнее (меньше неба), склон к солнцу светлее, от солнца — в тени
       // (разность глубины вдоль солнца), тень синеватая. Выход — множитель «2×» (0,5 — нет следа).
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vFade;\nvarying vec2 vSun;')
+        .replace('#include <common>', '#include <common>\nvarying float vFade, vFill;\nvarying vec2 vSun;')
         .replace('#include <fog_fragment>', '')
         .replace('#include <dithering_fragment>', `#include <dithering_fragment>
           vec4 tp = texture2D(map, vMapUv);
-          float dep = tp.a;
+          // Сначала заметает протектор и мелкие бороздки, потом саму лунку.
+          float dep = tp.a * (1. - vFill * (.73 - .27 * tp.a));
+          tp.rgb = mix(tp.rgb, vec3(1.), smoothstep(.0, .74, vFill));
           // сдвиг ~1,4 см вдоль солнца в координатах ячейки (ширина ${PLANE_W} м, длина ${PLANE_L} м; u атласа — половина)
           vec2 o = vec2(vSun.x * ${(0.014 / PLANE_W * 0.5).toFixed(4)}, vSun.y * ${(0.014 / PLANE_L).toFixed(4)});
           float rel = texture2D(map, vMapUv + o).a - texture2D(map, vMapUv - o).a;
-          float light = (1.0 - 0.42 * dep) * (1.0 + 0.7 * rel);
+          float light = (1.0 - 0.42 * dep) * (1.0 + (0.7 - .56 * vFill) * rel);
           vec3 col = vec3(light) * mix(vec3(1.0), tp.rgb, dep);
           col *= mix(vec3(1.0), vec3(0.86, 0.92, 1.07), clamp((1.0 - light) * 3.0, 0.0, 1.0));
           float k = vFade * smoothstep(0.0, 0.06, dep + abs(rel));
@@ -135,11 +140,11 @@ export class Footsteps {
           gl_FragColor = vec4(mix(vec3(0.5), clamp(0.5 * col, 0.0, 1.0), k), 1.0);`);
     };
     this.mesh = new THREE.InstancedMesh(geo, mat, CAP);
+    this.mesh.count = 0;
     this.mesh.frustumCulled = false;
     this.mesh.layers.set(MAIN_ONLY_LAYER); // в отражении воды следов не видно — не рисуем
     this.mesh.renderOrder = 1;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    for (let i = 0; i < CAP; i++) this.mesh.setMatrixAt(i, _zero);
     scene.add(this.mesh);
   }
 
@@ -162,10 +167,10 @@ export class Footsteps {
   }
 
   clear(): void {
-    for (let i = 0; i < CAP; i++) this.mesh.setMatrixAt(i, _zero);
-    this.born.fill(-1e4);
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.bornAttr.needsUpdate = true;
+    this.mesh.count = 0;
+    this.next = this.time = this.uTime.value = 0;
+    this.tracks = new WeakMap();
+    this.dirty = false;
   }
 
   private step(p: THREE.Vector3, dt: number, hero: boolean, grounded: boolean, run: boolean, ear: THREE.Vector3): void {
@@ -204,18 +209,17 @@ export class Footsteps {
         else this.effects.burst(this.tmp.set(fx, wy + 0.02, fz), 0x9fe8f2, { count: 3, speed: 0.6, size: 0.02, up: 1.2, ttl: 0.35 });
         this.onWaterStep?.(fx, fz, run ? 1.0 : 0.75);
       }
-    } else if ((hero || dist < PRINT_R) && (g === 'snow' || (g === 'wood' && this.surface.hasPowder(fx, fz, p.y)))) {
-      this.print(fx, fz, p.y, Math.atan2(-nx, -nz), t.foot, hero ? 0 : 1, g === 'wood');
+    } else if ((hero || dist < PRINT_R) && (g === 'snow' || ((g === 'wood' || g === 'stone') && this.surface.hasPowder(fx, fz, p.y)))) {
+      this.print(fx, fz, p.y, Math.atan2(-nx, -nz), t.foot, hero ? 0 : 1, g !== 'snow');
     }
   }
 
   private print(x: number, z: number, y: number, yaw: number, foot: number, kind: number, deck: boolean): void {
     const surface = this.surface.topAt(x, z, y);
-    const gy = deck ? this.level.groundHeightAt(x, z, y + .04)
-      : Number.isFinite(surface) ? surface : this.level.baseHeightAt(x, z);
+    // На плитке плоскость пола чуть выше физической поверхности.
+    const gy = Number.isFinite(surface) && (!deck || Math.abs(surface-y) < .065)
+      ? surface : deck ? this.level.groundHeightAt(x, z, y + .04) : this.level.baseHeightAt(x, z);
     if (Math.abs(gy - y) > .27) return;
-    const i = this.next;
-    this.next = (i + 1) % CAP;
     _q.setFromAxisAngle(_y, yaw + (Math.random() - 0.5) * 0.12);
     // След повторяет касательную к склону, а на досках остаётся горизонтальным.
     if (!deck && !Number.isFinite(surface)) {
@@ -225,9 +229,12 @@ export class Footsteps {
       _q.premultiply(_slope.setFromUnitVectors(_y, _normal));
     }
     // в атласе нарисована правая нога; левая — зеркально
-    _m.compose(_p.set(x, gy + 0.015, z), _q, _s.set(foot ? -1 : 1, 1, 1));
+    _m.compose(_p.set(x, gy + (deck ? .004 : .015), z), _q, _s.set(foot ? -1 : 1, 1, 1));
+    const i = this.next;
+    this.next = (i + 1) % CAP;
+    if (this.mesh.count < CAP) this.mesh.count++;
     this.mesh.setMatrixAt(i, _m);
-    this.born[i] = this.time - (deck ? 24 : 0);
+    this.born[i] = this.time;
     this.kind[i] = kind + (deck ? 2 : 0);
     this.dirty = true;
   }
@@ -296,7 +303,16 @@ function printAtlas(): THREE.CanvasTexture {
   x.clip();
   x.globalCompositeOperation = 'source-atop';
   x.fillStyle = 'rgba(120,120,120,0.85)';
-  for (let yy = 17; yy < 112; yy += 7) x.fillRect(10, yy, 44, 2.5);
+  for (let yy = 17; yy < 112; yy += 8) {
+    for (const sign of [-1,1]) {
+      x.save();
+      x.translate(32+sign*3,yy);
+      x.rotate(sign * (yy < 70 ? -.39 : .39));
+      x.fillRect(sign<0 ? -9 : 0,-1.7,9,3.4);
+      x.restore();
+      x.fillRect(sign<0 ? 13 : 44,yy-3,7,5);
+    }
+  }
   x.restore();
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.NoColorSpace; // данные (глубина и рисунок), а не цвет

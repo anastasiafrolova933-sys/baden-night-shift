@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { coating, paintModel } from './ModelFinish';
+import { shoulderPod } from '../systems/Rpg';
 import { WEAPONS } from '../core/config';
 import type { WeaponId } from '../core/config';
 
@@ -19,12 +22,12 @@ export interface WeaponModel {
 }
 
 const mats = {
-  metal: new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.42, metalness: 0.65 }),
-  steel: new THREE.MeshStandardMaterial({ color: 0x3a3e44, roughness: 0.35, metalness: 0.75 }),
-  polymer: new THREE.MeshStandardMaterial({ color: 0x2f3134, roughness: 0.75, metalness: 0.05 }),
-  wood: new THREE.MeshStandardMaterial({ color: 0x5b3a22, roughness: 0.6 }),
-  olive: new THREE.MeshStandardMaterial({ color: 0x4a4f3a, roughness: 0.8 }),
-  tan: new THREE.MeshStandardMaterial({ color: 0x8a7a5c, roughness: 0.78 }),
+  metal: new THREE.MeshStandardMaterial({ color: 0x353d49, roughness: .38, metalness: .57, map:coating('satin'), roughnessMap:coating('grain') }),
+  steel: new THREE.MeshStandardMaterial({ color: 0x637185, roughness: .29, metalness: .69, map:coating('satin') }),
+  polymer: new THREE.MeshStandardMaterial({ color: 0x29303a, roughness: .69, metalness: .06, map:coating('grain') }),
+  wood: new THREE.MeshStandardMaterial({ color: 0x945335, roughness: .47, map:coating('oak'), roughnessMap:coating('oak') }),
+  olive: new THREE.MeshStandardMaterial({ color: 0x636f4b, roughness: .78, map:coating('fabric') }),
+  tan: new THREE.MeshStandardMaterial({ color: 0x9a9672, roughness: .66, map:coating('grain') }),
   brass: new THREE.MeshStandardMaterial({ color: 0xb8913a, roughness: 0.35, metalness: 0.85 }),
   lens: new THREE.MeshStandardMaterial({ color: 0x2b4a66, roughness: 0.1, metalness: 0.3, emissive: 0x0b1a26 }),
 };
@@ -45,9 +48,9 @@ function kit(group: THREE.Group): Part {
   };
 }
 
-const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
+const box = (w: number, h: number, d: number) => new RoundedBoxGeometry(w,h,d,1,Math.min(.009,.31*Math.min(w,h,d)));
 /** Цилиндр вдоль оси z (rx = π/2): rBack — у стрелка (+z), rFront — к дулу (−z). */
-const tube = (rBack: number, rFront: number, len: number, seg = 10) => new THREE.CylinderGeometry(rBack, rFront, len, seg);
+const tube = (rBack: number, rFront: number, len: number, seg = 10) => new THREE.CylinderGeometry(rBack, rFront, len, Math.max(24,seg));
 const HALF_PI = Math.PI / 2;
 
 function anchor(group: THREE.Object3D, x: number, y: number, z: number): THREE.Object3D {
@@ -188,8 +191,9 @@ const BUILDERS: Record<WeaponId, () => WeaponModel> = {
   lmg: buildLmg,
 };
 
-export function buildWeaponModel(id: WeaponId): WeaponModel {
+export function buildWeaponModel(id: WeaponId, close = false): WeaponModel {
   const m = BUILDERS[id]();
+  paintModel(m.group, id, close);
   m.group.name = `weapon:${id}`;
   m.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
   return m;
@@ -230,8 +234,8 @@ export function animateWeapon(m: WeaponModel, reload: number, cycle: number): vo
  * Значки для меню: каждая модель — сбоку, на прозрачном фоне, отдельным маленьким
  * рендерером (один раз; потом контекст закрывается). Возвращает data-URL по id.
  */
-export function renderWeaponIcons(w = 300, h = 110): Map<WeaponId, string> {
-  const out = new Map<WeaponId, string>();
+export function renderWeaponIcons(w = 640, h = 246): Map<WeaponId | 'rpg', string> {
+  const out = new Map<WeaponId | 'rpg', string>();
   let renderer: THREE.WebGLRenderer | null = null;
   try {
     renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
@@ -241,26 +245,28 @@ export function renderWeaponIcons(w = 300, h = 110): Map<WeaponId, string> {
     renderer.toneMappingExposure = 1.0;
     renderer.setClearColor(0x000000, 0);
     const scene = new THREE.Scene();
-    scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x2a2420, 1.1));
+    scene.add(new THREE.HemisphereLight(0xe4efff, 0x796659, 2.45));
     const key = new THREE.DirectionalLight(0xffffff, 3.2);
-    key.position.set(2.5, 4, 1);
+    key.position.set(-3.2, 4, 1.8);
     scene.add(key);
     const rim = new THREE.DirectionalLight(0xffd8a0, 1.6);
-    rim.position.set(-2, 1.5, -3);
+    rim.position.set(2, 1.5, -3);
     scene.add(rim);
     const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 10);
-    for (const def of WEAPONS) {
-      const m = buildWeaponModel(def.id);
+    for (const def of [...WEAPONS, {id:'rpg' as const}]) {
+      const m = def.id==='rpg' ? {group:shoulderPod()} : buildWeaponModel(def.id);
+      m.group.visible=true;
+      m.group.position.setScalar(0);
       scene.add(m.group);
       m.group.updateMatrixWorld(true);
       const bb = new THREE.Box3().setFromObject(m.group);
       const c = bb.getCenter(new THREE.Vector3());
       const size = bb.getSize(new THREE.Vector3());
-      const halfW = Math.max(size.x, size.z) * 0.53;
+      const halfW = Math.max(size.z, (size.y+.24*size.x)*w/h) * .545;
       const halfH = halfW * (h / w);
       cam.left = -halfW; cam.right = halfW; cam.top = halfH; cam.bottom = -halfH;
       // вид справа (дуло — вправо), чуть сверху и сзади — видно объём, оптику и планки
-      cam.position.set(c.x + 3, c.y + 0.85, c.z + 0.3);
+      cam.position.set(c.x - 3, c.y + .69, c.z + .42);
       cam.lookAt(c);
       cam.updateProjectionMatrix();
       renderer.render(scene, cam);

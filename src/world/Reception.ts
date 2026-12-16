@@ -89,6 +89,53 @@ function shirtGeometry(x:number, neck:number, z:number) {
   return g;
 }
 
+// Все этикетки, полосы на полотенцах и нашивки занимают один атлас.
+function shopDetails() {
+  const [canvasMap,g]=canvas(1024,1024), r=rng(616);
+  const palette=['#eee8d7','#1f4843','#9e4c2b','#22323d','#963a45','#086f7b','#efe5d6','#32383b'];
+  const names=['СОСНА','МЯТА','МЁД','СОЛЬ','РОЗА','МОРЕ','ЛЁН','КЕДР'];
+  for (let i=0;i<8;i++) {
+    const x=(i%4)*256, y=Math.floor(i/4)*256;
+    g.save();
+    g.translate(x,y);
+    const ink=(i===0||i===6)?'#2a3333':'#fff7dd';
+    g.fillStyle=palette[i];g.fillRect(0,0,256,256);
+    g.strokeStyle=ink;
+    g.lineWidth=3;
+    g.strokeRect(14,14,228,228);
+    g.fillStyle=ink;
+    g.textAlign='center';
+    g.font='bold 22px Arial';g.fillText('Б А Д Е Н',128,51);
+    for(let k=0;k<3;k++) {
+      g.beginPath();
+      g.moveTo(61,87+k*13);
+      g.bezierCurveTo(102,58+k*13,149,116+k*13,195,87+k*13);
+      g.stroke();
+    }
+    g.font='bold 38px Arial';g.fillText(names[i],128,178);
+    g.fillRect(85,204,86,3);
+    g.restore();
+    g.save();
+    g.translate(x,512+y);
+    g.fillStyle=palette[i];g.fillRect(0,0,256,256);
+    for(let p=0;p<256;p+=3) {
+      g.fillStyle='rgba(255,244,218,'+(.03+r()*.09)+')';g.fillRect(p,0,1,256);
+      g.fillStyle='rgba(0,0,0,'+(.04+r()*.09)+')';g.fillRect(0,p,256,1);
+    }
+    g.globalAlpha=.6;g.fillStyle=ink;
+    for(const k of [25,31,42,211,221,228]) g.fillRect(k,0,k%2 ? 3 : 1,256);
+    g.restore();
+  }
+  const mat=new T.MeshStandardMaterial({map:tex(canvasMap),roughness:.72});
+  return (geo:T.BufferGeometry, id:number)=>{
+    const uv=geo.attributes.uv;
+    for(let k=0;k<uv.count;k++) uv.setXY(k,
+      ((id%4)+.02+.96*uv.getX(k))*.25,
+      1-(Math.floor(id/4)+.98-.96*uv.getY(k))*.25);
+    return {mat,geo};
+  };
+}
+
 function contactShade() {
   const [c,g]=canvas(128,128);
   // Мягкая тень по всему контуру основания, с плавным спадом во все стороны.
@@ -105,6 +152,11 @@ export function buildReception(batch:Batch, m:InteriorMaterials, obstacles:AABB[
   const box=(mat:T.Material,x:number,y:number,z:number,w:number,h:number,d:number,r=0,solid=false)=>{
     const g=r ? new RoundedBoxGeometry(w,h,d,1,r) : new T.BoxGeometry(w,h,d);
     put(mat,g.translate(x,floor+y,z),solid);
+  };
+  const detail=shopDetails(), scatter=rng(726);
+  const label=(index:number,x:number,y:number,z:number,w:number,h:number)=>{
+    const {mat,geo}=detail(new T.PlaneGeometry(w,h),index);
+    put(mat,geo.rotateY(-Math.PI/2).translate(x,floor+y,z));
   };
   const tube=(mat:T.Material,a:number[],b:number[],radius:number)=>{
     const from=new T.Vector3(...a), to=new T.Vector3(...b);
@@ -154,13 +206,20 @@ export function buildReception(batch:Batch, m:InteriorMaterials, obstacles:AABB[
           }
           continue;
         }
-        const type=(i+col*2)%5;
+        const type=[[0,0,3,4,1,1],[3,2,1,3,3,1],[4,2,3,0,1,1],[0,2,4,3,3,1]][col-1][i];
+        // На верхних полках шапки, на средних уходовая косметика и коробки.
+        const hue=(i*3+col)%8;
+        put(shade,new T.PlaneGeometry(.403,span-.018).rotateX(-Math.PI/2).translate(x+.022,floor+y+.001,mid));
         if(type===0) {
           for(const dz of [-.157,.157]) for(let j=0;j<3;j++) {
-            const mat=[m.prodWhite,m.prodOrange,m.prodBlack][(col+j+(dz>0?1:0))%3];
-            const cz=z+dz-.007*j;
-            box(mat,x,y+.042+j*.084,cz,.29,.083,.256,.035);
-            box(mat,x-.142,y+.041+j*.084,cz,.016,.027,.222,.006);
+            const id=8+((j+(dz<0?col:5)+i*2)%8);
+            const cx=x+.014*(scatter()-.5), cz=z+dz+(scatter()-.5)*.021;
+            const towel=new RoundedBoxGeometry(.29,.084,.257,2,.034);
+            const {mat,geo}=detail(towel,id);
+            const yaw=(scatter()-.5)*.113;
+            put(mat,geo.rotateY(yaw).translate(cx,floor+y+.042+j*.084,cz));
+            const rim=detail(new RoundedBoxGeometry(.012,.021,.22,1,.005),id);
+            put(mat,rim.geo.translate(-.144,0,0).rotateY(yaw).translate(cx,floor+y+.045+j*.084,cz));
           }
         } else if(type===1) {
           for(const cz of [z-.164,z+.164]) {
@@ -169,27 +228,38 @@ export function buildReception(batch:Batch, m:InteriorMaterials, obstacles:AABB[
             put(m.prodBlack,hat.translate(x,floor+y,cz));
             put(m.prodBlack,new T.TorusGeometry(.024,.006,5,10).rotateY(-Math.PI/2)
               .translate(x,floor+y+.228,cz));
-            box(m.prodOrange,x-.131,y+.09,cz,.011,.036,.055);
+            box(m.prodOrange,x-.131,y+.09,cz,.009,.041,.061,.003);
+            label(6,x-.136,y+.09,cz,.047,.035);
+            for (const sign of [-1,1]) {
+              tube(m.coat2,[x-.098,y+.019,cz+sign*.116],[x-.083,y+.144,cz+sign*.078],.0025);
+              tube(m.coat2,[x-.083,y+.144,cz+sign*.078],[x-.019,y+.217,cz+sign*.019],.0025);
+            }
           }
         } else if(type===2) {
           for(let j=0;j<6;j++) {
             const cz=z+(j-2.5)*.103, h=.151+(j%3)*.035;
             const mat=[m.prodOrange,m.prodWhite,m.prodBlack][Math.floor(j/2)];
             box(mat,x,y+h/2,cz,.136,h,.098,.005);
-            box(m.prodWhite,x-.07,y+h*.63,cz,.005,.052,.084);
-            box(alloy,x-.074,y+h*.61,cz,.003,.008,.047);
+            label((hue+Math.floor(j/2))%8,x-.0685,y+h*.61,cz,.078,.079);
+            box(alloy,x-.0685,y+h*.16,cz,.001,.004,.064);
           }
         } else {
           for(let j=-2;j<=2;j++) {
-            const cz=z+j*.128, mat=[m.prodWhite,m.prodOrange,m.prodBlack][(j+2+col)%3];
-            const h=Math.min(gap-.085,.13+.04*((i+j+3)%3));
+            const cz=z+j*.133+(scatter()-.5)*.013, cx=x+(scatter()-.5)*.042;
+            const set=(j<0?0:1), pump=type===4 || j===-2;
+            const mat=[m.prodWhite,m.prodOrange,m.prodBlack][(set+col+i)%3];
+            const h=Math.min(gap-.085,.133+.031*((set+i+col)%3));
             const bottle=new T.LatheGeometry([[.001,0],[.043,0],[.048,.008],[.048,h-.023],
-              [.042,h-.009],[.025,h],[.024,h+.015]].map(([a,b])=>new T.Vector2(a,b)),12);
-            put(mat,bottle.translate(x,floor+y,cz));
-            put(m.prodWhite,new T.CylinderGeometry(.049,.049,h*.36,12,1,true)
-              .translate(x,floor+y+h*.47,cz));
-            tube(m.prodBlack,[x,y+h,cz],[x,y+h+.031,cz],.027);
-            box(alloy,x-.049,y+h*.48,cz,.004,.014,.025);
+              [.042,h-.009],[.025,h],[.024,h+.015]].map(([a,b])=>new T.Vector2(a,b)),16);
+            put(mat,bottle.translate(cx,floor+y,cz));
+            const paper=detail(new T.CylinderGeometry(.0487,.0487,h*.46,10,1,true,-Math.PI/2-1.09,2.18),
+              (hue+set)%8);
+            put(paper.mat,paper.geo.translate(cx,floor+y+h*.47,cz));
+            tube(m.prodBlack,[cx,y+h,cz],[cx,y+h+.031,cz],.027);
+            if(pump) {
+              tube(alloy,[cx,y+h+.03,cz],[cx,y+h+.058,cz],.011);
+              box(m.prodBlack,cx-.005,y+h+.062,cz+.014,.032,.011,.064,.004);
+            }
           }
         }
       }

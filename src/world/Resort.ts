@@ -5,6 +5,7 @@ import { Kit, type P2 } from './Kit';
 import { finishBarn } from './BarnFinish';
 import { CabinDetails } from './CabinDetails';
 import { windrow } from './Powder';
+import { trailStrip, winterTrail } from './WinterTrail';
 import { Birches } from './Birches';
 import type { AABB } from './Level';
 import { sceneShader, addLamp, SceneLamp, type Halo } from './SceneLight';
@@ -113,6 +114,7 @@ export class Resort {
         diffuseColor.rgb *= 1. - ( .055 * grain + shade * (.4 + .24 * scuff) * min(1., .055 / px) ) * (1. - smoothstep(.26, .72, px));
       `);
     };
+    winterTrail(this.board, true);
     this.s.shine(this.steel);
   }
   private homes: { id: number; kit: Kit; start: number; end: number; base: number }[] = [];
@@ -792,12 +794,14 @@ export class Resort {
             .multiplyScalar((side * width * 0.5) / (1 + a.dot(b)));
           return [x + n.x, z + n.y];
         });
-      this.k.flat(this.k.S, mat, [...edge(1), ...edge(-1).reverse()], surface, true, 1.55);
       if (points === promenade) {
+        this.k.S.add(winterTrail(path.clone(), false), trailStrip(points,[edge(-1),edge(1)],surface),true,false);
         for (const side of [-1,1]) {
           // На перекрёстках и перед лестницей нет поперечных валиков.
           this.k.S.add(this.snow, windrow(edge(side).slice(side > 0 ? 3 : 4), surface, side, side > 0 ? 1.34 : .83), false, false);
         }
+      } else {
+        this.k.flat(this.k.S, mat, [...edge(1), ...edge(-1).reverse()], surface, true, 1.55);
       }
       surface += 0.003;
     };

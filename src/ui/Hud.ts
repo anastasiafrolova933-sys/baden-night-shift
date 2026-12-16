@@ -28,6 +28,9 @@ export interface HudState {
   ammo: string;
   reloading: boolean;
   weaponName: string;
+  weaponClass: string;
+  scopeZoom: number;
+  zoomable: boolean;
   /** Диаметр круга прицела, px — по текущему разбросу. */
   crossPx: number;
   /** В оптике снайперской винтовки: кольцо прицела вместо круга. */
@@ -53,6 +56,11 @@ export class Hud {
     ammo: document.getElementById('ammo')!,
     weaponName: document.getElementById('weapon-name')!,
     scope: document.getElementById('scope')!,
+    weaponClass: document.getElementById('weapon-class')!,
+    zoomValue: document.getElementById('zoom-value')!,
+    zoomHint: document.getElementById('zoom-hint')!,
+    zoomLess: document.getElementById('zoom-less') as HTMLButtonElement,
+    zoomMore: document.getElementById('zoom-more') as HTMLButtonElement,
     wave: document.getElementById('wave')!,
     score: document.getElementById('score')!,
     banner: document.getElementById('banner')!,
@@ -108,6 +116,13 @@ export class Hud {
     this.setText(this.el.ammo, s.ammo);
     this.el.ammo.classList.toggle('reloading', s.reloading);
     this.setText(this.el.weaponName, s.weaponName);
+    this.setText(this.el.weaponClass, s.weaponClass);
+    this.setText(this.el.zoomValue, s.scopeZoom + '×');
+    this.el.zoomHint.hidden = !s.inGame || !s.zoomable || s.scoped || this.touchMode;
+    if (s.scoped) {
+      this.el.zoomLess.disabled = s.scopeZoom <= 2;
+      this.el.zoomMore.disabled = s.scopeZoom >= 8;
+    }
     this.setText(
       this.el.wave,
       s.wave > 0 ? `ВОЛНА ${s.wave} · ЗОМБИ ${s.threat}` : s.zombiesLoading && s.inGame ? 'ВОЛНА — · ЗОМБИ В ПУТИ…' : 'ВОЛНА —'
