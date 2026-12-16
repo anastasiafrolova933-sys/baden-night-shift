@@ -181,12 +181,18 @@ export function setRoomGlow(k: number): void {
 /** Ночь (Night.ts): тёплая заливка помещений, линейный цвет × сила. */
 export const ROOM_LIGHT: THREE.Color = U.slRoom.value;
 
-const FRAG_DECL = /* glsl */ `
+// Материалы сцены и пар получают один снимок ближайших источников на весь кадр.
+export const LAMP_UNIFORMS = { slLamps: U.slLamps, slCount: U.slCount };
+export const LAMP_GLSL = /* glsl */ `
 #define SL_MAX ${SL_MAX}
-varying vec3 vSlPos;
 struct SlLamp { vec4 pos; vec3 col; };
 uniform SlLamp slLamps[ SL_MAX ];
 uniform int slCount;
+`;
+
+const FRAG_DECL = /* glsl */ `
+${LAMP_GLSL}
+varying vec3 vSlPos;
 uniform sampler3D slVol;
 uniform vec3 slVolMin;
 uniform vec3 slVolInv;
@@ -471,6 +477,39 @@ interface ShaderLike {
 
 let mainRenderer: THREE.WebGLRenderer | null = null;
 
+// Ортографическая карта солнца, диапазон 5…120 м (Level). Девять отсчётов
+// дают и билинейную тень у опоры, и квадратичный B-сплайн для размытой границы.
+// У неподдерживаемой версии Three остаётся исходный фрагмент, у телефона — PCF.
+const contactShadows = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
+  /#elif defined\( SHADOWMAP_TYPE_PCF_SOFT \)[\s\S]*?(?=#elif defined\( SHADOWMAP_TYPE_VSM \))/,
+  /* glsl */ `
+  #elif defined( SHADOWMAP_TYPE_PCF_SOFT )
+    vec2 sampleGrid = shadowCoord.xy * shadowMapSize;
+    vec2 texel = 1. / shadowMapSize;
+    vec2 cell = floor(sampleGrid) + .5;
+    vec2 f = sampleGrid - cell;
+    vec2 lo = .5 * (.5-f) * (.5-f);
+    vec2 hi = .5 * (.5+f) * (.5+f);
+    vec3 wx = vec3(lo.x, 1.-lo.x-hi.x, hi.x);
+    vec3 wy = vec3(lo.y, 1.-lo.y-hi.y, hi.y);
+    vec3 sx = vec3(max(-f.x,0.), 1.-abs(f.x), max(f.x,0.));
+    vec3 sy = vec3(max(-f.y,0.), 1.-abs(f.y), max(f.y,0.));
+    vec3 covered = vec3(0.);
+    for (int iy = 0; iy < 3; iy++) {
+      for (int ix = 0; ix < 3; ix++) {
+        vec2 uv = (cell + vec2(float(ix - 1),float(iy - 1))) * texel;
+        float gap = shadowCoord.z - unpackRGBAToDepth(texture2D(shadowMap, uv));
+        float block = step(.000001, gap);
+        float w = wx[ix] * wy[iy];
+        covered += vec3(block * sx[ix] * sy[iy], block * w, w * clamp(gap * 115., 0., 5.));
+      }
+    }
+    float separation = covered.z / max(.002, covered.y);
+    float penumbra = smoothstep(.18, 3.4, separation);
+    shadow = 1. - mix(covered.x, covered.y, penumbra);
+  `,
+);
+
 /**
  * Подмешать лампы и затенение в шейдер освещённого материала (Lambert / Phong / Standard)
  * основного рендерера. Материалы со своим onBeforeCompile зовут это в конце своего.
@@ -488,6 +527,7 @@ export function sceneShader(mat: THREE.Material, shader: ShaderLike, renderer: T
     .replace('#include <common>', '#include <common>\nvarying vec3 vSlPos;')
     .replace('#include <worldpos_vertex>', VERT_POS);
   const fs = shader.fragmentShader
+    .replace('#include <shadowmap_pars_fragment>', contactShadows)
     .replace('#include <common>', `#include <common>\n${wear ? '#define SL_WEAR\n' : ''}${snowField ? '#define SL_SNOWFIELD\n' : ''}${wear && mat.userData.paving ? '#define SL_PAVING\n' : ''}${FRAG_DECL}`)
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${FRAG_SAMPLE}`)
     .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>\n${FRAG_LAMPS}`)

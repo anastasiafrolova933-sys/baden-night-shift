@@ -173,6 +173,7 @@ export class Game {
   private readonly menuTmp = new THREE.Vector3();
   private readonly menuLook = new THREE.Vector3();
   private shadowFrame = 0;
+  private lastIdleDraw = -Infinity;
   /** Игрок в воде (плывёт) — для всплеска при входе и выходе. */
   private wasSwimming = false;
   /** Позиции живых зомби для дверей (массив переиспользуется каждый кадр). */
@@ -756,6 +757,7 @@ export class Game {
 
   startGame(): void {
     (document.activeElement as HTMLElement)?.blur();
+    this.indoorKey = -1;
     this.state = 'playing';
     document.body.classList.remove('menu');
     this.weaponMenu.close(false);
@@ -1233,8 +1235,15 @@ export class Game {
     });
     if (this.exploring && this.input.wasPressed('KeyP') && !document.querySelector('dialog[open]')) this.photoPending = true;
     this.input.endFrame();
-    // свет — по часам смены (сам пересчитывается раз в ~0,15 с)
+    // Скрытому меню и паузе не нужны зеркала и карта теней каждый кадр.
+    // Логика комнаты и обработка ввода остаются в обычном цикле.
+    if (document.hidden && !this.arena.active && (!playing || paused) && !this.photoPending) {
+      if (this.clock.elapsedTime - this.lastIdleDraw < .20) return;
+      this.lastIdleDraw = this.clock.elapsedTime;
+    }
     this.night.apply(this.shift.hours);
+    const feet = this.player.position;
+    this.night.adaptEye(dt, playing && this.indoorAt(feet.x, feet.y, feet.z));
     if ((this.shadowFrame++ & 1) === 0) this.renderer.shadowMap.needsUpdate = true;
     this.scene.updateMatrixWorld();
     syncLamps(this.camera.camera.position); // фонари, свет зала, вспышка — в шейдеры

@@ -3,6 +3,9 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { AABB } from './Level';
 import type { DoorSpec } from './Doors';
 import { applyWorldUV, type Surfaces } from './Surfaces';
+import { canvas, rng, tex } from './CanvasTexture';
+export { canvas, rng, tex } from './CanvasTexture';
+import { buildReception, counterStone } from './Reception';
 import { MAIN_ONLY_LAYER } from './layers';
 
 // Входная группа «Баден-Баден Уктус» внутри корпуса — по плану и фото пользователя
@@ -329,38 +332,24 @@ export function buildInterior(surf: Surfaces): InteriorResult {
   // линия турникетов (x ≈ −0,6): касса — проход — турникет — проход — турникет — стойка мерча — стекло
   box(I, M.stone, -1.3, -0.2, F, F + 1.05, -28.6, -27.25, wall);
   box(I, M.oak, -1.35, -0.15, F + 1.05, F + 1.1, -28.65, -27.2, { uv: 1.2, shadow: false });
-  box(I, M.white, -0.95, -0.6, F + 1.1, F + 1.32, -28.2, -27.95, { shadow: false });
-  plane(I, M.cashSign, 0.36, 0.27, -1.05, F + 1.27, -27.75, 'w');
-  for (const z0 of [-30.7, -32.8]) {
-    box(I, M.steel, -1.0, -0.1, F, F + 1.0, z0, z0 + 0.3, wall);
-    box(I, M.black, -0.75, -0.35, F + 1.0, F + 1.08, z0 + 0.05, z0 + 0.25, { shadow: false });
-    // ступица и планка поперёк прохода (к югу)
-    const hub = new THREE.CylinderGeometry(0.06, 0.06, 0.08, 12).rotateX(Math.PI / 2);
-    hub.translate(-0.55, F + 0.85, z0 + 0.34);
-    put(I, M.steel, hub);
-    const arm = new THREE.CylinderGeometry(0.022, 0.022, 0.55, 8).rotateX(Math.PI / 2);
-    arm.translate(-0.55, F + 0.85, z0 + 0.3 + 0.32);
-    put(I, M.steel, arm);
-  }
+  box(I, M.black, -1.06, -.99, F + 1.1, F + 1.38, -27.94, -27.56, { shadow: false });
+  plane(I, M.cashSign, 0.36, 0.26, -1.061, F + 1.24, -27.75, 'w');
+
   box(I, M.stone, -1.4, -0.1, F, F + 1.05, -35.3, -32.8, wall);
   box(I, M.oak, -1.45, -0.05, F + 1.05, F + 1.1, -35.35, -32.75, { uv: 1.2, shadow: false });
-  for (const z of [-33.4, -34.6]) {
-    box(I, M.black, -0.9, -0.85, F + 1.1, F + 1.45, z - 0.15, z + 0.15, { shadow: false });
-    plane(I, M.price, 0.26, 0.3, -0.905, F + 1.28, z, 'w');
-  }
+
   box(I, M.glass, -0.75, -0.65, F, F + 2.2, -37.1, -35.3, { collide: true, shadow: false });
   box(I, M.steel, -0.76, -0.64, F + 2.2, F + 2.24, -37.1, -35.3);
   // полки с мерчем за стойкой (подсветка) и экраны тарифов над ней
-  shelving(I, M, colliders, 0.5, 0.9, -35.2, -32.9, 2.3, 'w');
   for (let i = 0; i < 3; i++) {
     const z = -33.05 - i * 1.08;
     box(I, M.black, -1.58, -1.52, F + 2.18, F + 2.82, z - 0.52, z + 0.52, { shadow: false });
-    plane(I, M.price, 1.0, 0.6, -1.585, F + 2.5, z, 'w');
+    plane(I, M.price[i], 1.0, 0.6, -1.585, F + 2.5, z, 'w');
     for (const dz of [-0.4, 0.4]) cyl(I, M.black, 0.008, TOP - (F + 2.82), -1.55, F + 2.82, z + dz, 4);
   }
 
-  // --- зона 3: белый шкаф с подсвеченными полками у перегородки ---
-  shelving(I, M, colliders, 2.0, 2.5, -33.4, -30.9, 2.6, 'w');
+  // Шкафы с общей линией фасада по всей ширине перегородки.
+  buildReception(I, M, colliders, F);
   // перегородка зон 3/4: дерево (со стороны коридора — как на фото зоны 4)
   box(I, M.oak, 2.5, 2.7, F, TOP, -34.7, -29.7, oakWall);
 
@@ -472,87 +461,7 @@ function sofa(b: Batch, M: Mats, colliders: AABB[], x0: number, x1: number, z0: 
   colliders.push({ minX: x0, maxX: x1, minY: F, maxY: F + 0.45, minZ: z0, maxZ: z1 });
 }
 
-/** Белый стеллаж с подсвеченными полками и товаром; face — куда смотрит лицевая сторона. */
-function shelving(b: Batch, M: Mats, colliders: AABB[], x0: number, x1: number, z0: number, z1: number, h: number, face: 'w' | 'e'): void {
-  const add = (mat: THREE.Material, xa: number, xb: number, ya: number, yb: number, za: number, zb: number) => {
-    const g = new THREE.BoxGeometry(xb - xa, yb - ya, zb - za);
-    g.translate((xa + xb) / 2, (ya + yb) / 2, (za + zb) / 2);
-    b.add(mat, g, mat === M.white, false);
-  };
-  const back = face === 'w' ? [x1 - 0.06, x1] : [x0, x0 + 0.06];
-  const front = face === 'w' ? x0 : x1;
-  add(M.backlit, back[0], back[1], F, F + h, z0, z1);               // задняя стенка с подсветкой
-  add(M.white, x0, x1, F, F + 0.12, z0, z1);                        // цоколь
-  add(M.white, x0, x1, F + h - 0.06, F + h, z0, z1);                // верх
-  add(M.white, x0, x1, F, F + h, z0, z0 + 0.06);                    // бока
-  add(M.white, x0, x1, F, F + h, z1 - 0.06, z1);
-  const n = Math.max(2, Math.round((z1 - z0) / 0.85));
-  for (let k = 1; k < n; k++) {
-    const z = z0 + ((z1 - z0) * k) / n;
-    add(M.white, x0, x1, F, F + h, z - 0.025, z + 0.025);          // вертикальные стойки
-  }
-  const sign = face === 'w' ? 1 : -1;
-  const bay = (z1-z0)/n, x = front+sign*.195;
-  const cylinder = (mat: THREE.Material, z: number, y: number, top: number, base: number, height: number) => {
-    b.add(mat,new THREE.CylinderGeometry(top,base,height,14).translate(x,y+height/2,z),false,false);
-  };
-  for(let k=0;k<n;k++) {
-    const zc = z0+(k+.5)*bay, half = bay/2-.035;
-    const hanging = h>2.4 && k!==1;
-    const levels = hanging ? [.12] : [.12,.59,1.04,1.49,1.94,...(h>2.4?[2.32]:[])];
-    // Warm strips are recessed below the shelf in front of a ribbed back.
-    for(let i=0;i<levels.length;i++) {
-      const y = F+levels[i], top = F+(levels[i+1] ?? h-.06);
-      if(i) add(M.white,x0,x1,y-.022,y,zc-half,zc+half);
-      add(M.glow,x-.016,x+.016,top-.036,top-.022,zc-half+.01,zc+half-.01);
-      if(hanging) {
-        const railY = F+2.08;
-        b.add(M.steel,new THREE.CylinderGeometry(.013,.013,bay,8).rotateX(Math.PI/2).translate(x,railY,zc),false,false);
-        for(let j=0;j<4;j++) {
-          const cx = x + sign*(.09-j*.064);
-          const mat = j===3 ? M.prodBlack : j===2 ? M.prodWhite : M.prodBlack;
-          b.add(M.steel,new THREE.TorusGeometry(.042,.005,4,12).rotateY(Math.PI/2)
-            .translate(cx,railY-.026,zc),false,false);
-          const neck=railY-.085;
-          add(mat,cx-.026,cx+.026,neck-.87,neck,zc-.197,zc+.197);
-          for(const side of [-1,1]) {
-            b.add(mat,new THREE.BoxGeometry(.053,.28,.144).rotateX(-side*.48)
-              .translate(cx,neck-.16,zc+side*.224),false,false);
-          }
-          add(M.white,cx-.028,cx+.028,neck-.165,neck-.143,zc+.096,zc+.14);
-        }
-        continue;
-      }
-      const type = (i+k*2)%4;
-      if(type===0) {
-        for(const z of [zc-.157,zc+.157]) for(let j=0;j<3;j++) {
-          const mat = [M.prodWhite,M.prodOrange,M.prodBlack][(k+j)%3];
-          const roll = new THREE.CylinderGeometry(.042,.042,.25,10).rotateX(Math.PI/2);
-          b.add(mat,roll.translate(x-.091*sign,y+.042+j*.084,z),false,false);
-          add(mat,x-.092,x+.092,y+j*.084,y+(j+1)*.084,z-.125,z+.125);
-        }
-      } else if(type===1 && top-y>.32) {
-        for(const z of [zc-.165,zc+.165]) {
-          cylinder(M.prodBlack,z,y,.06,.134,.21);
-          cylinder(M.prodBlack,z,y,.143,.155,.037);
-          cylinder(M.prodBlack,z,y+.207,.016,.018,.03);
-          add(M.prodOrange,x-sign*.117-.009,x-sign*.117+.009,y+.067,y+.094,z-.018,z+.018);
-        }
-      } else {
-        for(let j=-2;j<=2;j++) {
-          const z=zc+j*.123, mat=[M.prodWhite,M.prodOrange,M.prodBlack][(j+2+k)%3];
-          const height=Math.min(top-y-.085,.132+.043*((i+j+3)%3));
-          cylinder(mat,z,y,.041,.046,height);
-          cylinder(M.prodWhite,z,y+height*.31,.047,.047,height*.35);
-          cylinder(M.prodBlack,z,y+height,.027,.027,.026);
-        }
-      }
-    }
-  }
-  colliders.push({ minX: x0, maxX: x1, minY: F, maxY: F + h, minZ: z0, maxZ: z1 });
-}
-
-// ================= материалы и рисованные текстуры =================
+export type InteriorMaterials = Mats;
 
 function makeMaterials(surf: Surfaces) {
   const std = (color: number, roughness = 0.8, extra: THREE.MeshStandardMaterialParameters = {}) =>
@@ -575,17 +484,7 @@ function makeMaterials(surf: Surfaces) {
     wallLight: std(0xcfcbc3, 0.85, { emissive: 0x1c1812 }),
     ceiling: std(0x15171b, 0.95),
     white: std(0xeceae4, 0.5, { emissive: 0x24201a }),
-    backlit: (() => {
-      const [c,g]=canvas(512,512);
-      for(let x=0;x<512;x++) {
-        const l=.93+.07*Math.sin(Math.PI*x/4);
-        g.fillStyle='rgb('+[253,208,156].map(v=>Math.round(v*l)).join(',')+')';
-        g.fillRect(x,0,1,512);
-      }
-      const t=tex(c);
-      return std(0xfff6e5,.68,{map:t,emissiveMap:t,emissive:0xffe7be,emissiveIntensity:.75});
-    })(),
-    stone: std(0x8d8a85, 0.6, { emissive: 0x14110d }),
+    stone: counterStone(),
     upholstery: std(0xd8c9ad, 0.95, { emissive: 0x2e2418 }),
     coat: std(0x23272d, 0.9),
     coat2: std(0x4c4036, 0.9),
@@ -604,36 +503,13 @@ function makeMaterials(surf: Surfaces) {
     rubber: std(0x1f2225, 0.95),
     prodBlack: std(0x1b1d21, 0.7),
     prodWhite: std(0xf2f0ea, 0.6),
-    prodOrange: std(0xd66a2b, 0.6),
-    price: screen(priceTexture()),
+    prodOrange: std(0xc46036, 0.6),
+    price: [0,1,2].map(i=>screen(priceTexture(i),.87)),
     kiosk: screen(kioskTexture(), 0.95),
     coffee: screen(coffeeTexture(), 0.9),
     cashSign: screen(cashSignTexture(), 0.6),
     cloak: new THREE.MeshStandardMaterial({ map: cloakSignTexture(), roughness: 0.6 }),
     plan: new THREE.MeshStandardMaterial({ map: planTexture(), roughness: 0.7 }),
-  };
-}
-
-export function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  return [c, c.getContext('2d')!];
-}
-
-export function tex(c: HTMLCanvasElement, repeat = false): THREE.CanvasTexture {
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
-  if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  return t;
-}
-
-export function rng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-    return s / 4294967296;
   };
 }
 
@@ -728,25 +604,34 @@ function parasolTexture(): THREE.CanvasTexture {
 }
 
 /** Экран тарифов: тёмно-синий, заголовок и строки (без выдуманных цен). */
-function priceTexture(): THREE.CanvasTexture {
-  const [c, g] = canvas(512, 300);
-  const grad = g.createLinearGradient(0, 0, 0, 300);
-  grad.addColorStop(0, '#16345a');
-  grad.addColorStop(1, '#0d2440');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 512, 300);
-  g.fillStyle = '#ffffff';
-  g.font = 'bold 40px Arial';
-  g.fillText('ТАРИФЫ', 28, 58);
-  g.fillStyle = '#e0484f';
-  g.fillRect(28, 72, 120, 5);
-  for (let i = 0; i < 6; i++) {
-    const y = 104 + i * 31;
-    g.fillStyle = 'rgba(220,232,245,0.85)';
-    g.fillRect(28, y, 220 + ((i * 53) % 90), 12);
-    g.fillStyle = 'rgba(255,214,120,0.9)';
-    g.fillRect(400, y, 70, 12);
+function priceTexture(page: number): THREE.CanvasTexture {
+  const [c, g] = canvas(640, 384);
+  g.fillStyle = '#e2eff1';
+  g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = '#17364c';
+  g.fillRect(0, 0, 640, 64);
+  g.fillStyle = '#faffff';
+  g.font = 'bold 27px Arial';
+  g.fillText(['ТЕРМАЛЬНЫЕ БАССЕЙНЫ','БАННЫЙ КОМПЛЕКС','УСЛУГИ И ОТДЫХ'][page], 24, 42);
+  const items = [
+    [['Основной бассейн','улица'],['Аэро-гидромассаж','2 этаж'],['Морской бассейн','1 этаж'],['Пул-бар','1 этаж']],
+    [['Сауны','БК'],['Хаммам','БК'],['Душевые','АБК'],['Раздевалки','АБК']],
+    [['Кафе','АБК'],['Немецкий бар','БК'],['Детская комната','АБК'],['Прокат','кассы']],
+  ][page];
+  for (let i=0; i<items.length; i++) {
+    const y=114+i*66;
+    g.fillStyle='#19405b';
+    g.textAlign='left';
+    g.font='24px Arial';
+    g.fillText(items[i][0],24,y);
+    g.textAlign='right';
+    g.font='bold 22px Arial';
+    g.fillText(items[i][1],610,y);
+    g.fillStyle='#a1b9c3';
+    g.fillRect(24,y+22,586,2);
   }
+  g.fillStyle='#df5e55';
+  g.fillRect(0,374,640,10);
   return tex(c);
 }
 

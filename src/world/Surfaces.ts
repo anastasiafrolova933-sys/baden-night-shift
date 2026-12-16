@@ -57,7 +57,7 @@ export class Surfaces {
       if (!sh.vertexShader.includes('vSlPos')) return;
       const house = kind === 'dark' || kind === 'cabin';
       const spa = kind==='clear' || kind==='flank';
-      if(spa) sh.uniforms.bkMoisture={value:this.bath.grain};
+      if(house || spa) sh.uniforms.bkMoisture={value:this.bath.grain};
       if (house || spa) {
         sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 paneUV;')
           .replace('#include <begin_vertex>', '#include <begin_vertex>\npaneUV = uv;');
@@ -69,7 +69,7 @@ export class Surfaces {
       Object.assign(sh.uniforms, SKY_LIGHT.uniforms);
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
         ${house || spa ? 'varying vec2 paneUV;' : ''}
-        ${spa ? 'uniform sampler2D bkMoisture;' : ''}
+        ${house || spa ? 'uniform sampler2D bkMoisture;' : ''}
         ${local ? `
         uniform sampler2D windowView;
         uniform mat4 windowClip;
@@ -90,22 +90,21 @@ export class Surfaces {
           ${local && kind !== 'dark' ? 'diffuseColor.a = min(.72, diffuseColor.a + angle * .33);' : ''}
           ${spa ? `
           vec3 rN=inverseTransformDirection(normal,viewMatrix);
-          bool inBath=cameraPosition.x>51.5 && cameraPosition.x<63. &&
-            cameraPosition.z<-.6 && cameraPosition.z> -17.6 && cameraPosition.y<10.;
+          // Расстояние до ближайшей границы зала. Смешиваем слои при пересечении двери.
+          vec3 bathGap=min(cameraPosition-vec3(51.5,-1.,-17.6),vec3(63.,10.,-.6)-cameraPosition);
+          float bathInside=smoothstep(-.30,.42,min(bathGap.x,min(bathGap.y,bathGap.z)));
           bool poolWindow = vSlPos.x<4.2 && vSlPos.x> -16.5 && vSlPos.z<12.75 && vSlPos.z>-.69 &&
             (abs(vSlPos.z-12.174-.10588*vSlPos.x)<.065 || abs(vSlPos.x+12.029+.40454*vSlPos.z)<.065);
-          bool inPoolBar = poolWindow && cameraPosition.y<4.7 && cameraPosition.x<5. && cameraPosition.z> -5. &&
-            cameraPosition.x> -12.02-.405*cameraPosition.z && cameraPosition.z<12.17+.106*cameraPosition.x;
-          if(inPoolBar) {
-            amount *= .21+.39*angle;
-            diffuseColor.a = .12+.26*angle;
-            outgoingLight = min(outgoingLight,vec3(.26,.28,.29));
-          }
-          if(inBath && vSlPos.x>51.4 && vSlPos.z<-.8 && vSlPos.z> -17.8) {
-            amount *= .12+.22*angle;
-            diffuseColor.a = .075 + .24*angle;
-            outgoingLight = min(outgoingLight,vec3(.18,.22,.26));
-          }` : ''}
+          vec3 poolGap=vec3(cameraPosition.x+12.02+.405*cameraPosition.z,
+                            12.17+.106*cameraPosition.x-cameraPosition.z,4.7-cameraPosition.y);
+          float poolInside=poolWindow ? smoothstep(-.30,.42,min(min(poolGap.x,poolGap.y),
+            min(poolGap.z,min(5.-cameraPosition.x, cameraPosition.z+5.)))) : 0.;
+          float inside = poolWindow ? poolInside :
+            (vSlPos.x>51.4 && vSlPos.z<-.8 && vSlPos.z> -17.8 ? bathInside : 0.);
+          amount *= mix(1., poolWindow ? .21+.39*angle : .12+.22*angle, inside);
+          diffuseColor.a = mix(diffuseColor.a, poolWindow ? .12+.26*angle : .075+.24*angle, inside);
+          vec3 limit = poolWindow ? vec3(.26,.28,.29) : vec3(.18,.22,.26);
+          outgoingLight = mix(outgoingLight,min(outgoingLight,limit),inside);` : ''}
           outgoingLight = mix(outgoingLight, winter, amount);
           ${local ? `
           vec4 wp = vec4(vSlPos, 1.);
@@ -125,9 +124,19 @@ export class Surfaces {
             // Уплотнитель, отражение рамы и чуть запотевший нижний край.
             vec2 edge = min(paneUV, 1. - paneUV) * vec2(.85,1.4);
             float rim = min(edge.x,edge.y);
-            float fr = .5 + .31 * sin(38. * paneUV.x) + .13 * sin(112. * paneUV.x);
-            float ice = 1. - smoothstep(.008,.053 + .081 * fr, paneUV.y);
-            outgoingLight = mix(outgoingLight, vec3(.17,.21,.24) * uSkyLight, ice * .42);
+            // Независимый рисунок каждого окна. Изморозь гуще над отливом и в углах.
+            vec2 gp = vec2(dot(vSlPos.xz,vec2(.79,.66)), vSlPos.y);
+            vec4 filmNoise = texture2D(bkMoisture,gp*.77);
+            vec4 crystals = texture2D(bkMoisture,gp*vec2(2.4,1.56));
+            float bottom = 1. - smoothstep(0., .29, paneUV.y);
+            float corner = 1. - smoothstep(.0,.24,length(edge));
+            float width = (.072 + .104*bottom + .076*corner) *
+              (.19 + filmNoise.r + .4*filmNoise.g + .31*(crystals.g-.5));
+            float ice = 1. - smoothstep(.009, max(.023,width),rim);
+            float glint = smoothstep(.38,.82,crystals.g*.63+crystals.a*.37);
+            vec3 frost = vec3(.37,.45,.53)*(.23+.77*uSkyLight);
+            outgoingLight = mix(outgoingLight,frost,ice*(.40+.40*glint));
+            diffuseColor.a = mix(diffuseColor.a, .9, ice*.72);
             outgoingLight *= .38 + .62 * smoothstep(.003,.035,rim);
             diffuseColor.a = max(diffuseColor.a, .75 * (1. - smoothstep(.005, .029, rim)));
           ` : ''}
@@ -149,6 +158,7 @@ export class Surfaces {
     m.userData.fall = 1;
     m.userData.hit = 'glass';
     m.userData.cabinPane = true;
+    m.userData.panelUV = true; // Рамка и иней считаются в пределах каждой створки.
     this.materials.set(key, m);
     return this.winterGlass(m, key);
   }

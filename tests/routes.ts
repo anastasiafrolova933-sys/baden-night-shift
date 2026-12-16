@@ -8,6 +8,9 @@ import { bathFloorView } from '../src/world/Bath';
 import { BathFinish } from '../src/world/BathFinish';
 import { BATH_REFLECTION_LAYER, MAIN_ONLY_LAYER } from '../src/world/layers';
 import { PoolWater } from '../src/world/Water';
+import { eyeResponse } from '../src/world/Night';
+import { LAMP_UNIFORMS, SceneLamp, addLamp, syncLamps } from '../src/world/SceneLight';
+import { Steam } from '../src/world/Steam';
 import { WindowReflection } from '../src/world/WindowReflection';
 import { Glass } from '../src/systems/Glass';
 import { Vehicle } from '../src/systems/Vehicle';
@@ -36,7 +39,46 @@ const element = () => ({
 });
 globalThis.document = { createElement: element, createElementNS: element, getElementById: element };
 globalThis.window = { innerWidth: 1000, innerHeight: 650, devicePixelRatio: 1 };
+// Отдельный светильник до создания постоянных источников уровня.
+{
+  const steam = new Steam([{ x:0, z:0, w:4, d:4 }], 0, true);
+  const lamp = addLamp(new SceneLamp(0xff8024, 17, 7));
+  const uniforms = steam.mesh.material.uniforms;
+  assert.equal(uniforms.slCount, LAMP_UNIFORMS.slCount);
+  assert.equal(uniforms.slLamps, LAMP_UNIFORMS.slLamps);
+  syncLamps(new Vector3());
+  assert.equal(uniforms.slCount.value, 1);
+  assert.equal(uniforms.slLamps.value[0].col.x, 17);
+  lamp.intensity = 0;
+  syncLamps(new Vector3());
+  assert.equal(uniforms.slCount.value, 0);
+  const adapt = fps => {
+    let k = 1;
+    for (const indoors of [false, true, false]) {
+      for (let i=0; i<fps; i++) {
+        const next = eyeResponse(k, indoors, 1, 1/fps);
+        assert.ok(indoors ? next > k && next < 1.092 : next < k && next > .947);
+        k = next;
+      }
+    }
+    return k;
+  };
+  assert.ok(Math.abs(adapt(20)-adapt(60))<1e-6);
+  assert.equal(eyeResponse(1, false, 0, 1), 1);
+  console.log('PASS steam lamp on/off, exposure transition both ways at 20/60 fps');
+}
 const level = await Level.create(true);
+{
+  let windows = 0;
+  level.group.traverse(o => {
+    if (!o.isMesh || !o.material.userData?.cabinPane) return;
+    const uv = o.geometry.attributes.uv.array;
+    for (const v of uv) assert.ok(v === 0 || v === 1, 'frost coordinates must stay local to the pane');
+    windows++;
+  });
+  assert.ok(windows >= 26);
+  console.log('PASS', windows, 'groups of cabin windows with local UVs');
+}
 // Пол БК и вода используют один проход. Проверяем выбор этажа, слоёв и выход из зала.
 {
   const eye = new PerspectiveCamera(65, 16 / 9, .05, 250);
@@ -456,7 +498,15 @@ for (let i = 1; i < promenade.length; i++) {
     );
   }
 }
+// Обе секции касаются стены и друг друга, перед ними остался сплошной проход.
+const displays=level.obstacles.filter(b=>b.minX===2 && b.maxX===2.5 && b.minY===1.05 && b.maxY===1.05+2.6)
+  .sort((a,b)=>a.minZ-b.minZ);
+assert.equal(displays.length,2);
+assert.ok(Math.abs(displays[0].maxZ-displays[1].minZ)<1e-6);
+assert.ok(level.obstacles.some(b=>b.minX===displays[0].maxX && b.minZ<=displays[0].minZ && b.maxZ>=displays[1].maxZ));
 const routes = [
+  ['Между турникетами к шкафам',[-2,1.05,-31.63],[[.84,-31.63,1.05],[.84,-34.8,1.05],[1.53,-34.8,1.05],[1.14,-34.03,1.05]]],
+  ['Обратно вдоль витрины',[.76,1.05,-34.97],[[.76,-29.47,1.05],[-1.85,-29.47,1.05]]],
   ['Кассы — витрина',[-3.09,1.05,-31.97],[[-2.2,-31.97,1.05],[-1.42,-31.85,1.05]]],
   ['Проход между шкафчиками',[11.91,1.05,-29.91],[[15.25,-29.91,1.05],[19,-29.91,1.05]]],
   ['Душевые — выплыв',[24.36,1.05,-34.6],[[27.7,-34.6,1.05],[31.4,-34.6,1.05]]],

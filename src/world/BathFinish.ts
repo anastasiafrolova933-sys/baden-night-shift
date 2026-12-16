@@ -105,13 +105,20 @@ export const mistGLSL = /* glsl */ `
     float mist=(1.-smoothstep(.1,2.1,height+(.47-patchNoise.r)*1.6));
     float foggy=.14+.49*mist+.24*(1.-smoothstep(.0,.115,rim));
     foggy*=.53+.54*patchNoise.r+.31*(drops.b-.53);
-    if (!inBath && !inPoolBar) foggy*=.73;
+    foggy*=.73+.27*inside;
     float runoff=smoothstep(.67,.79,.55*drops.b+.45*patchNoise.b);
     float beads=smoothstep(.86,.99,drops.a)*(.3+.7*mist);
     float seal=1.-smoothstep(.006,.018,rim);
     vec3 hazy=vec3(.29,.34,.37)*(.22+.78*uSkyLight);
     outgoingLight=mix(outgoingLight,hazy,clamp(foggy-.23*runoff,0.,.76));
     outgoingLight+=vec3(.18,.22,.24)*beads*(.2+.8*uSkyLight);
+    // Сухие кристаллы у наружной кромки, влажная кромка внутри.
+    float coldEdge = (.054 + .044*mist + .047*(1.-smoothstep(0.,.21,length(rimDist))))
+      * (.26+.92*patchNoise.r+.32*drops.g);
+    float frost = (1.-smoothstep(.008,max(.016,coldEdge),rim)) * (1.-.70*inside)
+      * (.46 + .25*drops.g + .25*drops.a);
+    outgoingLight=mix(outgoingLight,vec3(.39,.46,.54)*(.22+.78*uSkyLight),frost);
+    diffuseColor.a=mix(diffuseColor.a,.92,frost);
     outgoingLight*=1.-.62*seal;
     diffuseColor.a = clamp(diffuseColor.a + foggy*.31 - .09*runoff + .12*beads + seal*.38, .08, .95);
   }

@@ -118,6 +118,14 @@ function mixHex(a: number, b: number, f: number, out: THREE.Color): THREE.Color 
 }
 
 export class Night {
+  private eye = 1;
+
+  /** Возврат с яркого снега занимает чуть больше времени, чем выход из тени. */
+  adaptEye(dt: number, indoors: boolean): void {
+    this.eye = eyeResponse(this.eye, indoors, this.now.skyLight, dt);
+    this.renderer.toneMappingExposure = this.now.exposure * this.eye;
+  }
+
   private last = -1;
   private readonly waterAmbient: THREE.Color | null;
   private readonly waterEnv: THREE.Color | null;
@@ -148,6 +156,7 @@ export class Night {
   apply(hours: number, force = false): void {
     if (!force && Math.abs(hours - this.last) < 0.002) return;
     this.last = hours;
+    if (force) this.eye = 1;
     let i = 0;
     while (i < KEYS.length - 2 && hours > KEYS[i + 1].t) i++;
     const p = KEYS[i];
@@ -211,4 +220,11 @@ export class Night {
     this.now.skyLight = sky;
     this.now.lights = lights;
   }
+}
+
+/** Множитель общей экспозиции. Ночью влияние снега снижается вместе со светом неба. */
+export function eyeResponse(current: number, indoors: boolean, sky: number, dt: number): number {
+  const target = 1 + (indoors ? .092 : -.052) * sky;
+  const rate = target < current ? 4.1 : 2.45;
+  return target + (current - target) * Math.exp(-rate * dt);
 }

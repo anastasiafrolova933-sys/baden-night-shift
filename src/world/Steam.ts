@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WIND, WIND_GLSL } from './Wind';
+import { LAMP_GLSL, LAMP_UNIFORMS } from './SceneLight';
 import { SKY_LIGHT } from './SkyLight';
 
 // Пар над термальной водой: декабрьский вечер, вода тёплая — над зеркалом стелется
@@ -28,10 +29,12 @@ function overWater(ar: SteamArea, lx: number, lz: number): boolean {
 const vertexShader = /* glsl */ `
   uniform float time;
   uniform float waterY;
+  ${LAMP_GLSL}
   ${WIND_GLSL}
   attribute float aBase;
   attribute float aShelter;
   varying float vWarm;
+  varying vec3 vSteamLight;
   attribute vec4 aSpawn;   // x, z, фаза 0..1, размер
   attribute vec4 aSeed;    // жизнь (с), скорость подъёма, завихрение, случайное 0..1
   varying vec2 vUv;
@@ -58,6 +61,22 @@ const vertexShader = /* glsl */ `
     vec3 wp = c + (right * q.x + up * q.y) * size;
 
     // одна из четырёх форм клуба в атласе 2×2
+    // Считаем освещение на четырёх вершинах клуба. По краям смещаем точку
+    // к центру, чтобы тёплый отсвет оставался внутри мягкого контура пара.
+    vSteamLight = vec3(0.);
+    vec3 fogPoint = mix(c, wp, .36);
+    vec3 toEye = normalize(cameraPosition - fogPoint + vec3(.0001));
+    for (int i = 0; i < SL_MAX; i++) {
+      if (i >= slCount) break;
+      vec3 beam = slLamps[i].pos.xyz - fogPoint;
+      float d2 = dot(beam, beam);
+      float radius = min(8., slLamps[i].pos.w);
+      float fade = max(0., 1. - d2 / max(.01, radius * radius));
+      float phase = max(0., -dot(beam, toEye) * inversesqrt(d2 + .05));
+      vSteamLight += slLamps[i].col * (fade * fade * (.7 + phase * phase) / (d2 + 2.25));
+    }
+    vSteamLight /= vec3(2.6) + vSteamLight;
+
     float cell = floor(rnd * 3.999);
     vUv = (position.xy + 0.5) * 0.5 + vec2(mod(cell, 2.0), floor(cell / 2.0)) * 0.5;
     vWorldY = wp.y - aBase;
@@ -79,6 +98,7 @@ const fragmentShader = /* glsl */ `
   uniform float waterY;
   uniform float uSkyLight;
   varying float vWarm;
+  varying vec3 vSteamLight;
   varying vec2 vUv;
   varying float vAlpha;
   varying float vWorldY;
@@ -92,6 +112,7 @@ const fragmentShader = /* glsl */ `
     // низ клубов подсвечен бирюзой из воды (фонари в чаше горят и ночью), верх — светом неба
     vec3 col = mix(glowTint * (0.45 + 0.55 * uSkyLight), steamColor * uSkyLight, smoothstep(waterY + 0.2, waterY + 1.6, vWorldY));
     col = mix(col,vec3(.93,.73,.53),.38*vWarm);
+    col += vSteamLight * (.70 - .27 * uSkyLight);
     gl_FragColor = vec4(col, a);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -157,6 +178,7 @@ export class Steam {
             opacity: { value: 0.2 },
           },
         ]),
+        ...LAMP_UNIFORMS,
         ...WIND.uniforms, // общий ветер (по ссылке — обновляет updateWind)
         ...SKY_LIGHT.uniforms, // свет неба ночью (Night.ts, по ссылке)
       },
