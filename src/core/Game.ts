@@ -288,7 +288,7 @@ export class Game {
     this.steps = new Footsteps(this.scene, this.level, this.surface, this.sound, this.effects);
     this.heroStep.pos = this.player.position;
     this.vapor = new Vapor(this.scene, this.touchMode);
-    this.ripples = new Ripples(this.scene, this.level.pools, this.level.waterY, this.touchMode);
+    this.ripples = new Ripples(this.scene, this.level.pools, this.level.waterY, this.touchMode, this.level.poolMotion);
     this.steps.onWaterStep = (x, z, k) => this.ripples.add(x, z, k);
     this.wading = new Wading(this.scene, this.level, this.sound, this.ripples, this.touchMode);
     this.steps.onWaterSpray = (x, y, z, n, k) => this.wading.spray(x, y, z, n, k);
@@ -1201,7 +1201,7 @@ export class Game {
         this.wading.update(dt, this.manager.zombies, this.player.position, alive && this.wasSwimming, this.player.position);
       }
       this.updateVapor(dt, playing);
-      this.ripples.update(dt);
+      this.ripples.update(dt, this.player.position);
     }
     if (!paused && !inMenu) this.cover.update(dt);
     this.arena.update(dt, this.clock.elapsedTime, this.state === 'playing' && !paused && !inMenu);

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Level } from './Level';
 import { SKY_LIGHT } from './SkyLight';
+import { WIND } from './Wind';
 
 export const winterPanorama = { value: null as THREE.DataTexture | null };
 import { buildNightMap, type NightMap } from './NightMap';
@@ -145,6 +146,8 @@ function planeTexture(data: Uint8Array<ArrayBuffer>, nx: number, nz: number): TH
 const U = {
   wetSky: winterPanorama,
   wetDay: SKY_LIGHT.uniforms.uSkyLight,
+  slPoolTime: WIND.uniforms.uWindTime,
+  slPool: { value: planeTexture(new Uint8Array([128,128,0,0]), 1, 1) },
   slLamps: { value: Array.from({ length: SL_MAX }, () => ({ pos: new THREE.Vector4(), col: new THREE.Vector3() })) },
   slCount: { value: 0 },
   slVol: { value: volumeTexture(new Uint8Array([0, 255, 0, 128]), 1, 1, 1) },
@@ -203,6 +206,8 @@ uniform sampler2D slNight;
 uniform vec2 slNightK;
 #ifdef SL_WEAR
 uniform float slWearK;
+uniform sampler2D slPool;
+uniform float slPoolTime;
 #ifdef SL_PAVING
   uniform sampler2D wetSky;
   uniform float wetDay;
@@ -272,6 +277,23 @@ if ( slIn * slWearK > 0.0 ) {
 	float slOcc = max( slV.r - slAo.y, 0.0 );
 	float slWet = clamp( slV.a * 2.0 - 1.0, 0.0, 1.0 );
 	float slPath = clamp( 1.0 - slV.a * 2.0, 0.0, 1.0 );
+	// Отсвет воды только на стороне бортика или стены, обращённой к чаше.
+	// Направление и высота хранятся с весом, чтобы фильтрация у края
+	// соседнего этажа не стягивала свет на нижний уровень.
+	if (slVert*slWet>.015 && slPx<.19) {
+		vec4 bounce = texture2D(slPool,(vSlPos.xz-slVolMin.xz)*slVolInv.xz);
+		float lift = vSlPos.y-8.*bounce.b/max(.02,bounce.a);
+		float facing = max(0.,dot(slNg.xz,2.*bounce.rg-1.));
+		float falloff = smoothstep(-.16,.045,lift)*(1.-smoothstep(.2,2.7,lift));
+		float k = facing*falloff*slVert*slAo.x*(1.-smoothstep(.05,.19,slPx));
+		if (k>.003) {
+			vec2 uv = vec2(dot(vSlPos.xz,vec2(.91,.82)),vSlPos.y)*vec2(4.4,6.6);
+			vec2 phase = uv+1.35*sin(uv.yx*1.67+vec2(.89,-1.03)*slPoolTime);
+			float caustic = abs(dot(sin(phase + slPoolTime*vec2(.73,.96)),vec2(.72,.58)));
+			float thread = 1.-smoothstep(.035,.19+slPx*3.,caustic);
+			totalEmissiveRadiance += vec3(.034,.29,.33)*(.14+diffuseColor.rgb)*k*(.32+.75*thread);
+		}
+	}
 	// шум: на горизонтали — по плану, на стене — вдоль стены и вверх (снег-рельеф — горизонталь)
 	#ifdef SL_SNOWFIELD
 	vec2 slQ = vSlPos.xz;
@@ -835,6 +857,8 @@ function wearPlan(
   terr: Float32Array, top: Float32Array | null, covered: Uint8Array | null,
 ): Uint8Array {
   const out = new Uint8Array(nx * nz).fill(128);
+  const bounce = new Uint8Array(nx * nz * 4);
+  for (let i=0; i<bounce.length; i+=4) bounce[i]=bounce[i+1]=128;
   const pools = level.pools;
   // чаша под крышей мочит только пол под крышей (не снег за стеной), открытая — только открытое
   const cell = (x: number, z: number) => Math.min(nx - 1, Math.max(0, Math.floor((x - x0) / VOX))) + Math.min(nz - 1, Math.max(0, Math.floor((z - z0) / VOX))) * nx;
@@ -861,6 +885,7 @@ function wearPlan(
       const roof = covered ? covered[c] : 0;
       // расстояние до зеркала воды ближайшей чаши (скруглённый прямоугольник, как swimFloorAt)
       let d = Infinity;
+      let nearest = -1;
       for (let k = 0; k < pools.length; k++) {
         const p = pools[k];
         if (poolRoof[k] !== roof) continue;
@@ -872,7 +897,24 @@ function wearPlan(
         const qx = Math.abs(dx * cs + dz * sn) - (p.w / 2 - r);
         const qz = Math.abs(-dx * sn + dz * cs) - (p.d / 2 - r);
         const s = Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0) - r;
-        if (s < d) d = s;
+        if (s < d) { d = s; nearest = k; }
+      }
+      // То же поле расстояний даёт направление отражённого света. Считаем
+      // один раз при загрузке, до добавления мокрых пятен у входных дверей.
+      if (nearest >= 0 && d > -.6 && d < WET_R) {
+        const p = pools[nearest], angle=p.rot ?? 0;
+        const cs = Math.cos(angle), sn = Math.sin(angle);
+        const dx = wx-p.x, dz=wz-p.z;
+        const a = dx*cs+dz*sn, b = -dx*sn+dz*cs;
+        const radius = Math.max(.67,Math.min(p.radius,p.w/2,p.d/2));
+        const u = -Math.sign(a)*Math.max(0,Math.abs(a)-p.w/2+radius);
+        const v = -Math.sign(b)*Math.max(0,Math.abs(b)-p.d/2+radius);
+        const k = (1-Math.max(0,d)/WET_R)**2;
+        const scale = 127*k/Math.max(.001,Math.hypot(u,v));
+        bounce[4*c]   = Math.round(128+(cs*u-sn*v)*scale);
+        bounce[4*c+1] = Math.round(128+(sn*u+cs*v)*scale);
+        bounce[4*c+2] = Math.round(255*k*((p.base ?? 0)+level.waterY)/8);
+        bounce[4*c+3] = Math.round(255*k);
       }
       if (d < 0) continue; // в чаше
       let wet = d < WET_R ? 1 - d / WET_R : 0;
@@ -900,6 +942,8 @@ function wearPlan(
       if (path > 0) out[c] = Math.round(128 * (1 - path));
     }
   }
+  U.slPool.value.dispose();
+  U.slPool.value = planeTexture(bounce,nx,nz);
   return out;
 }
 

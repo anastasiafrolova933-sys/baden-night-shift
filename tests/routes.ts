@@ -8,6 +8,8 @@ import { bathFloorView } from '../src/world/Bath';
 import { BathFinish } from '../src/world/BathFinish';
 import { BATH_REFLECTION_LAYER, MAIN_ONLY_LAYER } from '../src/world/layers';
 import { PoolWater } from '../src/world/Water';
+import { basinId, PoolMotion, MAX_WAVES } from '../src/world/PoolMotion';
+import { Ripples } from '../src/systems/Ripples';
 import { eyeResponse } from '../src/world/Night';
 import { LAMP_UNIFORMS, SceneLamp, addLamp, syncLamps } from '../src/world/SceneLight';
 import { Footsteps } from '../src/systems/Footsteps';
@@ -75,6 +77,67 @@ globalThis.window = { innerWidth: 1000, innerHeight: 650, devicePixelRatio: 1 };
   console.log('PASS steam lamp on/off, exposure transition both ways at 20/60 fps');
 }
 const level = await Level.create(true);
+{
+  const channel=level.pools.find(p=>p.swimOut), outside=level.pools.find(p=>p.open && !p.swimOut);
+  const upper=level.pools.find(p=>p.base>2);
+  assert(channel && outside && upper && level.poolMotion);
+  const basin=p=>basinId(level.pools,p);
+  assert.equal(basin(channel),basin(outside));
+  assert.notEqual(basin(upper),basin(channel));
+  for (const separated of [{...channel,base:3}, {...channel,x:channel.x-2},
+    {...channel,open:{...channel.open,from:300,to:400}}]) {
+    assert.equal(basinId([outside,separated],separated),1);
+  }
+  const motion=level.poolMotion, shader=level.atmosphere.water.uniforms;
+  assert.equal(shader.waveFronts.value,motion.fronts);
+  assert.equal(shader.waveCount,motion.count);
+  const simulate = fps => {
+    const rings=new Ripples(new Scene(),level.pools,level.waterY,true,motion);
+    rings.add(-5000,0,1.5);
+    rings.update(1/fps);
+    assert.equal(motion.count.value,0);
+    rings.add(upper.x,upper.z,.4);
+    rings.add(channel.x,channel.z,.7);
+    for(let i=0;i<fps/2;i++)rings.update(1/fps);
+    assert.equal(motion.count.value,2);
+    assert.deepEqual([...motion.basins.slice(0,2)],[basin(channel),basin(upper)]);
+    assert(Math.abs(motion.fronts[0].z-.5)<1e-5);
+    const age=motion.fronts[0].z;
+    for(let i=0;i<fps*3;i++)rings.update(1/fps);
+    assert.equal(motion.count.value,0);
+    rings.add(outside.x,outside.z,.8);
+    rings.update(.1);
+    assert.equal(motion.count.value,1);
+    rings.clear();
+    assert.equal(motion.count.value,0);
+    rings.update(.03);
+    assert.equal(motion.count.value,0);
+    return age;
+  };
+  assert(Math.abs(simulate(20)-simulate(60))<1e-5);
+  for(const low of [true,false]){
+    const field = new PoolMotion(low);
+    const rings = new Ripples(new Scene(),level.pools,level.waterY,low,field);
+    for(let i=0;i<76;i++) rings.add(outside.x,outside.z,.5+i*.01);
+    rings.update(.05);
+    assert.equal(field.count.value,low?3:MAX_WAVES);
+    for(let i=0;i<field.count.value;i++)assert(Math.abs(field.fronts[i].w-(1.25-i*.01))<1e-5);
+    const steam=new Steam([channel,upper],level.waterY,low);
+    const a=steam.mesh.geometry.attributes;
+    for(const pool of [channel,upper]){
+      const group = new Set();
+      for(let i=0;i<a.aLow.count;i++){
+        if(Math.abs(a.aBase.getX(i)-(pool.base??0))>.01)continue;
+        const lowMist=a.aLow.getX(i);
+        group.add(lowMist);
+        const rise=a.aSeed.getX(i)*a.aSeed.getY(i);
+        assert(lowMist ? rise<=.44 : rise>.85);
+      }
+      assert.equal(group.size,2);
+    }
+  }
+  console.log('PASS water, connected channel, separate levels, wave expiry and limits, two steam layers');
+}
 {
   assert.equal(new Set(Object.values(MODEL_NAMES)).size, 6);
   for(const entry of WEAPONS) for(const close of [false,true]) {

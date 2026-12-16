@@ -33,6 +33,7 @@ const vertexShader = /* glsl */ `
   ${WIND_GLSL}
   attribute float aBase;
   attribute float aShelter;
+  attribute float aLow;
   varying float vWarm;
   varying vec3 vSteamLight;
   attribute vec4 aSpawn;   // x, z, фаза 0..1, размер
@@ -46,9 +47,12 @@ const vertexShader = /* glsl */ `
     float life = aSeed.x;
     float age = fract(time / life + aSpawn.z);
     float rnd = aSeed.w;
-    vec3 c = vec3(aSpawn.x, waterY + aBase + 0.35 + age * aSeed.y * life, aSpawn.y);
+    // Низкий туман медленно стелется, верхние клубы поднимаются и
+    // сильнее подхватываются ветром. Число частиц и проходов не меняется.
+    float bottom = mix(.29,.16,aLow);
+    vec3 c = vec3(aSpawn.x, waterY + aBase + bottom + age * aSeed.y * life, aSpawn.y);
     float t = age * life;
-    c.xz += uWindDir * (1.-.86*aShelter) * (uWindSpeed * 0.6 * (0.5 + 0.5 * age)
+    c.xz += uWindDir * (1.-.86*aShelter) * mix(1.,.55,aLow) * (uWindSpeed * 0.6 * (0.5 + 0.5 * age)
           * (windTravelAt(aSpawn.xy, time) - windTravelAt(aSpawn.xy, time - t)));
     c.xz += vec2(sin(time * 0.31 + rnd * 6.28), cos(time * 0.27 + rnd * 5.1)) * aSeed.z * age;
     float size = aSpawn.w * (0.75 + age * 1.5) * (1.0-.31*aShelter);
@@ -58,7 +62,11 @@ const vertexShader = /* glsl */ `
     vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
     float a = rnd * 6.28 + time * 0.06 * (rnd - 0.5);
     vec2 q = mat2(cos(a), sin(a), -sin(a), cos(a)) * position.xy;
-    vec3 wp = c + (right * q.x + up * q.y) * size;
+    // Сжимаем по вертикали мира. При взгляде сверху нижний слой
+    // занимает площадь зеркала, вместо тонкой полоски поперёк экрана.
+    vec3 sheet = (right*q.x + up*q.y)*size;
+    sheet.y *= mix(1.,.29,aLow);
+    vec3 wp = c + sheet;
 
     // одна из четырёх форм клуба в атласе 2×2
     // Считаем освещение на четырёх вершинах клуба. По краям смещаем точку
@@ -81,8 +89,9 @@ const vertexShader = /* glsl */ `
     vUv = (position.xy + 0.5) * 0.5 + vec2(mod(cell, 2.0), floor(cell / 2.0)) * 0.5;
     vWorldY = wp.y - aBase;
     float camDist = distance(c, cameraPosition);
+    float thickness = mix(.76,1.56,aLow)*(1.-.21*aShelter);
     vAlpha = smoothstep(0.0, 0.22, age) * (1.0 - smoothstep(0.45, 1.0, age))
-           * smoothstep(1.2, 4.5, camDist);
+           * thickness * smoothstep(1.45, 4.85, camDist);
 
     vec4 mvPosition = viewMatrix * vec4(wp, 1.0);
     gl_Position = projectionMatrix * mvPosition;
@@ -106,8 +115,9 @@ const fragmentShader = /* glsl */ `
   #include <fog_pars_fragment>
   void main() {
     float shape = texture2D(tPuff, vUv).a;
-    float nearWater = smoothstep(waterY + 0.05, waterY + 0.75, vWorldY);
-    float a = shape * vAlpha * opacity * nearWater;
+    float nearWater = smoothstep(waterY + .025, waterY + .42, vWorldY);
+    float nearEye = smoothstep(1.,3.2,1./gl_FragCoord.w);
+    float a = shape * vAlpha * opacity * nearWater * nearEye;
     if (a < 0.002) discard;
     // низ клубов подсвечен бирюзой из воды (фонари в чаше горят и ночью), верх — светом неба
     vec3 col = mix(glowTint * (0.45 + 0.55 * uSkyLight), steamColor * uSkyLight, smoothstep(waterY + 0.2, waterY + 1.6, vWorldY));
@@ -136,7 +146,7 @@ export class Steam {
       return s / 4294967296;
     };
     const density = lowSpec ? 0.3 : 0.6; // клубов на м² зеркала
-    const levels: number[] = [], shelter: number[] = [];
+    const levels: number[] = [], shelter: number[] = [], low: number[] = [];
     const spawn: number[] = [];
     const seed: number[] = [];
     for (const ar of areas) {
@@ -155,9 +165,16 @@ export class Steam {
         // Keep the outside end windy. Under the lintel smaller clouds turn in the warm air.
         shelter.push(ar.swimOut ? THREE.MathUtils.smoothstep(ar.w/2-lx,0,ar.w*.7) : 0);
         spawn.push(ar.x + lx * c - lz * s, ar.z + lx * s + lz * c, rnd(), 1.3 + rnd() * 1.5);
-        seed.push(7 + rnd() * 6, 0.1 + rnd() * 0.14, 0.25 + rnd() * 0.5, rnd());
+        // Доли заданы на каждую чашу, в том числе маленькую. У низкого
+        // слоя центр не поднимается выше 60 см даже к концу жизни.
+        const near = i%5===0 || i%5===3;
+        low.push(near ? 1 : 0);
+        const life = 7 + rnd()*6;
+        const rise = near ? (.23+.2*rnd())/life : .135+.135*rnd();
+        seed.push(life, rise, .25+rnd()*.5, rnd());
       }
     }
+    geo.setAttribute('aLow', new THREE.InstancedBufferAttribute(new Float32Array(low), 1));
     geo.setAttribute('aShelter', new THREE.InstancedBufferAttribute(new Float32Array(shelter), 1));
     geo.setAttribute('aBase', new THREE.InstancedBufferAttribute(new Float32Array(levels), 1));
     geo.setAttribute('aSpawn', new THREE.InstancedBufferAttribute(new Float32Array(spawn), 4));

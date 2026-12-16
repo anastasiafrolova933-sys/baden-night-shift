@@ -1371,6 +1371,8 @@ export class Level {
     return this.poolSpecs;
   }
 
+  get poolMotion() { return this.water?.motion; }
+
   /** Створки всех дверей (петля, ширина, куда открываются) — слякоть у входов (SceneLight.ts). */
   get doorList(): ReadonlyArray<DoorSpec> {
     return this.doorSpecs;

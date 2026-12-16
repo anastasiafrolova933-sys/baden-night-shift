@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BATH_REFLECTION_LAYER } from './layers';
+import { basinId, MAX_WAVES, PoolMotion, WAVE_GLSL } from './PoolMotion';
 import type { BathFinish } from './BathFinish';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -212,6 +213,10 @@ const fragmentShader = /* glsl */ `
   uniform float time;
   uniform float waterY;
   uniform float ripple;
+  uniform int waveCount;
+  uniform vec4 waveFronts[${MAX_WAVES}];
+  uniform float waveBasins[${MAX_WAVES}];
+  ${WAVE_GLSL}
   uniform vec3 sunDir;
   uniform vec3 sunColor;
   uniform vec3 skyTop;
@@ -309,6 +314,65 @@ const fragmentShader = /* glsl */ `
     slope += (texture2D(tNormal, p * 0.19 + vec2(-time * 0.009, time * 0.014)).xy * 2.0 - 1.0) * 0.35;
     slope += (texture2D(tNormal, p * 0.47 + vec2(time * 0.024, -time * 0.019)).xy * 2.0 - 1.0) * 0.22;
     slope *= ripple;
+    vec2 cs = vec2(cos(vRot), sin(vRot));
+    vec2 dp = p - vPool.xy;
+    vec3 o = vec3(dp.x * cs.x + dp.y * cs.y, vWorldPos.y, -dp.x * cs.y + dp.y * cs.x);
+    float footprint = length(fwidth(p));
+
+    // Волны, возвращающиеся от бортика. У открытого стыка двух зеркал
+    // нет стенки. Ближайшую границу там задают края проёма.
+    vec2 edgeD = vPool.zw - abs(o.xz);
+    vec2 dirX = vec2(sign(o.x),0.);
+    vec2 dirZ = vec2(0.,sign(o.z));
+    if (vOpen.x > .5) {
+      bool acrossX = vOpen.x < 2.5;
+      float along = acrossX ? o.z : o.x;
+      float side = acrossX ? o.x : o.z;
+      float signSide = (vOpen.x < 1.5 || abs(vOpen.x-3.)<.5) ? -1. : 1.;
+      float clearance = min(along-vOpen.y,vOpen.z-along);
+      if (clearance>0. && signSide*side>0.) {
+        float end = along < .5*(vOpen.y+vOpen.z) ? -clearance : clearance;
+        if(acrossX) {
+          vec2 delta = dirX*edgeD.x+vec2(0.,end);
+          edgeD.x = length(delta);
+          dirX = delta/max(.0001,edgeD.x);
+        } else {
+          vec2 delta = dirZ*edgeD.y+vec2(end,0.);
+          edgeD.y = length(delta);
+          dirZ = delta/max(.0001,edgeD.y);
+        }
+      }
+    }
+    vec2 corner = max(vec2(vRadius)-edgeD,0.);
+    float toRim = min(edgeD.x,edgeD.y);
+    if (min(corner.x,corner.y)>0.) toRim=vRadius-length(corner);
+    float rimFade = (1.-smoothstep(.05,1.08,toRim))*(1.-smoothstep(.025,.105,footprint));
+    if(rimFade>.001) {
+      vec2 axis=mix(dirX,dirZ,smoothstep(-.105,.105,edgeD.x-edgeD.y));
+      if (min(corner.x,corner.y)>0.) axis=normalize(corner)*sign(o.xz);
+      vec2 outward=mat2(cs.x,cs.y,-cs.y,cs.x)*axis;
+      float phase=toRim*24.-time*2.9+dot(p,vec2(2.07,-1.34))+3.1*dot(slope,outward);
+      float fold=.045*sin(phase)+.022*sin(phase*1.52+time*1.8);
+      slope += rimFade*outward*(fold+.092*exp(-max(0.,toRim)*53.));
+    }
+
+    // Круги от плеч и шагов гнут отражение вместе с рисунком плитки.
+    for(int i=0;i<${MAX_WAVES};i++) {
+      if(i>=waveCount) break;
+      if(abs(waveBasins[i]-vOpen.w)>.5) continue;
+      vec4 f=waveFronts[i];
+      vec2 offset=p-f.xy;
+      float d2=dot(offset,offset);
+      if(d2>2.65) continue;
+      float d=sqrt(max(d2,1.e-6));
+      float r=waveRadius(f.z,f.w);
+      float w=waveWidth(f.z);
+      float lam=waveLength(f.z);
+      float x=(d-r)/w;
+      float age=f.z/(1.4+.8*f.w);
+      float gain=(1.-age)*(1.-age)*f.w*(1.-smoothstep(.32,.75,footprint/lam));
+      slope += offset/d * (.168*gain*exp(-x*x)*cos((d-r)*6.283185/lam)*smoothstep(0.,.04,d));
+    }
 
     // --- массажные пушки: бурление и пена
     float foam = 0.0;
@@ -341,10 +405,7 @@ const fragmentShader = /* glsl */ `
     // --- сквозь воду: преломлённый луч до стенки или дна чаши
     vec3 T = refract(-V, N, 0.75);
     T.y = min(T.y, -0.04);
-    // луч — в осях чаши (центр в нуле, чаша может быть повёрнута)
-    vec2 cs = vec2(cos(vRot), sin(vRot));
-    vec2 dp = p - vPool.xy;
-    vec3 o = vec3(dp.x * cs.x + dp.y * cs.y, vWorldPos.y, -dp.x * cs.y + dp.y * cs.x);
+    // Луч — в тех же осях чаши, что и при расчёте расстояния до бортика.
     T = vec3(T.x * cs.x + T.z * cs.y, T.y, -T.x * cs.y + T.z * cs.x);
     vec2 lo = -vPool.zw;
     vec2 hi = vPool.zw;
@@ -462,6 +523,9 @@ const WATER_SHADER = {
       time: { value: 0 },
       waterY: { value: 0 },
       ripple: { value: 0.32 },
+      waveCount: { value: 0 },
+      waveFronts: { value: [] as THREE.Vector4[] },
+      waveBasins: { value: new Float32Array(MAX_WAVES) },
       sunDir: { value: new THREE.Vector3(0, 1, 0) },
       sunColor: { value: new THREE.Color() },
       skyTop: { value: new THREE.Color() },
@@ -488,6 +552,7 @@ const WATER_SHADER = {
 };
 
 export class PoolWater {
+  readonly motion: PoolMotion;
   readonly mesh: THREE.Mesh;
   private readonly mat: THREE.ShaderMaterial;
   private readonly mirror: Reflector | null;
@@ -529,6 +594,10 @@ export class PoolWater {
     mat.fog = true;
     mat.defines = opts.lowSpec ? { LOW_SPEC: '' } : { USE_MIRROR: '' };
     const u = mat.uniforms;
+    this.motion = new PoolMotion(opts.lowSpec);
+    u.waveCount = this.motion.count;
+    u.waveFronts.value = this.motion.fronts;
+    u.waveBasins.value = this.motion.basins;
     u.tNormal.value = makeRippleNormalMap(256);
     u.waterY.value = u.reflectionY.value = opts.waterY;
     u.sunDir.value = opts.sunDir.clone().normalize();
@@ -635,10 +704,11 @@ function buildGeometry(pools: PoolSpec[]): THREE.BufferGeometry {
     const code = pl.open ? { w: 1, e: 2, n: 3, s: 4 }[pl.open.side] : 0;
     // участок проёма — в осях чаши (от её центра)
     const along = pl.open && (pl.open.side === 'w' || pl.open.side === 'e') ? pl.z : pl.x;
+    const basin = basinId(pools,pl);
     for (let i = 0; i < n; i++) {
       pool.set([pl.x, pl.z, pl.w / 2, pl.d / 2], i * 4);
       shape.set([pl.depth, pl.radius, rot], i * 3);
-      open.set([code, (pl.open?.from ?? 0) - along, (pl.open?.to ?? 0) - along, 0], i * 4);
+      open.set([code, (pl.open?.from ?? 0) - along, (pl.open?.to ?? 0) - along, basin], i * 4);
     }
     g.setAttribute('pool', new THREE.BufferAttribute(pool, 4));
     g.setAttribute('poolShape', new THREE.BufferAttribute(shape, 3));
