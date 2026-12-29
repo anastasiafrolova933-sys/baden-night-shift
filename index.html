@@ -239,7 +239,6 @@
     #overlay.start h1 { font-size: clamp(38px, 5.2vw, 64px); letter-spacing: .2em; line-height: 1.05; }
     #overlay.start #overlay-sub { font-size: 15px; }
     #overlay.start #overlay-hint { margin-top: 18px; }
-    #overlay.start #btn-char { margin-top: 10px; }
     @media (max-aspect-ratio: 1/1) {
       #overlay.start { align-items: center; text-align: center; justify-content: flex-end; padding: 0 18px 7vh; }
       #overlay.start::after { background: linear-gradient(0deg, rgba(6, 9, 14, .9) 0%, rgba(6, 9, 14, .6) 34%, rgba(6, 9, 14, 0) 58%); }
@@ -281,43 +280,9 @@
     #btn-char:hover, #btn-mouse:hover, #btn-music:hover { border-color: #ffd589; background: rgba(255,213,137,.12); }
     body.touch #btn-mouse { display: none; }
 
-    #charselect {
-      position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column;
-      align-items: center; justify-content: center; gap: 28px;
-      background: rgba(5, 8, 13, .97); cursor: default;
-    }
-    #charselect.hidden { display: none; }
-    #charselect h2 { font-size: 26px; letter-spacing: .3em; font-weight: 700; }
-    #char-grid { display: flex; gap: 22px; flex-wrap: wrap; justify-content: center; }
-    .char-card {
-      width: 180px; border: 1.5px solid rgba(255,255,255,.2); border-radius: 12px;
-      padding: 12px; cursor: pointer; background: rgba(255,255,255,.04);
-      transition: border-color .15s, transform .15s; position: relative;
-    }
-    .char-card:hover { transform: translateY(-3px); }
-    .char-card.selected { border-color: #ffd589; box-shadow: 0 0 24px rgba(255,213,137,.25); }
-    .char-card.locked { opacity: .35; cursor: default; }
-    .char-photo {
-      width: 100%; height: 190px; border-radius: 8px; background-size: cover;
-      background-position: center 15%;
-    }
-    .char-photo.empty {
-      display: flex; align-items: center; justify-content: center;
-      font-size: 64px; color: rgba(255,255,255,.25); background: rgba(255,255,255,.05);
-    }
-    .char-name { margin-top: 10px; font-size: 15px; letter-spacing: .18em; font-weight: 700; }
-    .char-desc { margin-top: 4px; font-size: 11.5px; color: #8fa2b8; letter-spacing: .05em; }
-    .char-badge {
-      position: absolute; top: 18px; left: 18px; padding: 3px 10px; border-radius: 10px;
-      background: #ffd589; color: #1a1408; font-size: 10px; font-weight: 700; letter-spacing: .12em;
-      display: none;
-    }
-    .char-card.selected .char-badge { display: block; }
-    #char-back { font-size: 14px; color: #ffd589; letter-spacing: .16em; cursor: pointer; }
-    #char-back:hover { text-decoration: underline; }
   </style>
-  <script type="module" crossorigin src="./assets/index-BdBcX338.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-WhuzXkBl.css">
+  <script type="module" crossorigin src="./assets/index-D_rhdC2T.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-DTSVWdN9.css">
 </head>
 <body>
   <div id="boot"><b>НОЧНАЯ <em>СМЕНА</em></b><i></i><span id="boot-stage">Загрузка</span></div>
@@ -429,7 +394,7 @@
       <button class="home">В главное меню</button>
       <p id="load-status" class="hidden"></p>
       <div id="tools">
-      <div id="btn-char">ПЕРСОНАЖ: АРТЁМ ▸</div>
+      <button type="button" id="btn-char" aria-haspopup="dialog" aria-controls="charselect">ПЕРСОНАЖ: АРТЁМ ▸</button>
       <div id="btn-mouse" title="Если камера не крутится мышью или дёргается (удалённый рабочий стол) — выберите «без захвата»">МЫШЬ: С ЗАХВАТОМ ▸</div>
       <button type="button" id="btn-quality" title="Чётко — высокое разрешение, Авто — подстройка по частоте кадров, Эко — экономия ресурсов">Графика</button>
       <div id="btn-music" title="Музыка волн (фоновые звуки остаются); в игре — клавиша M">МУЗЫКА: ВКЛ ▸</div>
@@ -445,29 +410,31 @@
       </label>
       <small style="display:block;margin-top:12px;color:#a6bac5">Уктус · © <a style="color:inherit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · <a id="osm-data" style="color:inherit" download="uktus.json">данные ODbL 1.0</a></small>
     </dialog>
-    <div id="charselect" class="hidden">
-      <h2>ВЫБОР ПЕРСОНАЖА</h2>
-      <div id="char-grid">
-        <div class="char-card" data-char="artem">
-          <div class="char-photo" style="background-image:url('ui/artem_face.jpg')"></div>
-          <div class="char-name">АРТЁМ</div>
-          <div class="char-desc">Ночной смотритель терм</div>
-          <div class="char-badge">ВЫБРАН</div>
-        </div>
-        <div class="char-card locked">
-          <div class="char-photo empty">?</div>
-          <div class="char-name">СКОРО</div>
-          <div class="char-desc">Слот свободен</div>
-        </div>
-        <div class="char-card locked">
-          <div class="char-photo empty">?</div>
-          <div class="char-name">СКОРО</div>
-          <div class="char-desc">Слот свободен</div>
-        </div>
-      </div>
-      <p id="char-back">← НАЗАД</p>
-    </div>
   </div>
+  <dialog id="charselect" aria-labelledby="char-title">
+    <header>
+      <h2 id="char-title">Выбор персонажа</h2>
+      <button type="button" id="char-close" aria-label="Закрыть выбор персонажа">×</button>
+    </header>
+    <div id="char-grid">
+      <button class="char-card" type="button" data-char="artem">
+        <span class="char-photo" style="background-image:url('ui/artem_face.jpg')"></span>
+        <span class="char-name">Артём <span class="char-badge">Выбран</span></span>
+        <span class="char-desc">Ночной смотритель терм</span>
+      </button>
+      <div class="char-card locked">
+        <span class="char-photo empty" aria-hidden="true">?</span>
+        <span class="char-name">Скоро</span>
+        <span class="char-desc">Слот свободен</span>
+      </div>
+      <div class="char-card locked">
+        <span class="char-photo empty" aria-hidden="true">?</span>
+        <span class="char-name">Скоро</span>
+        <span class="char-desc">Слот свободен</span>
+      </div>
+    </div>
+    <button type="button" id="char-back" class="sun">← Назад</button>
+  </dialog>
   <p id="room-notice" hidden role="status"></p>
   <dialog id="lobby">
     <button id="room-back" aria-label="Закрыть">×</button>
