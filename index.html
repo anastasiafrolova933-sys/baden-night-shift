@@ -315,8 +315,8 @@
     .char-card.selected .char-badge { display: block; }
     #char-back { font-size: 14px; color: #ffd589; letter-spacing: .16em; cursor: pointer; }
     #char-back:hover { text-decoration: underline; }
-  </style>
-  <script type="module" crossorigin src="./assets/index-Be8juGdQ.js"></script>
+  </style>
+  <script type="module" crossorigin src="./assets/index-CLoNGFN7.js"></script>
   <link rel="stylesheet" crossorigin href="./assets/index-B8dukr33.css">
 </head>
 <body>
@@ -403,7 +403,7 @@
         </button>
         <button id="explore">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17M15 5v17"/></svg>
-          <span>Прогулка<small>Выбрать место · Без зомби</small></span><i>›</i>
+          <span>Прогулка<small>Баден и Зимняя · Без зомби</small></span><i>›</i>
         </button>
       </nav>
       <div id="walk-actions">
@@ -413,9 +413,11 @@
       <div id="match-options"><p id="pause-code"></p><button class="share">Копировать ссылку</button></div>
       <details id="help"><summary>Управление</summary><div id="overlay-controls">
         V (М) — вид от первого или третьего лица · F (А) — РПГ<br />
-        E (У) — дверь, лестница у пул-бара, вход и выход из машины<br />
+        E (У) — дверь, лестница у пул-бара, сесть в машину или выйти<br />
+        Первый маяк на площади открывает выезд с парковки на Зимнюю.<br />
+        На улице можно сесть в припаркованную или проезжающую машину.<br />
         В машине — WASD для движения, пробел для торможения<br />
-        P (З) — сохранить кадр без героя в режиме «Прогулка»<br />
+        «Прогулка» · P (З) — кадр без героя, O (Щ) — с оружием вне прицела<br />
         WASD — движение · SHIFT — бег · ПРОБЕЛ — прыжок<br />
         ЛКМ — огонь · ПКМ — прицел · R — перезарядка<br />
         B (И) — меню оружия · 1–6 или колесо мыши — сменить оружие<br />
@@ -440,6 +442,7 @@
       <label id="tour-light">Освещение
         <select id="hour"><option value="0">Вечер</option><option value="4">Ночь</option><option value="8">Рассвет</option></select>
       </label>
+      <small style="display:block;margin-top:12px;color:#a6bac5">Уктус · © <a style="color:inherit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · <a id="osm-data" style="color:inherit" download="uktus.json">данные ODbL 1.0</a></small>
     </dialog>
     <div id="charselect" class="hidden">
       <h2>ВЫБОР ПЕРСОНАЖА</h2>
@@ -488,6 +491,6 @@
     </div>
     <p id="lobby-status" role="status"></p>
   </dialog>
-  <dialog id="final"><span class="overline">КОНТРОЛЬ</span><h2 id="final-title"></h2><p id="final-score"></p><button class="home sun">В главное меню</button></dialog>
+  <dialog id="final"><span class="overline">КОНТРОЛЬ</span><h2 id="final-title"></h2><p id="final-score"></p><button class="home sun">В главное меню</button></dialog>
 </body>
 </html>
