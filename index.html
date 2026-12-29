@@ -316,8 +316,8 @@
     #char-back { font-size: 14px; color: #ffd589; letter-spacing: .16em; cursor: pointer; }
     #char-back:hover { text-decoration: underline; }
   </style>
-  <script type="module" crossorigin src="./assets/index-DUMviOwt.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-B8dukr33.css">
+  <script type="module" crossorigin src="./assets/index-BDlQQxDO.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-Brt7Uo1i.css">
 </head>
 <body>
   <div id="boot"><b>НОЧНАЯ <em>СМЕНА</em></b><i></i><span id="boot-stage">Загрузка</span></div>
@@ -376,7 +376,7 @@
     </div>
     <section id="field" hidden>
       <canvas id="radar" width="256" height="256" aria-label="Мини-карта"></canvas>
-      <div id="objective"><b id="mission"></b><span id="mission-info"></span><i id="mission-fill"></i></div>
+      <div id="objective"><b id="mission"></b><span id="mission-info"></span><span id="gate-info" hidden></span><i id="mission-fill"></i></div>
       <div id="results"><span hidden></span><span hidden></span><span hidden></span><span hidden></span></div>
       <b id="countdown"></b><b id="confirm-hit">×</b>
       <button id="rpg" aria-label="РПГ" hidden type="button">
@@ -395,7 +395,7 @@
       <nav id="modes">
         <button id="solo" class="sun">
           <svg viewBox="0 0 24 24"><path d="M6 3.8 20 12 6 20.2Z" fill="currentColor"/></svg>
-          <span>Начать смену<small>Один игрок · Дожить до рассвета</small></span><i>›</i>
+          <span>Начать смену<small>Один игрок · Дожить до рассвета</small><small class="gate-tip">Чтобы открыть выезд, стойте 4 секунды в жёлтом круге на площади.</small></span><i>›</i>
         </button>
         <button id="online">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.6"/><path d="M2 20v-1a7 5 0 0 1 14 0v1M16 5a3 3 0 0 1 0 6M18 15q4 1 4 5"/></svg>
@@ -414,8 +414,8 @@
       <details id="help"><summary>Управление</summary><div id="overlay-controls">
         V (М) — вид от первого или третьего лица · F (А) — РПГ<br />
         E (У) — дверь, лестница у пул-бара, сесть в машину или выйти<br />
-        Первый маяк на площади открывает выезд с парковки на Зимнюю.<br />
-        На улице можно сесть в припаркованную или проезжающую машину.<br />
+        В смене стойте 4 секунды в жёлтом круге на площади. Откроются шлагбаум и машины на улице.<br />
+        Подойдите к машине и нажмите E или «Сесть». В прогулке выезд открыт сразу.<br />
         В машине — WASD для движения, пробел для торможения<br />
         «Прогулка» · P (З) — кадр без героя, O (Щ) — с оружием вне прицела<br />
         WASD — движение · SHIFT — бег · ПРОБЕЛ — прыжок<br />
