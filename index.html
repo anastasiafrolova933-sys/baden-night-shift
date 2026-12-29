@@ -281,8 +281,8 @@
     body.touch #btn-mouse { display: none; }
 
   </style>
-  <script type="module" crossorigin src="./assets/index-DAOVJTyp.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-DFYo1NHw.css">
+  <script type="module" crossorigin src="./assets/index-Qd_poICM.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-WsBomdq-.css">
 </head>
 <body>
   <div id="boot"><b>НОЧНАЯ <em>СМЕНА</em></b><i></i><span id="boot-stage">Загрузка</span></div>
@@ -328,7 +328,7 @@
       <span><kbd>E</kbd>действие</span>
       <span><kbd>V</kbd>камера</span>
       <span><kbd class="hot">C</kbd>осмотреться (держать)</span>
-      <span><kbd>M</kbd>музыка</span>
+      <span><kbd>M</kbd>карта</span>
       <span><kbd>Esc</kbd>пауза</span>
       <span><kbd>H</kbd>скрыть подсказку</span>
     </div>
@@ -340,8 +340,8 @@
       <p class="wm-hint">1–6 или клик для выбора · B для выхода · В оптике колесо меняет масштаб</p>
     </div>
     <section id="field" hidden>
-      <canvas id="radar" width="256" height="256" aria-label="Мини-карта"></canvas>
-      <div id="objective"><b id="mission"></b><span id="mission-info"></span><span id="gate-info" hidden></span><i id="mission-fill"></i></div>
+      <button id="map-open" title="Открыть карту (M)" aria-label="Открыть карту и навигатор"><canvas id="radar" width="256" height="256"></canvas><span>Карта <kbd>M</kbd></span></button>
+      <div id="objective"><b id="mission"></b><span id="mission-info"></span><span id="gate-info" hidden></span><span id="map-guidance" hidden></span><i id="mission-fill"></i></div>
       <div id="results"><span hidden></span><span hidden></span><span hidden></span><span hidden></span></div>
       <b id="countdown"></b><b id="confirm-hit">×</b>
       <button id="rpg" aria-label="РПГ" hidden type="button">
@@ -388,7 +388,7 @@
         ЛКМ — огонь · ПКМ — прицел · R — перезарядка<br />
         B (И) — меню оружия · 1–6 или колесо мыши — сменить оружие<br />
         «Полюс» · ПКМ удерживать или Z (Я) переключать · колесо или − / + для зума<br />
-        C (держать) — осмотреться, облететь героя · M — музыка · ESC — пауза
+        C (держать) — осмотреться, облететь героя · M — карта и навигатор · Shift + M — музыка · ESC — пауза
       </div></details>
       <p id="overlay-hint">Кликните, чтобы начать</p>
       <button class="home">В главное меню</button>
@@ -397,7 +397,7 @@
       <button type="button" id="btn-char" aria-haspopup="dialog" aria-controls="charselect">ПЕРСОНАЖ: АРТЁМ ▸</button>
       <div id="btn-mouse" title="Если камера не крутится мышью или дёргается (удалённый рабочий стол) — выберите «без захвата»">МЫШЬ: С ЗАХВАТОМ ▸</div>
       <button type="button" id="btn-quality" title="Чётко — высокое разрешение, Авто — подстройка по частоте кадров, Эко — экономия ресурсов">Графика</button>
-      <div id="btn-music" title="Музыка волн (фоновые звуки остаются); в игре — клавиша M">МУЗЫКА: ВКЛ ▸</div>
+      <div id="btn-music" title="Музыка волн · в игре Shift + M">МУЗЫКА: ВКЛ ▸</div>
       </div>
     </div>
     <dialog id="routes" aria-labelledby="tour-title">
@@ -436,12 +436,35 @@
     <button type="button" id="char-back" class="sun">← Назад</button>
   </dialog>
   <p id="room-notice" hidden role="status"></p>
+  <dialog id="city-map" aria-label="Карта Екатеринбурга">
+    <section class="atlas">
+      <aside>
+        <header><div><small>ЕКАТЕРИНБУРГ</small><h2>Карта города</h2></div><button id="map-back" aria-label="Вернуться в игру">×</button></header>
+        <input type="search" id="map-search" placeholder="Улица, дом или место" aria-label="Найти адрес" autocomplete="off">
+        <div id="map-options"><small>Места</small><small>По прямой</small></div>
+        <div id="map-list" aria-label="Места"></div>
+        <div id="map-info"><b id="map-name">Куда поедем?</b><p id="map-range"></p>
+        <div id="map-actions"><button id="map-clear">Снять метку</button><button id="map-go">В игру</button></div></div>
+      </aside>
+      <div id="map-stage">
+        <canvas id="map-surface" aria-label="Выберите место на карте"></canvas>
+        <div class="map-tools">
+          <button id="map-plus" aria-label="Приблизить">+</button><button id="map-minus" aria-label="Отдалить">−</button>
+          <button id="map-locate" aria-label="Где я" title="Где я"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/></svg></button>
+          <button id="map-fit" aria-label="Показать весь маршрут" title="Показать весь маршрут"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button>
+        </div>
+        <div id="map-warning" role="status" hidden></div>
+        <div id="map-legend"><span>Маршрут</span><span>Вне дорог</span></div>
+      </div>
+    </section>
+  </dialog>
   <dialog id="lobby">
     <button id="room-back" aria-label="Закрыть">×</button>
     <span class="overline">СЕТЕВАЯ ИГРА &nbsp; / &nbsp; 2–4 ИГРОКА</span>
     <h2>КОНТРОЛЬ</h2>
     <p>Удерживайте круг в одиночку, чтобы получать очко в секунду. За выведение соперника из игры дают ещё 3 очка. Возврат через 4 секунды.</p>
     <p>Матч длится 3 минуты. Каждые 45 секунд зона перемещается. Отсчёт начнётся, когда на арену выйдут двое.</p>
+    <p>У шлагбаума или лестницы нажмите <b>E (У)</b> или «Открыть». Выезд откроется для всех. Можно оставаться за рулём.</p>
     <div id="room-actions">
       <button class="sun" id="room-create">Создать комнату</button>
       <div class="join"><input id="room-code" maxlength="6" placeholder="Код комнаты" aria-label="Код комнаты" autocapitalize="characters" spellcheck="false" autocomplete="off"><button id="room-join">Войти</button></div>
