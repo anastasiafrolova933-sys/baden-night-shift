@@ -281,8 +281,8 @@
     body.touch #btn-mouse { display: none; }
 
   </style>
-  <script type="module" crossorigin src="./assets/index-Bor0ke3T.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-B6f9CY1-.css">
+  <script type="module" crossorigin src="./assets/index-BN3FBTaY.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-CpFmPK6o.css">
 </head>
 <body>
   <div id="boot"><b>НОЧНАЯ <em>СМЕНА</em></b><i></i><span id="boot-stage">Загрузка</span></div>
@@ -343,9 +343,12 @@
       <button id="map-open" title="Открыть карту (M)" aria-label="Открыть карту и навигатор"><canvas id="radar" width="256" height="256"></canvas><span>Карта <kbd>M</kbd></span></button>
       <div id="objective"><b id="mission"></b><span id="mission-info"></span><span id="gate-info" hidden></span><span id="map-guidance" hidden></span>
         <div id="pursuit-info" role="status" aria-live="polite" hidden>
-          <svg width="43" height="20" viewBox="0 0 43 20" fill="currentColor" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" aria-hidden="true">
+          <svg width="94" height="17" viewBox="0 0 112 20" fill="currentColor" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" aria-hidden="true">
             <path d="M10 1.3l2.76 5.52 6.1.91-4.43 4.31 1.05 6.1L10 15.26l-5.48 2.88 1.05-6.1-4.43-4.31 6.1-.91z"/>
             <path transform="translate(23)" d="M10 1.3l2.76 5.52 6.1.91-4.43 4.31 1.05 6.1L10 15.26l-5.48 2.88 1.05-6.1-4.43-4.31 6.1-.91z"/>
+            <path transform="translate(46)" d="M10 1.3l2.76 5.52 6.1.91-4.43 4.31 1.05 6.1L10 15.26l-5.48 2.88 1.05-6.1-4.43-4.31 6.1-.91z"/>
+            <path transform="translate(69)" d="M10 1.3l2.76 5.52 6.1.91-4.43 4.31 1.05 6.1L10 15.26l-5.48 2.88 1.05-6.1-4.43-4.31 6.1-.91z"/>
+            <path transform="translate(92)" d="M10 1.3l2.76 5.52 6.1.91-4.43 4.31 1.05 6.1L10 15.26l-5.48 2.88 1.05-6.1-4.43-4.31 6.1-.91z"/>
           </svg>
           <span id="pursuit-order"></span>
         </div>
@@ -450,13 +453,16 @@
       <aside>
         <header><div><small>ЕКАТЕРИНБУРГ</small><h2>Карта города</h2></div><button id="map-back" aria-label="Вернуться в игру">×</button></header>
         <input type="search" id="map-search" placeholder="Улица, дом или место" aria-label="Найти адрес" autocomplete="off">
-        <div id="map-options"><small>Места</small><small>По прямой</small></div>
+        <div id="map-options"><small id="map-heading">Места</small><small>По прямой</small></div>
         <div id="map-list" aria-label="Места"></div>
         <div id="map-info"><b id="map-name">Куда поедем?</b><p id="map-range"></p>
         <div id="map-actions"><button id="map-clear">Снять метку</button><button id="map-go">В игру</button></div></div>
       </aside>
       <div id="map-stage">
         <canvas id="map-surface" aria-label="Выберите место на карте"></canvas>
+        <div id="map-buses" role="group" aria-label="Автобусные маршруты">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="2" width="16" height="17" rx="4"/><path d="M4 6h16M4 13h16M7 16h2m6 0h2M7 19v3m10-3v3"/></svg>
+        </div>
         <div class="map-tools">
           <button id="map-plus" aria-label="Приблизить">+</button><button id="map-minus" aria-label="Отдалить">−</button>
           <button id="map-locate" aria-label="Где я" title="Где я"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/></svg></button>
