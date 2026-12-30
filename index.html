@@ -281,8 +281,8 @@
     body.touch #btn-mouse { display: none; }
 
   </style>
-  <script type="module" crossorigin src="./assets/index-lYOffToM.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-_6QF5KJH.css">
+  <script type="module" crossorigin src="./assets/index-Bor0ke3T.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-B6f9CY1-.css">
 </head>
 <body>
   <div id="boot"><b>НОЧНАЯ <em>СМЕНА</em></b><i></i><span id="boot-stage">Загрузка</span></div>
@@ -342,7 +342,13 @@
     <section id="field" hidden>
       <button id="map-open" title="Открыть карту (M)" aria-label="Открыть карту и навигатор"><canvas id="radar" width="256" height="256"></canvas><span>Карта <kbd>M</kbd></span></button>
       <div id="objective"><b id="mission"></b><span id="mission-info"></span><span id="gate-info" hidden></span><span id="map-guidance" hidden></span>
-        <div id="pursuit-info" hidden></div>
+        <div id="pursuit-info" role="status" aria-live="polite" hidden>
+          <svg width="43" height="20" viewBox="0 0 43 20" fill="currentColor" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 1.3l2.76 5.52 6.1.91-4.43 4.31 1.05 6.1L10 15.26l-5.48 2.88 1.05-6.1-4.43-4.31 6.1-.91z"/>
+            <path transform="translate(23)" d="M10 1.3l2.76 5.52 6.1.91-4.43 4.31 1.05 6.1L10 15.26l-5.48 2.88 1.05-6.1-4.43-4.31 6.1-.91z"/>
+          </svg>
+          <span id="pursuit-order"></span>
+        </div>
         <div id="drive-map-hint"><span>Чтобы открыть карту, нажмите <kbd>M</kbd></span><span>Карта · коснитесь радара</span></div>
         <i id="mission-fill"></i></div>
       <div id="results"><span hidden></span><span hidden></span><span hidden></span><span hidden></span></div>
