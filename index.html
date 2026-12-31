@@ -39,6 +39,36 @@
     #btn-weapon { right: 200px; bottom: 150px; width: 58px; height: 58px; font-size: 9.5px; }
     body.near-door #btn-door { display: flex; }
 
+    #drive-signals {
+      display:none; position:absolute; z-index:2; left:50%; transform:translateX(-50%);
+      bottom:max(20px,env(safe-area-inset-bottom)); gap:3px; padding:4px;
+      background:#08131fd9; border:1px solid #bfdbff32; border-radius:14px;
+    }
+    body.driving:not(.menu):not(:has(#paint-picker:not([hidden]))) #drive-signals { display:flex; }
+    #drive-signals button {
+      display:flex; align-items:center; justify-content:center; gap:7px; color:#d5e0e9;
+      height:32px; width:61px; border:0; border-radius:10px; background:#ffffff0b;
+      touch-action:none; padding:0;
+    }
+    #drive-signals svg { width:20px; height:20px; fill:currentColor; }
+    #drive-signals kbd { font:600 12px Arial; }
+    #drive-signals button:nth-child(2) svg { color:#ff7662; }
+    #drive-signals button[aria-pressed=true] { box-shadow:inset 0 0 0 1px #90e9c0; }
+    #drive-signals button:nth-child(2)[aria-pressed=true] { box-shadow:inset 0 0 0 1px #ff7662; }
+    #drive-signals button.lit { color:#70ffaf; background:#12604a; }
+    #drive-signals button.lit:nth-child(2) { color:white; background:#a32b18; }
+    #drive-signals button.lit:nth-child(2) svg { color:#fff; }
+    body.touch #drive-signals kbd { display:none; }
+    body.touch #drive-signals button { pointer-events:auto; width:48px; height:44px; }
+    @media(max-width:915px) {
+      body:not(.touch) #drive-signals { bottom:82px; }
+    }
+    @media(max-width:960px) {
+      body.touch #drive-signals { left:auto; right:max(14px,env(safe-area-inset-right)); transform:none; }
+    }
+    @media(max-width:560px) {
+      body.touch #drive-signals { bottom:90px; right:106px; }
+    }
     #hud { position: fixed; inset: 0; pointer-events: none; user-select: none; }
 
     #crosshair {
@@ -281,7 +311,7 @@
     body.touch #btn-mouse { display: none; }
 
   </style>
-  <script type="module" crossorigin src="./assets/index-jUi0q4J1.js"></script>
+  <script type="module" crossorigin src="./assets/index-BO5lS0U-.js"></script>
   <link rel="stylesheet" crossorigin href="./assets/index-CrYz67Rp.css">
 </head>
 <body>
@@ -338,6 +368,11 @@
       <h2>ОРУЖИЕ</h2>
       <div id="wm-grid"></div>
       <p class="wm-hint">1–6 или клик для выбора · B для выхода · В оптике колесо меняет масштаб</p>
+    </div>
+    <div id="drive-signals" role="group" aria-label="Световые сигналы автомобиля">
+      <button type="button" aria-label="Левый поворотник" aria-pressed="false" aria-keyshortcuts="J"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12 12 2v6h11v8H12v6z"/></svg><kbd>J</kbd></button>
+      <button type="button" aria-label="Аварийная сигнализация" aria-pressed="false" aria-keyshortcuts="K"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M12 1 24 22H0zm0 5L4 20h16zm0 5 4 7H8z"/></svg><kbd>K</kbd></button>
+      <button type="button" aria-label="Правый поворотник" aria-pressed="false" aria-keyshortcuts="L"><kbd>L</kbd><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23 12 12 2v6H1v8h11v6z"/></svg></button>
     </div>
     <section id="field" hidden>
       <button id="map-open" title="Открыть карту (M)" aria-label="Открыть карту и навигатор"><canvas id="radar" width="256" height="256"></canvas><span>Карта <kbd>M</kbd></span></button>
