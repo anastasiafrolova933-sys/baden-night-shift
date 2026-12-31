@@ -281,8 +281,8 @@
     body.touch #btn-mouse { display: none; }
 
   </style>
-  <script type="module" crossorigin src="./assets/index-3rkKVQHS.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-DceEDy7M.css">
+  <script type="module" crossorigin src="./assets/index-CZxJdkDz.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-BF_6uMm1.css">
 </head>
 <body>
   <div id="boot"><b>НОЧНАЯ <em>СМЕНА</em></b><i></i><span id="boot-stage">Загрузка</span></div>
@@ -386,6 +386,7 @@
       </nav>
       <div id="walk-actions">
         <button id="relocate">Выбрать другое место</button>
+        <button id="tour-time" title="Переключить время суток на месте (T)">Сменить время</button>
         <button id="photo" title="Сохранить кадр без героя и интерфейса (P)">Сохранить кадр</button>
       </div>
       <div id="match-options"><p id="pause-code"></p><button class="share">Копировать ссылку</button></div>
@@ -399,7 +400,7 @@
         Вертолёт на крыше АБК · лестница слева от главного входа. E — подняться, сесть или выйти после посадки.<br />
         Пробел / Shift — набор высоты и снижение · W/S — ход · A/D — поворот · V — вид из кабины.<br />
         G — перелёт между АБК и Орденоносцев, 8. Для отмены нажмите G или начните пилотировать.<br />
-        Свободный режим · P (З) — кадр без героя, O (Щ) — с оружием вне прицела<br />
+        Свободный режим · T (Е) — сменить время суток, P (З) — кадр без героя, O (Щ) — с оружием вне прицела<br />
         WASD — движение · SHIFT — бег · ПРОБЕЛ — прыжок<br />
         ЛКМ — огонь · ПКМ — прицел · R — перезарядка<br />
         B (И) — меню оружия · 1–6 или колесо мыши — сменить оружие<br />
@@ -419,11 +420,11 @@
     <dialog id="routes" aria-labelledby="tour-title">
       <button id="tour-close" aria-label="Закрыть">×</button>
       <h2 id="tour-title">Свободный режим</h2>
-      <p>Выберите место старта. Время суток меняется во время игры.</p>
-      <div id="tour-grid"></div>
+      <p>Выберите время и место старта. Во время прогулки сменить время можно клавишей T или в меню паузы.</p>
       <label id="tour-light">Время старта
         <select id="hour"><option value="0">22:00 · Вечер</option><option value="4">02:00 · Ночь</option><option value="8">06:00 · Рассвет</option><option value="15">13:00 · День</option><option value="21">19:00 · Закат</option></select>
       </label>
+      <div id="tour-grid"></div>
       <small style="display:block;margin-top:12px;color:#a6bac5">Уктус · © <a style="color:inherit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · <a id="osm-data" style="color:inherit" download="uktus.json">данные ODbL 1.0</a></small>
     </dialog>
   </div>
