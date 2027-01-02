@@ -43,6 +43,22 @@
     body.apron-rider.near-door.deck-option #btn-deck { display:flex; }
     body.apron-rider #btn-door { background:#12283cdd; color:#fff; border-color:#ffd283; }
     #btn-power, #btn-tow { display:none; }
+    #night-energy {display:none;}
+    body.driving #night-energy:not([hidden]) {
+      display:block; font:650 13px/1.35 "Segoe UI",sans-serif; font-variant-numeric:tabular-nums;
+      color:#92f6df; margin-top:5px; letter-spacing:.02em; white-space:pre;
+    }
+    #night-energy::before {content:"⚡ ";font-family:Arial,sans-serif}
+    #night-energy::after {
+      content:""; display:block; height:4px; margin-top:4px; border-radius:3px;
+      background:linear-gradient(90deg,currentColor var(--charge),#799aaa44 var(--charge));
+    }
+    body.driving #night-energy[data-state=low]:not([hidden]) {color:#ffd07a}
+    body.driving #night-energy[data-state=charge]:not([hidden]) {color:#94f9aa}
+    @media(max-height:580px),(max-width:680px){
+      body.driving #night-energy:not([hidden]) {font-size:11px;margin-top:2px}
+    }
+    body.touch #btn-tow.depot-return:not([hidden]),
     body.driving #btn-tow:not([hidden]), body.apron-rider #btn-tow:not([hidden]) {
       display:flex; right:146px; bottom:88px; width:108px; height:48px; border-radius:14px;
       color:#112032; background:#ffd283; font-size:12px;
@@ -369,7 +385,7 @@
     body.touch #btn-mouse { display: none; }
 
   </style>
-  <script type="module" crossorigin src="./assets/index-N67FnBCv.js"></script>
+  <script type="module" crossorigin src="./assets/index-BqqRWN7l.js"></script>
   <link rel="stylesheet" crossorigin href="./assets/index-DFczvuBV.css">
 </head>
 <body>
@@ -460,6 +476,7 @@
           <span id="pursuit-order"></span>
         </div>
         <span id="road-warning" role="status" hidden></span>
+        <div id="night-energy" hidden></div>
         <div id="drive-map-hint"><span>Чтобы открыть карту, нажмите <kbd>M</kbd></span><span>Карта · коснитесь радара</span></div>
         <i id="mission-fill"></i></div>
       <div id="results"><span hidden></span><span hidden></span><span hidden></span><span hidden></span></div>
