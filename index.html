@@ -178,6 +178,13 @@
     #door-hint.hidden { display: none; }
     body.touch #door-hint kbd { display: none; }
     body.menu #door-hint { visibility: hidden; }
+    body.apron-rider :is(#btn-fire,#btn-aim,#btn-weapon,#btn-reload,#btn-jump,#crosshair,#keys) { display:none !important; }
+    body.walking.apron-rider #bottombar #ammo { display:block; font-size:14px; color:#ffe3a3; }
+    body.apron-rider #hud #door-hint {
+      top:12%; max-width:76vw; padding:7px 13px; border-radius:8px; background:#0a182be0;
+      color:#ffdf92; font-size:clamp(12px,1.1vw,15px); letter-spacing:.025em; text-align:center;
+    }
+    @media(max-width:700px){body.apron-rider #hud #door-hint { top:28%; }}
 
     #topbar {
       position: absolute; top: 18px; left: 0; right: 0; display: flex; justify-content: center; gap: 46px;
@@ -341,7 +348,7 @@
     body.touch #btn-mouse { display: none; }
 
   </style>
-  <script type="module" crossorigin src="./assets/index-Dpcmi5iW.js"></script>
+  <script type="module" crossorigin src="./assets/index-19PLjEmj.js"></script>
   <link rel="stylesheet" crossorigin href="./assets/index-DFczvuBV.css">
 </head>
 <body>
