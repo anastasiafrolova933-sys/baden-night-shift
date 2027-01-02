@@ -44,10 +44,14 @@
     body.apron-rider #btn-door { background:#12283cdd; color:#fff; border-color:#ffd283; }
     #btn-power, #btn-tow { display:none; }
     #night-energy {display:none;}
+    #inspect-vehicle:not([hidden]){position:fixed;left:50%;top:max(74px,17%);transform:translateX(-50%);z-index:7;color:#e3fcff;pointer-events:auto;background:#0d1b25ea;border:1px solid #76c9cb94;box-shadow:0 3px 12px #0005;border-radius:10px;font:650 14px/1.2 system-ui;min-height:44px;padding:8px 13px;white-space:nowrap;touch-action:manipulation}
+    body.touch #inspect-vehicle kbd{display:none}
+    #inspect-vehicle kbd{color:#91ecde;margin-right:6px}
     body.driving #night-energy:not([hidden]) {
       display:block; font:650 13px/1.35 "Segoe UI",sans-serif; font-variant-numeric:tabular-nums;
       color:#92f6df; margin-top:5px; letter-spacing:.02em; white-space:pre;
     }
+    #night-energy[data-state=service]::before {content:none}
     #night-energy::before {content:"⚡ ";font-family:Arial,sans-serif}
     #night-energy::after {
       content:""; display:block; height:4px; margin-top:4px; border-radius:3px;
@@ -385,7 +389,7 @@
     body.touch #btn-mouse { display: none; }
 
   </style>
-  <script type="module" crossorigin src="./assets/index-BqqRWN7l.js"></script>
+  <script type="module" crossorigin src="./assets/index-cKws3ZU7.js"></script>
   <link rel="stylesheet" crossorigin href="./assets/index-DFczvuBV.css">
 </head>
 <body>
@@ -443,6 +447,7 @@
       <div id="wm-grid"></div>
       <p class="wm-hint">1–6 или клик для выбора · B для выхода · В оптике колесо меняет масштаб</p>
     </div>
+    <button id="inspect-vehicle" type="button" aria-keyshortcuts="F2" hidden><kbd>F2</kbd>Характеристики</button>
     <div id="drive-signals" role="group" aria-label="Управление автомобилем">
       <button type="button" aria-label="Левый поворотник" aria-pressed="false" aria-keyshortcuts="J"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12 12 2v6h11v8H12v6z"/></svg><kbd>J</kbd></button>
       <button type="button" aria-label="Аварийная сигнализация" aria-pressed="false" aria-keyshortcuts="K"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M12 1 24 22H0zm0 5L4 20h16zm0 5 4 7H8z"/></svg><kbd>K</kbd></button>
